@@ -1,0 +1,151 @@
+# 3팀 WAYPOINT — 구성원 AI 에이전트 작업 지침 (2026-12-02)
+
+이 문서는 각 구성원이 쓰는 AI 코딩 에이전트(Claude Code, Codex 등)에게 그대로 전달하는 지침이다.
+에이전트는 작업을 시작하기 전에 이 문서 전체와 작업할 리포의 `CLAUDE.md`(또는 `AGENTS.md`)를 읽는다. 둘이 충돌하면 이 문서가 우선한다.
+
+## 0. 내 정보 (구성원이 채워서 에이전트에게 준다)
+
+| 구성원 | GitHub | 작업 브랜치 | 주 리포 |
+|---|---|---|---|
+| 김민준 | minjun0423 | `dev/minjun` | AMR-fms (웹·인증·알림·Copilot) |
+| 최민석 | whatevertrychoi | `dev/minseok` | AMR-fms (맵·로드맵·경로·예약·교착·지표) |
+| 박시현 | PSHUniHub | `dev/sihyun` | AMR-fms (미션·할당·재고·정책) |
+| 안태현 | atyaty123-sudo | `dev/taehyun` | AMR-fms (AI 모듈·ai_adapter·배포) |
+| 김대환 (팀장) | DaeHwanZZang | `dev/daehwan` | AMR-simulator, AMR-fms |
+
+나는 `<이름>` 이고 GitHub 계정은 `<계정>`, 작업 브랜치는 `dev/<이름>` 이다.
+
+## 1. 리포와 기준 문서
+
+| 리포 | 내용 |
+|---|---|
+| `GC-WAYPOINT/AMR-fms` | FMS 서버(FastAPI)·웹(static/)·common 스키마 원본. 기준 버전 `v0.3.0` |
+| `GC-WAYPOINT/AMR-simulator` | 로봇 클라이언트(C++)·뷰어·맵 도구·실험. 기준 버전 `v1.7` |
+| `GC-WAYPOINT/design-doc` | 설계서 v1.0. 요구 ID(FR-U/FR-A/FR-S/AIS/SIM/INF/EXT)의 상세 요구·완료 조건 |
+
+두 코드 리포는 형제 폴더로 둔다 (FMS 가 `../AMR-simulator` 를, 시뮬레이터 실험이 `../AMR-fms` 를 찾는다).
+
+## 2. 시작 절차 (처음 한 번)
+
+```bash
+# 작업 폴더에서 (예: ~/work)
+git clone https://github.com/GC-WAYPOINT/AMR-fms.git
+git clone https://github.com/GC-WAYPOINT/AMR-simulator.git
+git clone https://github.com/GC-WAYPOINT/design-doc.git
+
+# 이미 받아 둔 경우: 각 리포에서 최신 main 으로 맞춘다
+git switch main && git pull --ff-only
+
+# 내 브랜치 만들기 (작업할 리포마다, 리포 루트에서)
+git switch -c dev/<이름> origin/main
+git push -u origin dev/<이름>
+
+# GitHub CLI: 프로젝트 보드 권한이 필요하다 (브라우저 인증)
+gh auth login            # 안 돼 있으면
+gh auth refresh -s project
+```
+
+개발 환경 설치는 각 리포 README 와 `CLAUDE.md` "명령" 절을 따른다 (FMS: `.venv` + `pip install -r requirements.txt`, 시뮬레이터: `robot/tools/setup_mujoco.sh` → `make -C robot`).
+
+## 3. 내 작업 목록
+
+작업 단위는 GitHub 프로젝트 보드 https://github.com/orgs/GC-WAYPOINT/projects/3 의 **Task 이슈**다. 제목은 `[요구ID] 기능 이름`, 본문에 목표 버전·점검일·현재 상태·남은 작업이 있다.
+
+```bash
+gh issue list -R GC-WAYPOINT/AMR-fms --assignee @me --state open --limit 200
+gh issue list -R GC-WAYPOINT/AMR-simulator --assignee @me --state open --limit 200
+gh issue view <번호> -R GC-WAYPOINT/AMR-fms
+```
+
+- **순서**: 이슈 본문의 목표 점검일(Target date)이 빠른 것부터. 같은 날이면 다른 task 의 선행 조건인 것부터 (예: FR-A-07 로드맵 그래프 → FR-S-05 경로 → FR-S-06 예약).
+- 한 번에 하나의 task 만 In progress 로 둔다.
+- 이슈 본문의 "남은 작업" 과 설계서의 해당 요구 ID 가 범위다. 범위 밖 기능을 덧붙이지 않는다. 필요해 보이면 이슈 댓글로 제안만 한다.
+- 담당이 아닌 task 는 손대지 않는다. 내 task 가 다른 사람 task 에 막히면 7절대로 한다.
+
+## 4. task 하나의 작업 흐름
+
+1. **최신화**: `git fetch origin && git merge origin/main` (내 브랜치에서). rebase 는 하지 않는다 (공유 브랜치라 force push 가 필요해진다).
+2. **보드 상태 → In progress** (아래 명령) 하고 이슈에 "작업 시작: <계획 한두 줄>" 댓글.
+3. **구현**: 리포 `CLAUDE.md` 의 규칙(한국어 주석, 기존 스타일, 문서 동시 수정)을 따른다.
+4. **시험**: 새 기능에 테스트를 추가하고 통과시킨다 (5절).
+5. **문서**: 동작이 바뀌면 README·`docs/`·`CLAUDE.md`/`AGENTS.md`(둘은 사본, 같이 고침)의 해당 절을 고친다.
+6. **커밋**: 메시지 첫 줄 `[요구ID] 무엇을 했는지` (한국어 또는 영어), 본문에 `Refs #이슈번호`. 커밋은 작게, task 단위로.
+7. **push**: `git push origin dev/<이름>`.
+8. **PR**: 내 브랜치 → `main` PR 이 없으면 만들고, 있으면 본문에 줄을 추가한다. 끝난 task 마다 `Closes GC-WAYPOINT/<리포>#<번호>` 한 줄 (같은 리포면 `Closes #번호`).
+9. **보드 상태 → In review**, 이슈에 "PR #N 에 포함" 댓글.
+10. 병합은 팀장이 리뷰 후 한다. 병합되면 이슈가 자동으로 닫히고 보드가 Done 이 된다. 리뷰 수정 요청이 오면 같은 브랜치에 커밋을 더해 push 한다.
+
+PR 본문 형식:
+
+```markdown
+## 포함 task
+- Closes #12 [FR-A-07] 로드맵 그래프 자동 생성
+- Closes #13 [FR-S-05] 경로 계획 (로드맵 그래프 A*)
+
+## 변경 요약
+- ...
+
+## 시험
+- pytest 362 → 371 passed (전체), 추가: test_roadmap.py
+- 수동 확인: ...
+
+## 확인 필요 / 남은 것
+- ...
+```
+
+### 보드 상태 바꾸기
+
+```bash
+P=PVT_kwDOE4tdhc4BjRXT; F=PVTSSF_lADOE4tdhc4BjRXTzhiGVJE
+# 이슈의 보드 항목 id 찾기
+ITEM=$(gh project item-list 3 --owner GC-WAYPOINT --limit 500 --format json \
+  --jq '.items[] | select(.content.number==<번호> and (.content.repository|endswith("<리포>"))) | .id')
+# In progress = 47fc9ee4, In review = df73e18b  (Backlog f75ad846, Ready 61e4505c, Done 98236657 은 쓰지 않는다)
+gh project item-edit --id $ITEM --project-id $P --field-id $F --single-select-option-id 47fc9ee4
+```
+
+에이전트가 바꾸는 상태는 **In progress / In review 두 가지뿐**이다. Done 은 병합으로만 된다. 다른 필드(담당자·목표일·우선순위)와 다른 사람의 항목은 바꾸지 않는다.
+
+## 5. 시험 기준 (PR 전에 반드시)
+
+| 리포 | 명령 (리포 루트) | 기준 |
+|---|---|---|
+| AMR-fms | `.venv/bin/python -m pytest -q fms_server/tests` | 전부 통과 (전체 약 13 분. 작업 중에는 관련 파일만, PR 전에는 전체) |
+| AMR-simulator | `make -C robot && make -C robot test` | 전부 통과. 이동·충돌·도킹 코드를 건드렸으면 `robot/tests/physics_test.py` 관련 시나리오도 |
+
+- 실패한 테스트를 지우거나 건너뛰게(skip) 바꾸지 않는다. 기존 테스트 기대값을 바꿔야 하면 PR 본문에 이유를 쓴다.
+- 결과는 PR 본문 "시험" 에 숫자로 적는다. 돌리지 못한 시험은 못 돌렸다고 쓴다.
+
+## 6. 기술 결정 (팀 확정, 바꾸지 않는다)
+
+- **저장소**: MySQL 로 옮기지 않는다. 기존 JSON 파일 + sqlite(`events.db`)를 유지하고, 새 데이터(사용자·미션·재고·예약·AI 기록)는 **sqlite** 로 만든다. 스키마 생성 SQL 은 파일로 남긴다 (산출물 Data.sql 용).
+- **교통 제어**: 현재 점유 존 교통(`fms_server/traffic.py`)은 지우지 않는다. 로드맵 그래프 + 시공간 예약은 **새 전략**으로 추가하고 설정으로 고른다 (기본값은 점유 존). 기존 동작과 테스트가 그대로 통과해야 한다.
+- **웹**: 기존 화면(`fms_server/static/` 순수 HTML/JS)은 그대로 둔다. 설계서의 신규 화면(미션·재고·지표·AI)만 React 로 만든다. React 빌드 구성(폴더·빌드 명령·FastAPI 서빙 방식)은 김민준이 먼저 정해 PR 로 올리고, 병합되기 전에는 다른 구성원이 React 코드를 만들지 않는다 (그동안은 API 부터 구현).
+- **프로토콜(MQTT 스키마)**: 원본은 `AMR-fms/common/{schemas,map_model,map_annotations}.py`. 바꿔야 하면 먼저 이슈 댓글로 팀장에게 알리고 승인 뒤 고친다. 고치면 `AMR-simulator/viewer/common/` 사본을 `cp` 로 같이 갱신한다 (FMS `test_common_sync.py` 가 검사). C++ 포팅은 팀장 몫이다.
+
+## 7. 막혔을 때 / 다른 사람과 겹칠 때
+
+- 선행 task 가 안 끝나 막히면: 이슈에 "막힘: #N(선행 task) 필요, <무엇이>" 댓글을 남기고, 인터페이스(함수 시그니처·API 응답 형식)를 가정한 스텁으로 진행하거나 다음 task 로 넘어간다. 남의 task 를 대신 구현하지 않는다.
+- 여러 사람이 고치는 공용 파일(`coordinator.py`, `main.py`, `api/__init__`, `static/fms.js`, `common/*`)은 필요한 부분만 최소로 고치고, 큰 구조 변경은 하지 않는다. `main` 을 자주 merge 해서 충돌을 일찍 푼다.
+- 설계서와 코드가 다르거나 요구가 모호하면 추측으로 정하지 말고 이슈 댓글로 질문하고, 구성원에게 알린다.
+
+## 8. 하지 말 것
+
+- `main` 에 직접 push, PR 병합, force push, 태그 생성·삭제.
+- 다른 구성원의 브랜치·이슈·PR 수정, 이슈 닫기, 보드 항목 삭제.
+- 비밀값 커밋: `.env`, API 키, 토큰, `.claude/settings.local.json`, 개인 경로가 박힌 설정. 리포는 public 이다.
+- 큰 산출물 커밋: `logs/`, `records/`, `.venv/`, `build/`, 학습 데이터·모델 파일(필요하면 경로만 문서에 적는다).
+- 실험·시연용 FMS 데이터(`fms_server/maps` 의 실제 현장)를 덮어쓰기. 시험은 임시 폴더나 격리 실행으로 한다.
+- 팀장 승인 없는 의존성 대규모 추가(새 프레임워크·DB 서버). 작은 라이브러리는 `requirements.txt` 에 버전 고정으로 추가하고 PR 에 적는다.
+
+## 9. 구성원에게 보고
+
+task 하나를 끝내거나 막힐 때마다 구성원(사람)에게 짧게 보고한다.
+
+```
+[FR-A-07] 로드맵 그래프 자동 생성 — PR #21 에 포함 (In review)
+- 한 일: ...
+- 시험: pytest 전체 371 passed
+- 확인 필요: ...
+- 다음: [FR-S-05]
+```

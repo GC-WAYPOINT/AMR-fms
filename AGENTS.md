@@ -14,15 +14,24 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - 사용자는 한국어로 소통한다. 주석·문서도 한국어로 쓰고 기존 스타일을 따른다.
 - push, 태그, GitHub 리포 설정 변경은 사용자 확인 후에 한다.
 - 기능을 바꾸면 `fms_server/README.md`(사용법·API)와 `docs/` 해당 문서도 같이 고친다. 기능 설명은 한 문서에만 두고 나머지는 링크로 연결한다.
+- `CLAUDE.md` 와 `AGENTS.md` 는 머리말만 다른 사본이다. 한쪽을 고치면 다른 쪽도 같이 고친다.
 - 단일 프로세스·worker 1개 전제다 (파일 저장소 + 프로세스 내부 락).
 - FMS 는 로봇을 시뮬레이션하지 않는다. 로봇에 대해 아는 것은 MQTT 로 받은 State/Connection(`fleet.py`)뿐이고, 로봇별 경로계획은 로봇이 한다.
+
+## Git 운영 (팀 개발, 2026-12-02~)
+
+- `origin` = `GC-WAYPOINT/AMR-fms` (public). 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다.
+- 구성원별 브랜치 `dev/<이름>` (minjun·minseok·sihyun·taehyun·daehwan)에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·PR 병합·태그는 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
+- 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
+- 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`. PR 본문에 끝난 task 마다 `Closes #번호`. PR 전에 pytest 전체 통과.
+- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 화면만 React)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
 ## 명령 (리포 루트)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11+
 .venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000   # UI: / , API 문서: /docs , 상태: /health
-.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (300개, 약 7분)
+.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (362개, 약 13분)
 .venv/bin/python -m pytest fms_server/tests/test_task.py -q          # 파일 하나
 .venv/bin/python -m pytest fms_server/tests/test_task.py::test_이름 -q   # 테스트 하나 (-k 패턴도 가능)
 node --test fms_server/tests/zone-geometry.test.js                   # JS 기하 테스트
@@ -48,12 +57,13 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - 로봇 프로토콜을 바꾸면 순서: 이 리포 `common/` 수정 -> `cp` 로 AMR-simulator `viewer/common/` 갱신 -> C++ 포팅 -> 양쪽 리포 각각 커밋. 한쪽만 바꾸면 State 파싱(`extra=forbid`)에서 깨진다.
 - MQTT 토픽:
   - 로봇: `fms/v1/{id}/{order,instant,state,connection,factsheet}` (factsheet 는 retained, 선택). 맵은 `SET_MAP` instant action 의 URL 로 번들 zip 을 로봇이 받아간다 (`FMS_PUBLIC_URL`).
+  - 자동문: `door/v1/{door_id}/{state,cmd}` (`common/door_proto.py`, 내장 시뮬레이터 `FMS_DOOR_SIM=1`). 맵에는 `type=occupancy` + `door` 필드로 저장해 로봇은 일반 점유 존으로 본다 ([docs/autodoor.md](docs/autodoor.md)).
   - 승강기: `elev/v1/{elevator_id}/{state,cmd}` (`common/elevator_proto.py`). 내장 시뮬레이터(`FMS_ELEVATOR_SIM=1`, 기본)와 외부 `tools/elevator_sim.py` 가 같은 계약을 쓴다.
 - 단위: API 의 `theta` 는 라디안, 웹 입력과 구역 `rotation` 은 도(°).
 
 ## 구조
 
-세부는 [docs/architecture.md](docs/architecture.md), 기능별로 [docs/traffic.md](docs/traffic.md)·[docs/elevators.md](docs/elevators.md)·[docs/pickup-station.md](docs/pickup-station.md), 제약은 [docs/known-issues.md](docs/known-issues.md), 미구현 기능 계획은 [docs/roadmap.md](docs/roadmap.md). 요약:
+세부는 [docs/architecture.md](docs/architecture.md), 기능별로 [docs/traffic.md](docs/traffic.md)·[docs/autodoor.md](docs/autodoor.md)·[docs/elevators.md](docs/elevators.md)·[docs/pickup-station.md](docs/pickup-station.md), 제약은 [docs/known-issues.md](docs/known-issues.md), 미구현 기능 계획은 [docs/roadmap.md](docs/roadmap.md). 요약:
 
 - `main.py` lifespan: 저장소·MQTT·맵 코디네이터·작업 코디네이터·승강기 제어기/내장 시뮬레이터·배정 루프를 만들어 `app.state` 에 싣는다. `api/` 라우터는 전역 객체 대신 `request.app.state.*` 로 꺼내 쓴다.
 - `task.py`(작업 상태·Order·다층 stage), `route.py`(층간 계획), `allocator.py`(1초 배정), `traffic.py`(맵별 정원·점유 존 예약, `traffic.json`).
