@@ -135,7 +135,7 @@ gh project item-edit --id $ITEM --project-id $P --field-id $F --single-select-op
 
 - **저장소**: MySQL 로 옮기지 않는다. 기존 JSON 파일 + sqlite(`events.db`)를 유지하고, 새 데이터(사용자·미션·재고·예약·AI 기록)는 **sqlite** 로 만든다. 스키마 생성 SQL 은 파일로 남긴다 (산출물 Data.sql 용).
 - **교통 제어**: 현재 점유 존 교통(`fms_server/traffic.py`)은 지우지 않는다. 로드맵 그래프 + 시공간 예약은 **새 전략**으로 추가하고 설정으로 고른다 (기본값은 점유 존). 기존 동작과 테스트가 그대로 통과해야 한다.
-- **웹**: 기존 화면(`fms_server/static/` 순수 HTML/JS)은 그대로 둔다. 설계서의 신규 화면(미션·재고·지표·AI)만 React 로 만든다. React 빌드 구성(폴더·빌드 명령·FastAPI 서빙 방식)은 김민준이 먼저 정해 PR 로 올리고, 병합되기 전에는 다른 구성원이 React 코드를 만들지 않는다 (그동안은 API 부터 구현).
+- **웹**: 기존 화면(`fms_server/static/` 순수 HTML/JS)은 그대로 둔다. 설계서의 신규 화면(미션·재고·지표·AI)을 React 로 만드는 것은 **보류**한다 (2026-12-02 팀장 결정, 이슈 INF-02). 보류가 풀리기 전에는 누구도 React 코드·빌드 구성(package.json 등)을 만들지 않는다. 신규 기능은 API(REST·WebSocket)와 테스트부터 구현하고, 화면 기술은 보류를 풀 때 정한다.
 - **프로토콜(MQTT 스키마)**: 원본은 `AMR-fms/common/{schemas,map_model,map_annotations}.py`. 바꿔야 하면 먼저 이슈 댓글로 팀장에게 알리고 승인 뒤 고친다. 고치면 `AMR-simulator/viewer/common/` 사본을 `cp` 로 같이 갱신한다 (FMS `test_common_sync.py` 가 검사). C++ 포팅은 팀장 몫이다.
 
 ## 7. 막혔을 때 / 다른 사람과 겹칠 때
