@@ -285,6 +285,7 @@ curl -X POST http://localhost:8000/api/v1/sites/demo/robots \
 
 ```text
 events.db                   # 이벤트 로그·알림·webhook 대기열 (sqlite3, WAL)
+fms.db                      # 업무 DB: 사용자·미션·재고·예약·로드맵·실험·AI 기록 (sqlite3, 스키마 sql/Data.sql)
 elevator_leases.json        # 승강기 임대와 "확인 필요" 표시
 webhooks.json               # webhook 등록
 auth.json                   # API 키 해시 (FMS_AUTH=1 일 때)
@@ -320,6 +321,7 @@ sites/{site_id}/
 | `battery.py`, `charger_pool.py`, `scheduler.py` | 자동 충전·대기 복귀, 충전소·주차 지점 선택, 예약 실행 |
 | `elevators.py`, `elevator_ctl.py`, `elevator_sim.py` | 승강기 연결·제어(임대 영속화·대기열)·시뮬레이션 |
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
+| `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
 | `auth.py` | API 키와 역할 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |
 | `api/`, `static/` | REST/WebSocket과 웹 UI |
