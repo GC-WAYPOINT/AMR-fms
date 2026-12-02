@@ -49,9 +49,12 @@ MQTT 연결 상태는 `/health`와 UI에서 확인한다. 다른 PC의 로봇을
 
 화면은 옅은 회색 작업면과 흰색 기능 패널로 구분한다. 왼쪽 메뉴는 기본으로 닫혀 있으며 상단의 **☰** 버튼으로 연다. 메뉴는 **상황 관제 / 작업 운영 / 인프라 / 운영 분석 / 설정** 순서로 기능을 묶는다. 메뉴 밖을 누르거나 `Esc`를 누르면 닫힌다.
 
+로봇과 맵 관리는 모든 현장과 맵을 기본으로 표시한다. 현장 설정, 목적지·도킹, 엘리베이터에서도 전체 현장과 맵을 확인할 수 있다. 화면 안의 현장·맵 선택은 해당 화면에서 교통 설정, 편집, 조회 등의 대상을 지정할 때 사용한다.
+
 1. **현장 설정**에서 현장을 만든다.
 2. **맵 관리**에서 층별 맵을 업로드하고 버전을 활성화한다.
-3. **로봇**에서 로봇 ID와 배정 맵을 등록한다. 미등록 로봇은 관측만 하고 배정·SET_MAP 대상에서는 제외한다.
+3. **로봇** 상단의 미등록 목록에서 **배정 위치 선택**을 눌러 현장과 맵을 선택하고 배정한다. 아래 배치 현황은 모든 현장을 기본으로 표시하며, 현장 필터로 좁혀 볼 수 있다. 등록된 로봇의 **맵 변경**은 변경 저장을 누르면 적용된다.
+   **맵 변경**에서 다른 현장과 맵을 선택해 저장하면 기존 현장 등록이 자동으로 해제된다.
 4. 로봇이 활성 맵을 받은 뒤 위치 힌트를 주고 `LOCALIZED`를 확인한다.
 5. **실시간 맵**에서 목적지·구역·충전 스테이션을 추가한다.
 6. **작업 프리셋**을 만들고 **작업 게시판**에서 게시하거나 로봇을 지정한다.
@@ -84,9 +87,9 @@ MQTT 연결 상태는 `/health`와 UI에서 확인한다. 다른 PC의 로봇을
 
 웹 각도 입력은 **도(°)**이며 API의 `theta`는 **라디안**이다.
 웹 UI에 표시되는 X/Y/방향 좌표와 맵 편집 좌표는 소수점 셋째 자리까지 표시한다.
-구역은 `주행금지(prohibit)`, `엘리베이터(elevator)`, `점유 존(occupancy)` 등을 선택한다. 자동으로 대기 위치를 정하는 [노드 없는 점유구역](../docs/traffic.md#노드-없는-점유구역)도 있다. `pickup` 구역은 픽업스테이션 메뉴로만 만든다.
+구역은 `주행금지(prohibit)`, `엘리베이터(elevator)`, `점유 존(occupancy)`, `작업 전용(work)` 등을 선택한다. 자동으로 대기 위치를 정하는 [노드 없는 점유구역](../docs/traffic.md#노드-없는-점유구역)도 있다. `pickup` 구역은 픽업스테이션 메뉴로만 만든다.
 주행금지는 grid에 OCCUPIED로 굽고, 엘리베이터는 층간 경로 계획에 쓸 주석으로 저장한다.
-감속/일방통행 유형은 표시만 하며 해당 주행 제어를 구현한 것은 아니다.
+감속 구역과 작업 전용 구역은 굽지 않고 `annotations.json` 으로 전달하며 로봇이 적용한다 ([감속·작업 전용 구역](../docs/traffic.md#일방통행감속-구역)).
 기존 임의 다각형을 사각형으로 자동 변환하지 않는다.
 금지·승강기·점유·픽업 사각형 모두 중심 기준으로 회전하며, 저장된 회전 사각형도 다시 편집할 수 있다.
 X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방향이며, 픽업·반납·대기·출구 node는 구역 회전에 따라 이동하지 않는다.
@@ -94,6 +97,17 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 복사 편집 중에는 구역을 옮기거나 돌리면 node 도 함께 움직인다 (직접 고친 node 는 고정). 이름은 `… 복사`, 자동문 id 는 비워 새 zone_id 를 쓴다. 픽업스테이션은 복사하지 않는다.
 점유 존의 대기·출구 node 는 맵에서 찍거나 목적지에서 고르고, gate 마다 대기열 자리(`gates[].queue`, 자동문은 `door_queues=[A쪽, B쪽]`)를 찍을 수 있다 ([대기열](../docs/traffic.md#대기열)).
 구역 API의 선택 필드 `rotation`도 도 단위이며 기본값은 `0`이다. 저장은 기존과 같이 실제 꼭짓점 `polygon`으로 한다.
+
+### 맵 픽셀 수정
+
+왼쪽 메뉴 **맵 픽셀 수정**에서 현장·맵을 고르고 흰색(주행 가능)·검은색(벽) 사각형을 픽셀 칸 단위로 칠한 뒤 **맵 업데이트**를 누른다.
+드래그 = 칠하기, 휠 = 확대 (8배부터 픽셀 격자), 오른쪽 드래그 또는 `V` = 이동, `B`/`W` = 색, `Cmd/Ctrl+Z` = 되돌리기. 좌표·크기(px)를 입력해 추가하거나 마지막 사각형을 고칠 수 있다.
+
+- 고치는 파일은 활성 버전의 **원본 항법 이미지**(`fms_map.json` 의 `image` 또는 벤더 맵의 항법 PNG, 생성 맵은 보통 `edited_navi_gridmap.png`)다. 함께 올린 `grid.png` 등 다른 원본은 그대로다.
+- 저장하면 새 맵 버전을 굽고 활성화해 로봇에 전달한다. 이전 버전은 남아 **맵 관리**에서 되돌릴 수 있다. 구역·목적지·충전기는 유지한다.
+- 주행금지구역(붉게 표시) 아래는 칠해도 로봇용 맵에서 막힌 채다.
+- 교통 예약·대기 작업이 있거나 이동 중인 로봇이 있으면 거절한다. 저장 후 주행 불가 칸에 놓인 목적지·대기 node 를 알려 준다.
+- API: `GET .../maps/{map}/pixels/image` (원본 이미지), `POST .../maps/{map}/pixels` `{base_version, rects:[{x,y,width,height,color:"white"|"black"}]}` (순서대로 덧칠).
 
 객체 상세는 선택할 때만 연다. 로봇 팝업은 상태·배터리·현재 작업과 단계 진행률을 갱신하고,
 좌표·방향·맵 버전 등은 펼침 영역에 둔다. 오류·주의는 바로 표시하며 수신 지연 시 마지막 값임을 알린다.
@@ -138,13 +152,30 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 `location_meta.json`, `zone_meta.json`, `map_meta.json`, `chargers.json`은 선택 파일이다.
 위치·구역 파일이 없으면 빈 annotations를 만든다. 생성 맵의 image는 같은 폴더의 파일명이어야 한다.
 
-- `map_id`: 현장 안의 관리자 라벨. 예: `floor-1`.
-- `map_uid`: `sha256(site_id/map_id)[:24]`. 로봇이 보고하는 전역 맵 ID.
+- `map_id`: FMS 가 업로드 때 발급하는 UUID. 저장 폴더명, API 경로, `fms_map.json.name`, `annotations.json.map_id`, manifest 에 같은 값이 들어간다.
+- `map_uid`: 로봇이 보고하는 맵 ID. `map_id` 와 같은 값이다.
+- `name`: 사람이 읽는 표시 이름(예: `floor-1`). `map.json` 에 저장하며 현장 안에서 유일하다. 직접 준 이름이 겹치면 409, 파일에서 가져온 이름이 겹치면 `floor-1 (2)` 처럼 번호를 붙인다.
 - `version`: 메타·구운 이미지·주석과 선택 충전기 파일의 내용 해시를 결합한 12자 값. 주석의 map_version 필드는 순환 해시를 피하도록 별도 처리한다.
 - 동일 입력·동일 정리 설정은 동일 버전으로 저장한다.
 - 원본은 `source/`에 보존하고 로봇에는 `navi_gridmap.baked.png`를 전달한다. `fms_map.json.image`도 이 파일을 가리킨다.
 - 구역 이동·축소·삭제는 source로 다시 굽는다. 이전 baked 이미지를 재입력하면 삭제한 금지 영역이 남으므로 사용하지 않는다.
 - `despeckle` 기본값은 0이다. 현재 제거 픽셀은 OCCUPIED→UNKNOWN이므로 FREE 주행 영역을 넓히지 않는다.
+
+### 업로드와 내려받기
+
+- `POST .../maps`: `map_id` 를 비우면 새 맵(UUID 발급), 기존 UUID 를 주면 그 맵의 새 버전이다(없으면 404). `name` 은 선택. 파일 묶음 또는 zip 1개를 받는다.
+- zip 은 최상위 폴더를 벗기고 하위 폴더(`bundle/`)·숨김 파일을 버린다. 푼 크기는 200 MB 이하.
+- `GET .../maps/{map}/export`: 재업로드할 수 있는 전체 zip. `{map_id}/` 에 원본(구역·충전기 편집 반영), `map.json`(이름·버전·despeckle), `fms_locations.json`(그 맵의 목적지), `{map_id}/bundle/` 에 로봇용 파일이 들어간다. `{map_id}` 폴더는 AMR-simulator `maps/` 에 풀어 그대로 열 수 있다(구역·금지영역이 구워진 맵은 `bundle/`).
+- 새 맵으로 올리면 `fms_locations.json` 의 목적지를 복원한다. 현장에 같은 이름의 목적지가 있으면 건너뛰고 경고한다. 기존 맵의 새 버전을 올릴 때는 목적지를 바꾸지 않는다.
+
+### 옛 데이터 변환
+
+UUID 도입 전의 맵(관리자 id 폴더)은 **FMS 서버를 끄고** 리포 루트에서 한 번 변환한다. data_root 를 `<data_root>.backup-시각` 으로 복사한 뒤 폴더·파일·참조(`site.json`, `locations.json`, `jobs.json`, `traffic.json` 등)를 바꾼다. `events.db` 이력은 옛 id 로 남는다.
+
+```bash
+.venv/bin/python tools/migrate_map_uuid.py --dry-run
+.venv/bin/python tools/migrate_map_uuid.py
+```
 
 맵 활성화·배정 변경은 MQTT SET_MAP으로 알리고, 파일 자체는 HTTP 번들로 전달한다.
 로봇이 배정 맵의 UID/활성 버전을 보고해야 작업을 배정한다.
@@ -198,13 +229,14 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 ## REST와 실시간 API
 
 서버 실행 후 `/docs`에서 최신 요청/응답 스키마를 확인한다.
-아래 경로는 `/api/v1` 기준이며 `{site}`는 site_id, `{map}`은 관리자 map_id다.
+아래 경로는 `/api/v1` 기준이며 `{site}`는 site_id, `{map}`은 map_id(UUID)다.
 
 | 경로 | 메서드 | 역할 |
 |---|---|---|
 | `/sites` / `/sites/{site}` | GET·POST / GET·DELETE | 현장 |
 | `/sites/{site}/maps` / `.../maps/{map}` | GET·POST / GET | 맵 업로드·목록·상세 |
 | `.../maps/{map}/manifest`, `/bundle`, `/files/{filename}` | GET | 메타·번들·파일, version 쿼리 지원 |
+| `.../maps/{map}/export` | GET | 재업로드용 전체 zip, version 쿼리 지원 |
 | `.../maps/{map}/activate` | POST | 맵 버전 활성화 |
 | `/sites/{site}/robots` / `.../robots/{id}` | GET·POST / PUT·DELETE | 로봇 등록·재배정 |
 | `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경 |
@@ -240,11 +272,11 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 curl -X POST http://localhost:8000/api/v1/sites \
   -H 'Content-Type: application/json' --data '{"site_id":"demo","name":"데모 현장"}'
 curl -X POST http://localhost:8000/api/v1/sites/demo/maps \
-  -F 'map_id=hall' -F 'activate=true' \
+  -F 'name=hall' -F 'activate=true' \
   -F 'files=@maps/empty_hall1/fms_map.json' \
   -F 'files=@maps/empty_hall1/edited_navi_gridmap.png'
 curl -X POST http://localhost:8000/api/v1/sites/demo/robots \
-  -H 'Content-Type: application/json' --data '{"robot_id":"AMR-001","map_id":"hall"}'
+  -H 'Content-Type: application/json' --data '{"robot_id":"AMR-001","map_id":"<업로드 응답의 map_id>"}'
 ```
 
 ## 저장 구조
@@ -264,7 +296,8 @@ sites/{site_id}/
   elevators.json
   charging.json             # 자동 충전 정책 (저장한 현장만)
   schedules.json            # 예약 실행
-  maps/{map_id}/
+  maps/{map_id}/            # map_id = UUID
+    map.json                # 표시 이름
     active
     {version}/
       fms_map.json

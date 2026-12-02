@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import pytest
 
 from common.map_model import MapModel
 from fms_server.mapkit.bake import _polygon_pixel_mask, despeckle_occupied
-from fms_server.mapkit.store import MapStore, MapStoreError, compute_map_uid
+from fms_server.mapkit.store import MapNameConflict, MapStore, MapStoreError, new_map_id
 
 VENDOR = Path("maps/641931de9eae7cecb34d5765")
 MAP_ID = "floor-1"
@@ -29,37 +30,35 @@ def store(tmp_path) -> MapStore:
 
 
 # =============================================================================
-# map_uid
+# 맵 식별자
 # =============================================================================
 
-def test_map_uid_is_deterministic_24hex():
-    a = compute_map_uid("hq", "floor-1")
-    b = compute_map_uid("hq", "floor-1")
-    assert a == b
-    assert len(a) == 24
-    assert all(c in "0123456789abcdef" for c in a)
+def test_new_map_id_is_uuid():
+    a, b = new_map_id(), new_map_id()
+    assert a != b
+    assert str(uuid.UUID(a)) == a
 
 
-def test_map_uid_differs_by_site_and_map():
-    assert compute_map_uid("hq", "floor-1") != compute_map_uid("hq", "floor-2")
-    assert compute_map_uid("hq", "floor-1") != compute_map_uid("branch", "floor-1")
-
-
-def test_bundle_carries_uid_as_name(store):
-    r = store.ingest_upload(MAP_ID, _vendor_files(), activate=True)
-    uid = compute_map_uid(SITE_ID, MAP_ID)
-    assert r.map_uid == uid
-
-    model = store.load_map_model(MAP_ID)
-    assert model.metadata.name == uid          # fms_map.json name
-
-    ann = store.load_annotations(MAP_ID)
-    assert ann.map_id == uid                    # annotations.json map_id
+def test_bundle_carries_map_id(store):
+    r = store.ingest_upload(MAP_ID, _vendor_files(), activate=True, name="1층")
+    assert r.map_uid == MAP_ID
+    assert store.load_map_model(MAP_ID).metadata.name == MAP_ID     # fms_map.json name
+    assert store.load_annotations(MAP_ID).map_id == MAP_ID          # annotations.json map_id
 
     manifest = store.manifest(MAP_ID)
-    assert manifest["map_uid"] == uid
+    assert manifest["map_id"] == manifest["map_uid"] == MAP_ID
     assert manifest["site_id"] == SITE_ID
-    assert manifest["map_id"] == MAP_ID         # 관리자 라벨은 그대로
+    assert manifest["name"] == store.get_map(MAP_ID).name == "1층"
+
+
+def test_map_name_is_unique_and_kept(store):
+    store.ingest_upload(MAP_ID, _vendor_files(), name="1층")
+    with pytest.raises(MapNameConflict):
+        store.ingest_upload("other", _vendor_files(), name="1층")
+    store.ingest_upload(MAP_ID, _vendor_files())          # 이름 생략 = 유지
+    assert store.map_name(MAP_ID) == "1층"
+    store.ingest_upload(MAP_ID, _vendor_files(), name="2층")
+    assert store.map_name(MAP_ID) == "2층"
 
 
 def test_ingest_produces_bundle(store):

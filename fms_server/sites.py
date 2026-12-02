@@ -254,7 +254,8 @@ class SiteRegistry:
 
     # -- 로봇 등록 / 배정 --------------------------------------
 
-    def register_robot(self, site_id: str, robot_id: str, map_id: str) -> RobotAssignment:
+    def register_robot(self, site_id: str, robot_id: str, map_id: str, *,
+                       from_site_id: str | None = None) -> RobotAssignment:
         """로봇을 site 에 등록하고 맵을 배정한다. 이미 있으면 재배정 (점검·메모·그룹은 유지)."""
         _check_id(robot_id, "robot_id")
         _check_id(map_id, "map_id")
@@ -267,14 +268,37 @@ class SiteRegistry:
             except Exception:
                 raise SiteError(f"site {site_id} 에 맵 {map_id} 가 없다 — 먼저 업로드해라") from None
 
+            source = self.get_site(from_site_id) if from_site_id and from_site_id != site_id else None
             previous = site.robots.get(robot_id)
+            if source is not None:
+                if robot_id not in source.robots:
+                    raise SiteNotFound(f"로봇 {robot_id}의 기존 현장 등록을 찾을 수 없다")
+                if previous is not None:
+                    raise SiteError(f"로봇 {robot_id}가 대상 현장에 이미 등록돼 있다")
+                previous = source.robots[robot_id]
             assignment = RobotAssignment(robot_id=robot_id, site_id=site_id, map_id=map_id)
             if previous is not None:
                 assignment.registered_at = previous.registered_at
                 assignment.in_service, assignment.note = previous.in_service, previous.note
                 assignment.groups = list(previous.groups)
             site.robots[robot_id] = assignment
-            self._persist(site)
+            try:
+                self._persist(site)
+                if source is not None:
+                    del source.robots[robot_id]
+                    self._persist(source)
+            except OSError:
+                if source is None:
+                    if previous is None:
+                        site.robots.pop(robot_id)
+                    else:
+                        site.robots[robot_id] = previous
+                else:
+                    source.robots[robot_id] = previous
+                    del site.robots[robot_id]
+                    self._persist(source)
+                    self._persist(site)
+                raise
             log.info("로봇 등록: %s -> site %s / 맵 %s", robot_id, site_id, map_id)
             return assignment
 

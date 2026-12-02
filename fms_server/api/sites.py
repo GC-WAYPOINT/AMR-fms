@@ -10,12 +10,14 @@ Site (물리 시설) 아래에 맵(물리 구역별)과 로봇이 귀속된다. 
     DELETE /api/v1/sites/{site_id}[?force=true]
 
     # Map (site 에 귀속)
-    POST   /api/v1/sites/{site_id}/maps                    벤더 폴더 멀티파트 업로드
+    POST   /api/v1/sites/{site_id}/maps                    파일 묶음 또는 zip 업로드. map_id(UUID) 없으면 새 맵,
+                                                           있으면 그 맵의 새 버전
     GET    /api/v1/sites/{site_id}/maps
     GET    /api/v1/sites/{site_id}/maps/{map_id}
     GET    /api/v1/sites/{site_id}/maps/{map_id}/manifest
     GET    /api/v1/sites/{site_id}/maps/{map_id}/bundle    구운 번들 zip (로봇이 받음)
     GET    /api/v1/sites/{site_id}/maps/{map_id}/files/{f}
+    GET    /api/v1/sites/{site_id}/maps/{map_id}/export    재업로드용 전체 zip
     POST   /api/v1/sites/{site_id}/maps/{map_id}/activate  {version, notify}
 
     # Robot (site 에 등록 + 맵 배정)
@@ -27,13 +29,18 @@ Site (물리 시설) 아래에 맵(물리 구역별)과 로봇이 귀속된다. 
 
 from __future__ import annotations
 
+import json
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from fms_server.mapkit.store import MapStoreError
+from fms_server.locations import LocationError
+from fms_server.mapkit.store import (
+    LOCATIONS_EXPORT_NAME, MAP_INFO_NAME, MapNameConflict, MapStoreError, expand_zip, new_map_id,
+)
 from fms_server.sites import SiteError, SiteNotFound
 
 log = logging.getLogger("fms.api.sites")
@@ -59,6 +66,7 @@ class VersionInfoOut(BaseModel):
 class MapSummaryOut(BaseModel):
     map_id: str
     map_uid: str
+    name: str
     active_version: str | None
     versions: list[VersionInfoOut]
 
@@ -94,6 +102,7 @@ class IngestResultOut(BaseModel):
     site_id: str
     map_id: str
     map_uid: str
+    name: str
     version: str
     created: bool
     activated: bool
@@ -117,6 +126,7 @@ class ActivateResultOut(BaseModel):
 class RegisterRobotRequest(BaseModel):
     robot_id: str
     map_id: str
+    from_site_id: str | None = None
 
 
 class ReassignRobotRequest(BaseModel):
@@ -147,6 +157,7 @@ def _map_summary_out(summary) -> MapSummaryOut:
     return MapSummaryOut(
         map_id=summary.map_id,
         map_uid=summary.map_uid,
+        name=summary.name,
         active_version=summary.active_version,
         versions=[
             VersionInfoOut(version=v.version, created_at=v.created_at, is_active=v.is_active)
@@ -164,6 +175,34 @@ def _assignment_out(a) -> RobotAssignmentOut:
 
 def _404(msg: str) -> HTTPException:
     return HTTPException(status_code=404, detail=msg)
+
+
+def _pop_json(payload: dict[str, bytes], filename: str) -> dict:
+    """업로드 묶음에서 FMS 메타 파일을 빼서 읽는다 (맵 원본에는 넣지 않는다)."""
+    data = payload.pop(filename, None)
+    if data is None:
+        return {}
+    try:
+        value = json.loads(data)
+    except ValueError as exc:
+        raise MapStoreError(f"{filename} 파싱 실패: {exc}") from None
+    if not isinstance(value, dict):
+        raise MapStoreError(f"{filename}: JSON 객체여야 한다")
+    return value
+
+
+def _restore_locations(locations, map_id: str, saved: dict) -> list[str]:
+    """export 에 담긴 목적지를 새 맵에 다시 등록한다. 못 넣은 것은 경고로 남긴다."""
+    warnings: list[str] = []
+    for loc_name, entry in saved.items():
+        try:
+            locations.create(loc_name, map_id, entry["x"], entry["y"], entry.get("theta", 0.0),
+                             entry.get("type", "waypoint"), zone_id=entry.get("zone_id"))
+            if entry.get("groups"):
+                locations.update(loc_name, groups=entry["groups"])
+        except (LocationError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            warnings.append(f"목적지 {loc_name!r} 복원 안 함: {exc}")
+    return warnings
 
 
 # =============================================================================
@@ -239,8 +278,9 @@ def delete_site(site_id: str, request: Request, force: bool = False):
 async def upload_map(
     site_id: str,
     request: Request,
-    map_id: str = Form(..., description="맵 식별자 (물리 구역 이름 권장: floor-1 등)"),
-    despeckle_iterations: int = Form(0),
+    map_id: str | None = Form(None, description="기존 맵의 UUID (새 버전). 비우면 새 맵"),
+    name: str | None = Form(None, description="맵 표시 이름 (site 안에서 유일)"),
+    despeckle_iterations: int | None = Form(None),
     activate: bool = Form(False),
     files: list[UploadFile] = None,  # noqa: RUF013
 ) -> IngestResultOut:
@@ -259,14 +299,35 @@ async def upload_map(
 
     try:
         with request.app.state.job_coordinator.lock:
+            if len(payload) == 1 and next(iter(payload)).lower().endswith(".zip"):
+                payload = expand_zip(next(iter(payload.values())))
+            info = _pop_json(payload, MAP_INFO_NAME)
+            saved = _pop_json(payload, LOCATIONS_EXPORT_NAME).get("locations") or {}
+            map_id = (map_id or "").strip() or None
+            name = (name or "").strip() or None
+            is_new = map_id is None
+            if is_new:
+                map_id = new_map_id()
+            else:
+                try:
+                    store.get_map(map_id)
+                except MapStoreError as exc:
+                    raise _404(str(exc)) from None
+            if despeckle_iterations is None:
+                despeckle_iterations = int(info.get("despeckle_iterations") or 0)
             if activate:
                 from fms_server.api.traffic import ensure_editable
                 ensure_editable(request, site_id, map_id)
             result = store.ingest_upload(
-                map_id, payload,
+                map_id, payload, name=name, default_name=str(info.get("name") or "") or None,
                 despeckle_iterations=despeckle_iterations, activate=activate,
             )
-    except MapStoreError as exc:
+            warnings = list(result.warnings)
+            if is_new and saved:
+                warnings += _restore_locations(registry.location_store(site_id), map_id, saved)
+    except MapNameConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except (MapStoreError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
     notified: list[str] = []
@@ -274,9 +335,9 @@ async def upload_map(
         notified = _coordinator(request).notify_map_activated(site_id, map_id)
 
     return IngestResultOut(
-        site_id=site_id, map_id=result.map_id, map_uid=result.map_uid, version=result.version,
-        created=result.created, activated=activate, notified_robots=notified,
-        warnings=result.warnings, stats=result.stats,
+        site_id=site_id, map_id=result.map_id, map_uid=result.map_uid, name=result.name,
+        version=result.version, created=result.created, activated=activate,
+        notified_robots=notified, warnings=warnings, stats=result.stats,
     )
 
 
@@ -325,6 +386,35 @@ def get_bundle(site_id: str, map_id: str, request: Request, version: str | None 
     )
 
 
+@router.get("/{site_id}/maps/{map_id}/export")
+def export_map(site_id: str, map_id: str, request: Request, version: str | None = None):
+    """재업로드할 수 있는 전체 zip (원본 + 목적지 + 로봇 번들)."""
+    registry = _registry(request)
+    try:
+        store = registry.map_store(site_id)
+        with request.app.state.job_coordinator.lock:
+            resolved = store.resolve_version(map_id, version)
+            locations = {}
+            for loc in registry.location_store(site_id).list():
+                if loc.map_id == map_id:
+                    entry = loc.to_dict()
+                    del entry["map_id"]
+                    locations[loc.name] = entry
+            data = store.export_zip(map_id, resolved, locations)
+            filename = quote(f"{store.map_name(map_id)}-{resolved}.zip", safe="")
+    except (SiteError, MapStoreError) as exc:
+        raise _404(str(exc)) from None
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition":
+                f"attachment; filename=\"map-{resolved}.zip\"; filename*=UTF-8''{filename}",
+            "X-Map-Version": resolved,
+        },
+    )
+
+
 @router.get("/{site_id}/maps/{map_id}/files/{filename}")
 def get_file(site_id: str, map_id: str, filename: str, request: Request, version: str | None = None):
     try:
@@ -366,7 +456,9 @@ def register_robot(site_id: str, body: RegisterRobotRequest, request: Request) -
         with request.app.state.job_coordinator.lock:
             from fms_server.api.traffic import ensure_robot_editable
             ensure_robot_editable(request, body.robot_id, site_id, body.map_id)
-            assignment = _registry(request).register_robot(site_id, body.robot_id, body.map_id)
+            assignment = _registry(request).register_robot(
+                site_id, body.robot_id, body.map_id, from_site_id=body.from_site_id
+            )
     except SiteNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except SiteError as exc:

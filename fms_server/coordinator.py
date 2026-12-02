@@ -185,7 +185,7 @@ class SiteCoordinator:
                 return False
             self._last_sent[robot_id] = (target_version, now)
 
-        # URL 은 관리자 map_id 로 (사람이 읽는 라우트). 로봇이 보는 이름은 map_uid.
+        # URL 경로와 로봇이 보는 이름 모두 map_id(UUID). map_uid 는 같은 값이다.
         url = (
             f"{self._public_url}/api/v1/sites/{assignment.site_id}"
             f"/maps/{assignment.map_id}/bundle?version={target_version}"

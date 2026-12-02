@@ -7,7 +7,8 @@
 
 디스크 레이아웃
 --------------
-    data/maps/{map_id}/
+    {site}/maps/{map_id}/         map_id = FMS 가 발급한 UUID
+      map.json                    {"name": 표시 이름}  (site 안에서 유일)
       {version}/
         fms_map.json              image -> navi_gridmap.baked.png 를 가리킨다
         navi_gridmap.baked.png    despeckle + prohibit zone 구운 grid (로봇이 쓰는 것)
@@ -15,6 +16,12 @@
         manifest.json             {map_id, version, files:{name:sha256}, ...}
         source/                   벤더 원본 파일 그대로 (재굽기용, 번들엔 미포함)
       active                      활성 버전 문자열 한 줄
+
+맵 식별자
+---------
+새 맵은 FMS 가 `new_map_id()` 로 UUID 를 발급한다. 그 값이 저장 폴더명, API 의 `map_id`,
+로봇이 보는 이름(`map_uid`: `fms_map.json` name, `annotations.json` map_id, SET_MAP, State.map_id)에
+모두 같게 쓰인다. 사람이 읽는 이름은 `map.json` 에만 있다.
 
 버전
 ----
@@ -32,6 +39,7 @@ import logging
 import shutil
 import tempfile
 import threading
+import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -50,6 +58,10 @@ ANNOTATIONS_NAME = "annotations.json"
 MANIFEST_NAME = "manifest.json"
 ACTIVE_NAME = "active"
 SOURCE_DIR = "source"
+MAP_INFO_NAME = "map.json"
+LOCATIONS_EXPORT_NAME = "fms_locations.json"
+BUNDLE_DIR = "bundle"          # export zip 안의 로봇용 번들 폴더 (재업로드 때 무시)
+MAX_ZIP_BYTES = 200 * 1024 * 1024
 
 # SiteRegistry는 요청마다 MapStore를 만들므로 편집/활성화 락은 인스턴스 간 공유한다.
 _EDIT_LOCK = threading.RLock()
@@ -69,14 +81,19 @@ class MapVersionConflict(MapStoreError):
     pass
 
 
+class MapNameConflict(MapStoreError):
+    pass
+
+
 class ZoneNotFound(MapStoreError):
     pass
 
 
 @dataclass
 class IngestResult:
-    map_id: str             # 관리자 라벨
-    map_uid: str            # FMS 전역 고유 id (로봇이 보는 이름)
+    map_id: str             # FMS 가 발급한 UUID
+    map_uid: str            # 로봇이 보는 이름 (= map_id)
+    name: str               # 표시 이름
     version: str
     created: bool           # False = 같은 버전이 이미 있었음 (멱등)
     warnings: list[str]
@@ -94,6 +111,7 @@ class VersionInfo:
 class MapSummary:
     map_id: str
     map_uid: str
+    name: str
     active_version: Optional[str]
     versions: list[VersionInfo]
 
@@ -110,18 +128,8 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def compute_map_uid(site_id: str, map_id: str) -> str:
-    """
-    FMS 전역 고유 맵 id. site_id + map_id 의 sha256 앞 24자 (벤더 ObjectId 와
-    같은 모양). 결정적 — 같은 site+구역명이면 항상 같은 uid.
-
-    로봇은 이 값을 맵의 "이름" 으로 본다 (`fms_map.json` 의 name,
-    `annotations.json` 의 map_id, SET_MAP params, State.map_id). 관리자가 쓰는
-    `map_id`("floor-1")는 site 안에서만 유일하고 대시보드 표시·저장 폴더명 용도.
-
-    버전은 uid 에 안 들어간다: uid = 맵 정체성(물리 구역), version = 개정.
-    """
-    return hashlib.sha256(f"{site_id}/{map_id}".encode("utf-8")).hexdigest()[:24]
+def new_map_id() -> str:
+    return str(uuid.uuid4())
 
 
 class MapStore:
@@ -129,12 +137,32 @@ class MapStore:
         # 첫 쓰기 전까지 디렉터리를 만들지 않는다 (서버 기동/테스트에서 빈 폴더가
         # 생기는 걸 피한다). 읽기 경로는 없는 폴더를 그냥 "맵 없음" 으로 다룬다.
         self.root = Path(root)
-        # map_uid 계산에 쓴다. site 밖에서 (테스트 등) MapStore 를 직접 만들면
-        # 빈 문자열 — uid 는 map_id 만으로 계산된다.
         self.site_id = site_id
 
     def map_uid(self, map_id: str) -> str:
-        return compute_map_uid(self.site_id, map_id)
+        """로봇이 보는 맵 이름. map_id 가 이미 전역 고유(UUID)라 그대로 쓴다."""
+        return map_id
+
+    def map_name(self, map_id: str) -> str:
+        """표시 이름. `map.json` 이 없으면(변환 전 맵) map_id."""
+        info = _read_json(self._map_dir(map_id) / MAP_INFO_NAME) or {}
+        return info.get("name") or map_id
+
+    def _free_name(self, base: str, map_id: str) -> str:
+        """자동으로 정하는 이름: 이미 있으면 `이름 (2)`, `(3)` ... 으로 비켜 간다."""
+        base = base.strip()[:120] or map_id
+        taken = {m.name for m in self.list_maps() if m.map_id != map_id}
+        name, n = base, 2
+        while name in taken:
+            name, n = f"{base} ({n})", n + 1
+        return name
+
+    def _check_name_free(self, name: str, map_id: str) -> None:
+        if not name.strip() or len(name) > 128:
+            raise MapStoreError("맵 이름은 1~128자여야 한다")
+        for m in self.list_maps():
+            if m.map_id != map_id and m.name == name:
+                raise MapNameConflict(f"같은 이름의 맵이 이미 있다: {name!r} ({m.map_id})")
 
     # -- 경로 헬퍼 ------------------------------------------------------
 
@@ -155,10 +183,14 @@ class MapStore:
         *,
         despeckle_iterations: int = 0,
         activate: bool = False,
+        name: Optional[str] = None,
+        default_name: Optional[str] = None,
     ) -> IngestResult:
         """
         맵 파일 묶음을 받아 인제스트한다. `files`는 {파일명: 내용}이다.
         벤더 grid_cfg.grid 또는 생성 맵 fms_map.json과 참조 이미지가 필요하다.
+        `name` 은 표시 이름이고 이미 쓰는 이름이면 거절한다. 없으면 기존 이름을 유지하고,
+        새 맵이면 `default_name`(없으면 맵 메타의 이름)을 쓰되 겹치면 번호를 붙인다.
         """
         _check_id(map_id)
         if not {"grid_cfg.grid", FMS_MAP_NAME}.intersection(files):
@@ -167,8 +199,8 @@ class MapStore:
         with tempfile.TemporaryDirectory(prefix="fms-map-ingest-") as tmp:
             vendor_dir = Path(tmp) / "vendor"
             vendor_dir.mkdir()
-            for name, data in files.items():
-                safe = _safe_filename(name)
+            for filename, data in files.items():
+                safe = _safe_filename(filename)
                 (vendor_dir / safe).write_bytes(data)
 
             try:
@@ -180,6 +212,11 @@ class MapStore:
             # 경우는 build_metadata 가 이미 예외를 던졌다.
 
             uid = self.map_uid(map_id)  # 로봇이 보는 맵 이름 (전역 고유)
+            info_path = self._map_dir(map_id) / MAP_INFO_NAME
+            current = (_read_json(info_path) or {}).get("name")
+            if name is not None:
+                self._check_name_free(name, map_id)
+            display_name = name or current or self._free_name(default_name or metadata.name, map_id)
 
             # bake 에 map_id 자리로 uid 를 넘긴다 → annotations.json 의 map_id 가 uid 가 된다.
             # 임시로 version="pending", 해시 확정 후 다시 쓴다.
@@ -191,8 +228,10 @@ class MapStore:
             staging = Path(tmp) / "staging"
             staging.mkdir()
             (staging / SOURCE_DIR).mkdir()
-            for name, data in files.items():
-                (staging / SOURCE_DIR / _safe_filename(name)).write_bytes(data)
+            for filename, data in files.items():
+                if filename == FMS_MAP_NAME:
+                    data = _rename_map_meta(data, uid)  # 원본 안의 식별자도 UUID 로
+                (staging / SOURCE_DIR / _safe_filename(filename)).write_bytes(data)
 
             if "chargers.json" in files:
                 from fms_server.mapkit.chargers import read_chargers
@@ -236,6 +275,7 @@ class MapStore:
                 "map_uid": uid,
                 "map_id": map_id,
                 "site_id": self.site_id,
+                "name": display_name,
                 "version": version,
                 "created_at": datetime.now(timezone.utc).isoformat(),
                 "source_name": metadata.name,
@@ -259,6 +299,10 @@ class MapStore:
                 log.info("맵 %s 버전 %s 저장 (%d 경고)", map_id, version, len(all_warnings))
             else:
                 log.info("맵 %s 버전 %s 이미 존재 — 스킵 (멱등)", map_id, version)
+            if display_name != current:
+                info_path.write_text(
+                    json.dumps({"name": display_name}, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
 
             if activate:
                 self.activate(map_id, version)
@@ -266,6 +310,7 @@ class MapStore:
             return IngestResult(
                 map_id=map_id,
                 map_uid=uid,
+                name=display_name,
                 version=version,
                 created=created,
                 warnings=all_warnings,
@@ -299,7 +344,8 @@ class MapStore:
             )
         versions.sort(key=lambda v: v.created_at)
         return MapSummary(
-            map_id=map_id, map_uid=self.map_uid(map_id), active_version=active, versions=versions
+            map_id=map_id, map_uid=self.map_uid(map_id), name=self.map_name(map_id),
+            active_version=active, versions=versions,
         )
 
     def resolve_version(self, map_id: str, version: Optional[str]) -> str:
@@ -338,6 +384,42 @@ class MapStore:
                 path = vdir / name
                 if path.is_file():
                     zf.write(path, arcname=name)
+        return buf.getvalue()
+
+    def export_zip(self, map_id: str, version: Optional[str] = None,
+                   locations: Optional[dict] = None) -> bytes:
+        """재업로드할 수 있는 전체 묶음. 최상위 폴더명이 map_id(UUID)다.
+
+        {map_id}/            그 버전의 원본(source/) + map.json + fms_locations.json
+        {map_id}/bundle/     로봇이 받는 구워진 파일
+
+        최상위 폴더는 시뮬레이터 `maps/` 에 그대로 풀어 쓸 수 있도록 fms_map.json 을 항상 담는다.
+        """
+        v = self.resolve_version(map_id, version)
+        vdir = self._version_dir(map_id, v)
+        source = vdir / SOURCE_DIR
+        if not source.is_dir():
+            raise MapStoreError("원본 맵이 없어 내보낼 수 없다. 맵을 다시 업로드하세요.")
+        manifest = self.manifest(map_id, v)
+        info = {"map_id": map_id, "name": self.map_name(map_id), "version": v,
+                "despeckle_iterations": manifest.get("despeckle_iterations", 0)}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            names = set()
+            for path in sorted(source.iterdir()):
+                if path.is_file() and path.name not in (MAP_INFO_NAME, LOCATIONS_EXPORT_NAME):
+                    zf.write(path, arcname=f"{map_id}/{path.name}")
+                    names.add(path.name)
+            if FMS_MAP_NAME not in names:  # 벤더 맵: 원본 이미지를 가리키는 메타를 만든다
+                meta = MapMetadata.model_validate_json((vdir / FMS_MAP_NAME).read_text(encoding="utf-8"))
+                meta = meta.model_copy(update={"image": ingest.pick_image(source)})
+                zf.writestr(f"{map_id}/{FMS_MAP_NAME}", meta.model_dump_json(indent=2) + "\n")
+            zf.writestr(f"{map_id}/{MAP_INFO_NAME}", json.dumps(info, indent=2, ensure_ascii=False) + "\n")
+            zf.writestr(f"{map_id}/{LOCATIONS_EXPORT_NAME}",
+                        json.dumps({"locations": locations or {}}, indent=2, ensure_ascii=False) + "\n")
+            for name in BUNDLE_FILES:
+                if (vdir / name).is_file():
+                    zf.write(vdir / name, arcname=f"{map_id}/{BUNDLE_DIR}/{name}")
         return buf.getvalue()
 
     def verify_integrity(self, map_id: str, version: Optional[str] = None) -> list[str]:
@@ -465,6 +547,51 @@ class MapStore:
                 despeckle_iterations=self.manifest(map_id, base_version).get("despeckle_iterations", 0),
             )
 
+    def source_image_path(self, map_id: str, version: Optional[str] = None) -> Path:
+        """구역을 굽기 전 원본 항법 이미지 (인제스트가 입력으로 고르는 파일)."""
+        v = self.resolve_version(map_id, version)
+        source = self._version_dir(map_id, v) / SOURCE_DIR
+        if not source.is_dir():
+            raise MapStoreError("원본 맵이 없습니다. 맵을 다시 업로드하세요.")
+        try:
+            metadata, _ = ingest.build_metadata(source)
+        except (ValueError, OSError) as exc:
+            raise MapStoreError(f"원본 맵을 읽지 못했습니다: {exc}") from exc
+        return source / metadata.image
+
+    def edit_pixels(self, map_id: str, base_version: str, rects) -> IngestResult:
+        """원본 항법 이미지에 사각형(x, y, width, height 픽셀, color white|black)을 칠해 새 버전을 굽고 활성화한다.
+
+        원본의 다른 파일(생성 맵의 grid.png 등)과 구역·충전기는 그대로다. 이전 버전은 남는다.
+        """
+        with _EDIT_LOCK:
+            if self.active_version(map_id) != base_version:
+                raise MapVersionConflict("맵 버전이 변경되었습니다. 새로고침 후 다시 편집하세요.")
+            image_path = self.source_image_path(map_id, base_version)
+            from PIL import Image
+
+            with Image.open(image_path) as opened:
+                image = opened.convert("L")
+            before = image.tobytes()
+            for r in rects:
+                if r.x + r.width > image.width or r.y + r.height > image.height:
+                    raise MapStoreError("사각형은 맵 이미지 안에 있어야 합니다.")
+                image.paste(255 if r.color == "white" else 0, (r.x, r.y, r.x + r.width, r.y + r.height))
+            if image.tobytes() == before:
+                raise MapStoreError("바뀐 픽셀이 없습니다.")
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+            files = {p.name: p.read_bytes() for p in image_path.parent.iterdir() if p.is_file()}
+            files[image_path.name] = buffer.getvalue()
+            result = self.ingest_upload(
+                map_id, files, activate=False,
+                despeckle_iterations=self.manifest(map_id, base_version).get("despeckle_iterations", 0),
+            )
+            if result.version == base_version:
+                raise MapStoreError("로봇용 맵이 달라지지 않습니다 (주행금지구역 아래만 바뀌었습니다).")
+            self.activate(map_id, result.version)
+            return result
+
     # -- 로드 (FMS 내부에서 site/맵 쓸 때) --------------------------
 
     def load_annotations(self, map_id: str, version: Optional[str] = None):
@@ -498,6 +625,33 @@ def _safe_filename(name: str) -> str:
     if not base or base.startswith("."):
         raise MapStoreError(f"허용되지 않는 파일명: {name!r}")
     return base
+
+
+def expand_zip(data: bytes) -> dict[str, bytes]:
+    """업로드한 zip 을 {파일명: 내용} 으로 편다.
+
+    파일이 모두 한 폴더 안에 있으면 그 폴더를 벗긴다. 하위 폴더(`bundle/` 등)와 숨김 파일은 버린다.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()
+                     and not any(p.startswith(".") or p == "__MACOSX" for p in i.filename.split("/"))]
+            if sum(i.file_size for i in infos) > MAX_ZIP_BYTES:
+                raise MapStoreError("zip 을 푼 크기가 너무 크다 (200 MB 이하)")
+            parts = [i.filename.split("/") for i in infos]
+            strip = 1 if parts and all(len(p) > 1 and p[0] == parts[0][0] for p in parts) else 0
+            return {p[strip]: zf.read(i) for i, p in zip(infos, parts) if len(p) == strip + 1}
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
+        raise MapStoreError(f"zip 을 읽지 못했다: {exc}") from None
+
+
+def _rename_map_meta(data: bytes, name: str) -> bytes:
+    try:
+        meta = json.loads(data)
+        meta["name"] = name
+    except (ValueError, TypeError):
+        return data  # grid_cfg.grid 가 우선인 벤더 맵에 섞인 파일은 그대로 둔다
+    return (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _read_json(path: Path) -> Optional[dict]:

@@ -74,7 +74,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 ### 헷갈리기 쉬운 개념
 
-- 맵 식별자 셋: `map_id`(현장 안 관리자 라벨, 예 `floor-1`) / `map_uid`(`sha256(site_id/map_id)[:24]`, 로봇이 State 로 보고하는 값) / `version`(내용 해시 12자). 로봇이 배정 맵의 `map_uid` 와 활성 `version` 을 보고해야 작업이 배정된다.
+- 맵 식별자: `map_id`(FMS 가 발급하는 UUID, 폴더명·파일 내부 id) / `map_uid`(로봇이 State 로 보고하는 값, `map_id` 와 같다) / `name`(표시 이름, `map.json`, 현장 안 유일) / `version`(내용 해시 12자). 로봇이 배정 맵의 `map_uid` 와 활성 `version` 을 보고해야 작업이 배정된다. 옛 데이터는 `tools/migrate_map_uuid.py` 로 변환한다.
 - 맵 편집(구역·목적지·픽업스테이션)은 `base_version` 으로 낙관적 잠금을 한다. 어긋나면 409. 편집은 새 버전을 만들고, 굽기는 항상 `source/` 원본에서 다시 한다 (이전 baked 이미지를 재입력하면 지운 금지 영역이 남는다).
 - 작업은 게시 시점에 명령·목적지 좌표·맵을 복사한 스냅샷이다. 이후 프리셋·목적지 수정이 기존 작업에 반영되지 않는 것이 의도다.
 - 시스템 작업(`Job.system`: charge / staging / recover)은 FMS 가 만든다. 일반 작업과 같은 경로로 실행하되 게시판·KPI·재시도에서 구분한다.

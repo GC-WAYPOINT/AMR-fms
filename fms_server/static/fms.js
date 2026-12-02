@@ -3,10 +3,10 @@
 const $ = s => document.querySelector(s);
 const enc = encodeURIComponent;
 const app = {
-  page:'map', sites:[], site:null, detail:null, map:null, locations:[], pickupStations:[], robots:new Map(), jobs:[], steps:[], edit:null, selection:null, mapToken:0, siteToken:0
+  page:'map', sites:[], site:null, detail:null, robotSites:new Map(), map:null, locations:[], pickupStations:[], robots:new Map(), jobs:[], steps:[], edit:null, selection:null, mapToken:0, siteToken:0
 };
 const titles = {
-  map:'실시간 맵', robots:'로봇', jobs:'작업 게시판', presets:'작업 프리셋', maps:'맵 관리', locations:'목적지·도킹', elevators:'엘리베이터', settings:'현장 설정', events:'이력', ops:'운영 제어', alerts:'알림', stats:'통계'
+  map:'실시간 맵', robots:'로봇', jobs:'작업 게시판', presets:'작업 프리셋', maps:'맵 관리', locations:'목적지·도킹', elevators:'엘리베이터', settings:'현장 설정', events:'이력', ops:'운영 제어', alerts:'알림', stats:'통계', pixels:'맵 픽셀 수정'
 };
 const types = {
   station:'작업 지점', charger:'충전소', parking:'주차 지점', waypoint:'경유점', pickup:'픽업 지점', tray_return:'반납 지점', other:'기타'
@@ -17,6 +17,9 @@ const states = {
 const label = x => states[x] || x || '—';
 const siteURL = () => `/api/v1/sites/${enc(app.site)}`;
 const mapURL = () => `${siteURL()}/maps/${enc(app.map)}`;
+// 맵 식별자는 UUID 다. 화면에는 이름을 보이고 값은 UUID 를 쓴다.
+const mapName = id => app.detail?.maps.find(m=>m.map_id===id)?.name || id;
+const mapChoices = () => (app.detail?.maps||[]).map(m=>[m.map_id,m.name]);
 function el(tag, text, cls) {
   const n=document.createElement(tag);
   if(text!==undefined)n.textContent=text;
@@ -111,12 +114,22 @@ function options(select, values, placeholder) {
   for(const [value,text] of values)select.add(new Option(text,value));
   if([...select.options].some(o=>o.value===prev))select.value=prev;
 }
-function showPage(page) {
+const pageSelections=new Map();
+const inventoryPages=['maps','robots','locations','elevators','settings'];
+function showPage(page, target) {
   if(!titles[page])page='map';
   if(page!==app.page && window.jobUI && !window.jobUI.canLeave())return;
   if(page!==app.page && window.pointEditor && !window.pointEditor.canLeave())return;
   if(page!==app.page && window.zoneEditor?.canLeave && !window.zoneEditor.canLeave())return;
+  if(page!==app.page && window.pixelEditor && !window.pixelEditor.canLeave())return;
+  const changed=page!==app.page;
+  if(changed)pageSelections.set(app.page,{site:app.site,map:app.map});
   app.page=page;
+  const context=$('#pageContext');
+  context.hidden=['robots','events'].includes(page);
+  $('#mapContext').hidden=!['map','locations','ops','settings','pixels'].includes(page);
+  if(page==='map')$('#page-map').before(context);
+  else $('#page-'+page).querySelector('.page-heading')?.after(context);
   for(const n of document.querySelectorAll('.page'))n.hidden=n.id!==`page-${page}`;
   for(const n of document.querySelectorAll('nav button')){
     const active=n.dataset.page===page;
@@ -131,7 +144,14 @@ function showPage(page) {
   if(location.hash!==`#${page}`)history.replaceState(null,'',`#${page}`);
   closeSidebar(true);
   if(page==='map')resize();
+  if(inventoryPages.includes(page)&&app.sites.length)run(loadRobotSites);
+  if((changed||target)&&!context.hidden&&app.sites.length) {
+    const selection=target||pageSelections.get(page);
+    const site=selection?.site||app.sites[0].site_id;
+    if(site!==app.site||!app.detail||(selection?.map&&selection.map!==app.map))run(()=>selectSite(site,selection?.map));
+  }
   window.observeUI?.pageShown(page);
+  window.pixelEditor?.pageShown(page);
 }
 const sidebar=$('#sidebar');
 const sidebarBackdrop=$('#sidebarBackdrop');
@@ -164,10 +184,26 @@ async function loadSites() {
   app.sites=await request('/api/v1/sites');
   options($('#siteSelect'),app.sites.map(s=>[s.site_id,s.name||s.site_id]),'현장 선택');
   renderSites();
+  if(inventoryPages.includes(app.page))await loadRobotSites();
 }
-async function selectSite(id) {
+async function loadRobotSites() {
+  const details=await Promise.all(app.sites.map(s=>request(`/api/v1/sites/${enc(s.site_id)}`)));
+  app.robotSites=new Map(details.map(s=>[s.site_id,s]));
+  renderRobots();
+  renderMaps();
+  for(const board of document.querySelectorAll('.site-map-overview')){
+    board.replaceChildren();
+    for(const site of details){
+      const item=el('div');
+      item.append(el('strong',site.name||site.site_id),el('span',site.maps.map(m=>m.name||m.map_id).join(', ')||'등록된 맵 없음'));
+      board.append(item);
+    }
+  }
+}
+async function selectSite(id, map=null) {
   if(window.pointEditor && !window.pointEditor.canLeave()){ $("#siteSelect").value=app.site||""; return; }
   if(window.jobUI && !window.jobUI.canLeave()){ $("#siteSelect").value=app.site||""; return; }
+  if(window.pixelEditor && !window.pixelEditor.canLeave()){ $('#siteSelect').value=app.site||''; return; }
   window.jobUI?.resetSite();
   window.opsUI?.resetSite();window.opsUI?.refresh(true).catch(()=>{});
   if(window.zoneEditor && !window.zoneEditor.canLeave()){
@@ -187,6 +223,7 @@ async function selectSite(id) {
   renderAll();
   $('#siteSelect').value=id||'';
   if(!id)return;
+  app.map=map;
   await refreshSite(token);
 }
 async function refreshSite(token=app.siteToken) {
@@ -197,6 +234,7 @@ async function refreshSite(token=app.siteToken) {
   // 다른 사용자의 버전 변경이나 주기 갱신이 작성 중인 구역을 지우지 않게 한다.
   if(window.zoneEditor?.active || window.pointEditor?.active)return;
   app.detail=detail;
+  app.robotSites.set(detail.site_id,detail);
   app.locations=locs;
   app.pickupStations=stations;
   app.jobs=jobs;
@@ -207,22 +245,26 @@ async function refreshSite(token=app.siteToken) {
   const oldVersion=view.version;
   const found=detail.maps.find(m=>m.map_id===oldMap);
   app.map=found?oldMap:(detail.maps.find(m=>m.active_version)?.map_id||detail.maps[0]?.map_id||null);
-  options($('#mapSelect'),detail.maps.map(m=>[m.map_id,m.map_id]),'맵 선택');
+  options($('#mapSelect'),mapChoices(),'맵 선택');
   $('#mapSelect').value=app.map||'';
-  for(const s of document.querySelectorAll('.map-options'))options(s,detail.maps.map(m=>[m.map_id,m.map_id]));
+  for(const s of document.querySelectorAll('.map-options'))options(s,mapChoices());
+  options($('#mapTarget'),mapChoices(),'새 맵');
+  syncMapForm();
   renderAll();
   const current=detail.maps.find(m=>m.map_id===app.map);
   if(oldMap!==app.map||oldVersion!==current?.active_version)await loadMap();
   else draw();
+  window.pixelEditor?.sync();
 }
 $('#siteSelect').onchange=()=>run(()=>selectSite($('#siteSelect').value));
 $('#mapSelect').onchange=()=>run(async()=>{
+  if(window.pixelEditor && !window.pixelEditor.canLeave()){ $('#mapSelect').value=app.map||''; return; }
   if(window.pointEditor && !window.pointEditor.canLeave()){ $("#mapSelect").value=app.map||""; return; }
   if(window.zoneEditor && !window.zoneEditor.canLeave()){
     $('#mapSelect').value=app.map||'';
     return;
   }
-  app.map=$('#mapSelect').value||null;await loadMap();renderAnnotations();
+  app.map=$('#mapSelect').value||null;await loadMap();renderAnnotations();window.pixelEditor?.sync();
 });
 $('#refresh').onclick=()=>run(async()=>{
   if(window.pointEditor && !window.pointEditor.canLeave())return;
@@ -237,7 +279,7 @@ function renderAll() {
   renderJobs();
   renderSteps();
   window.jobUI?.render();
-  for(const f of document.querySelectorAll('#robotForm,#jobForm,#mapForm,#locForm'))for(const control of f.elements)control.disabled=!app.site;
+  for(const f of document.querySelectorAll('#jobForm,#mapForm,#locForm'))for(const control of f.elements)control.disabled=!app.site;
 }
 function renderSites() {
   const tb=$('#siteRows');
@@ -250,45 +292,217 @@ function renderSites() {
 function renderMaps() {
   const tb=$('#mapRows');
   tb.replaceChildren();
-  for(const m of app.detail?.maps||[]){
+  for(const site of app.robotSites.values()){
+    const base=`/api/v1/sites/${enc(site.site_id)}`;
+    if(!site.maps.length)row(tb,[site.name||site.site_id,'등록된 맵 없음','—','—','—']);
+    for(const m of site.maps){
     const versions=el('div');
     for(const v of m.versions){
       if(v.is_active)versions.append(el('span',`${v.version} · 사용 중`,'ok'));
       else versions.append(button(v.version,async()=>{
-        if(!confirm(`${m.map_id}의 ${v.version} 버전을 활성화할까요? 배정 로봇에 맵이 전송됩니다.`))return;await request(`${siteURL()}/maps/${enc(m.map_id)}/activate`,'POST',{
+        if(!confirm(`${site.name} / ${m.name}의 ${v.version} 버전을 활성화할까요? 배정 로봇에 맵이 전송됩니다.`))return;await request(`${base}/maps/${enc(m.map_id)}/activate`,'POST',{
           version:v.version
-        });await refreshSite();notify('맵 버전을 활성화했습니다.');
+        });await loadRobotSites();if(site.site_id===app.site)await refreshSite();notify('맵 버전을 활성화했습니다.');
       }));
     }
-    row(tb,[m.map_id,m.active_version||'활성 버전 없음',versions,button('맵 보기',async()=>{
-      app.map=m.map_id;$('#mapSelect').value=m.map_id;showPage('map');await loadMap();
-    })]);
+    const title=el('div');
+    title.append(el('div',m.name),el('small',m.map_id,'muted'));
+    row(tb,[site.name||site.site_id,title,m.active_version||'활성 버전 없음',versions,[button('맵 보기',()=>{
+      showPage('map',{site:site.site_id,map:m.map_id});
+    }),button('다운로드',()=>downloadMap(m,base))]]);
+    }
   }
-  empty(tb,4,app.site?'등록된 맵이 없습니다. 맵 파일을 업로드하세요.':'먼저 현장을 선택하세요.');
+  empty(tb,5,app.sites.length?'현장별 맵을 불러오는 중입니다.':'현장 설정에서 현장을 등록하세요.');
 }
+async function downloadMap(m,base=siteURL()) {
+  // 활성 버전이 없으면 가장 최근 버전을 받는다.
+  const version=m.active_version||m.versions.at(-1)?.version;
+  if(!version)throw new Error('받을 버전이 없습니다.');
+  const key=window.fmsAuth.get();
+  const a=el('a');
+  a.href=`${base}/maps/${enc(m.map_id)}/export?version=${enc(version)}${key?'&api_key='+enc(key):''}`;
+  a.download=`${m.name}-${version}.zip`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+function syncMapForm() {
+  // 새 맵은 이름을 정할 수 있고, 기존 맵은 비우면 이름이 유지된다.
+  const target=$('#mapTarget').value;
+  $('#mapForm').elements.name.placeholder=target?`${mapName(target)} (유지)`:'floor-1 (비우면 파일의 이름)';
+}
+$('#mapTarget').onchange=syncMapForm;
+let robotBoardSnapshot;
 function renderRobots() {
-  const tb=$('#robotRows');
-  tb.replaceChildren();
-  for(const assigned of app.detail?.robots||[]){
-    const r=app.robots.get(assigned.robot_id),s=r?.state;
-    const actions=[button('상세',()=>showRobot(assigned.robot_id))];
-    actions.push(button('맵 재배정',async()=>{
-      const map=prompt('배정할 맵 ID',assigned.map_id);if(!map)return;await request(`${siteURL()}/robots/${enc(assigned.robot_id)}`,'PUT',{
-        map_id:map
-      });await refreshSite();notify('로봇의 맵 배정을 변경했습니다.');
-    }));
-    actions.push(button('등록 해제',async()=>{
-      if(!confirm(`${assigned.robot_id}의 현장 등록을 해제할까요?`))return;await request(`${siteURL()}/robots/${enc(assigned.robot_id)}`,'DELETE');await refreshSite();await loadSites();
-    },'danger'));
-    window.opsUI?.robotActions(assigned,actions);
-    row(tb,[assigned.robot_id,label(r?.liveness)||'미접속',window.opsUI?window.opsUI.robotStatus(r,assigned):s?label(s.sub_state||s.state):'상태 수신 전',s?.battery?`${s.battery.charge.toFixed(0)}%`:'—',assigned.map_id,r?(r.map_synced?'일치':'불일치'):'확인 전',actions]);
-  }
-  empty(tb,7,app.site?'등록된 로봇이 없습니다.':'먼저 현장을 선택하세요.');
-  const un=$('#unregistered');
-  un.replaceChildren();
-  for(const r of app.robots.values())if(!r.registered)un.append(el('p',`${r.robot_id} · ${label(r.liveness)}`));
-  if(!un.children.length)un.append(el('p','미등록 로봇이 없습니다.','muted'));
   options($('#jobRobot'),(app.detail?.robots||[]).map(r=>[r.robot_id,r.robot_id]),'로봇 선택');
+  if(app.page!=='robots')return;
+  const details=[...app.robotSites.values()];
+  const registered=details.reduce((n,s)=>n+s.robots.length,0);
+  const mapCount=details.reduce((n,s)=>n+s.maps.length,0);
+  const unregistered=[...app.robots.values()].filter(r=>!r.registered).sort((a,b)=>a.robot_id.localeCompare(b.robot_id));
+  const filter=$('#robotSiteFilter');
+  const snapshot=JSON.stringify([app.sites,details,filter.value,[...app.robots.values()].map(r=>[
+    r.robot_id,r.registered,r.liveness,r.display_status,r.map_synced,r.state?.battery?.charge.toFixed(0)
+  ])]);
+  if(snapshot===robotBoardSnapshot)return;
+  robotBoardSnapshot=snapshot;
+  const overview=$('#robotOverview');
+  overview.replaceChildren(summaryItem('미등록',unregistered.length,'attention'),summaryItem('등록',registered),summaryItem('현장 · 맵',`${details.length} · ${mapCount}`));
+  $('#unregisteredCount').textContent=`${unregistered.length}대`;
+  const un=$('#unregisteredRobots');
+  un.replaceChildren();
+  for(const r of unregistered)un.append(unregisteredRow(r));
+  if(!un.children.length)un.append(emptyState('현재 미등록 로봇이 없습니다.','새 로봇이 MQTT로 접속하면 여기에 표시됩니다.'));
+  const board=$('#robotAssignments');
+  const choices=app.sites.map(s=>[s.site_id,s.name||s.site_id]);
+  if(JSON.stringify(choices)!==filter.dataset.choices){
+    options(filter,choices,'전체 현장');
+    filter.dataset.choices=JSON.stringify(choices);
+  }
+  board.replaceChildren();
+  for(const brief of app.sites){
+    if(filter.value&&filter.value!==brief.site_id)continue;
+    const site=app.robotSites.get(brief.site_id);
+    if(site)board.append(siteAssignment(site));
+  }
+  if(!board.children.length)board.append(emptyState('등록된 현장이 없습니다.','현장 설정에서 현장과 맵을 먼저 등록하세요.'));
+}
+$('#robotSiteFilter').onchange=renderRobots;
+function summaryItem(name,value,tone='') {
+  const item=el('div',undefined,`robot-summary ${tone}`.trim());
+  item.append(el('span',name),el('strong',String(value)));
+  return item;
+}
+function emptyState(title,description) {
+  const box=el('div',undefined,'robot-empty');
+  box.append(el('strong',title),el('span',description));
+  return box;
+}
+function unregisteredRow(robot) {
+  const line=el('article',undefined,'unregistered-robot');
+  const identity=el('div',undefined,'robot-identity');
+  identity.append(el('span','▣','robot-glyph'),el('strong',robot.robot_id),el('span',label(robot.liveness),robot.liveness==='ONLINE'?'ok':'warn'));
+  line.append(identity,button('배정 위치 선택',()=>openRobotAssignment(robot.robot_id),'primary'));
+  return line;
+}
+function openRobotAssignment(robotId, assigned=null) {
+  const dialog=$('#robotAssignmentDialog');
+  const title=el('h3',`${robotId} ${assigned?'맵 재배정':'배정'}`);
+  title.id='robotAssignmentTitle';
+  const form=el('form',undefined,'robot-dialog-form');
+  const siteSelect=el('select'),mapSelect=el('select'),assign=el('button','배정','primary');
+  const siteField=el('label','현장'),mapField=el('label','맵');
+  siteField.append(siteSelect);
+  mapField.append(mapSelect);
+  assign.textContent=assigned?'변경 저장':'배정';
+  assign.type='submit';
+  const sites=[...app.robotSites.values()].filter(s=>s.maps.length);
+  options(siteSelect,sites.map(s=>[s.site_id,s.name||s.site_id]),sites.length?'현장 선택':'배정할 수 있는 현장 없음');
+  if(assigned)siteSelect.value=assigned.site_id;
+  else if(sites.length===1)siteSelect.value=sites[0].site_id;
+  siteSelect.disabled=!sites.length;
+  const syncButton=()=>{
+    assign.disabled=!mapSelect.value||(siteSelect.value===assigned?.site_id&&mapSelect.value===assigned.map_id);
+  };
+  const syncMaps=()=>{
+    const site=app.robotSites.get(siteSelect.value);
+    const maps=site?.maps||[];
+    mapSelect.value='';
+    options(mapSelect,maps.map(m=>[m.map_id,m.name||m.map_id]),siteSelect.value?'맵 선택':'현장을 먼저 선택');
+    if(maps.length===1)mapSelect.value=maps[0].map_id;
+    mapSelect.disabled=!site?.maps.length;
+    syncButton();
+  };
+  siteSelect.onchange=syncMaps;
+  mapSelect.onchange=syncButton;
+  const cancel=button('취소',()=>dialog.close());
+  const error=el('p',undefined,'bad');
+  error.setAttribute('role','alert');
+  error.hidden=true;
+  form.addEventListener('submit',e=>{
+    e.preventDefault();
+    if(assign.disabled)return;
+    run(async()=>{
+      assign.disabled=true;
+      cancel.disabled=true;
+      siteSelect.disabled=true;
+      mapSelect.disabled=true;
+      error.hidden=true;
+      const base=`/api/v1/sites/${enc(siteSelect.value)}/robots`;
+      const map_id=mapSelect.value;
+      try{
+        if(assigned&&siteSelect.value===assigned.site_id)await request(`${base}/${enc(robotId)}`,'PUT',{map_id});
+        else await request(base,'POST',{robot_id:robotId,map_id,from_site_id:assigned?.site_id});
+      }catch(e){
+        error.textContent=e.message;
+        error.hidden=false;
+        cancel.disabled=false;
+        siteSelect.disabled=false;
+        mapSelect.disabled=false;
+        syncButton();
+        return;
+      }
+      dialog.close();
+      notify(`${robotId}의 배정을 저장했습니다.`);
+      await loadSites();
+      await pollFleet();
+    });
+  });
+  syncMaps();
+  if(assigned){mapSelect.value=assigned.map_id;syncButton();}
+  const actions=el('div',undefined,'robot-dialog-actions');
+  actions.append(cancel,assign);
+  form.append(siteField,mapField,error,actions);
+  dialog.replaceChildren(title,form);
+  dialog.oncancel=e=>{if(cancel.disabled)e.preventDefault();};
+  dialog.showModal();
+}
+function siteAssignment(site) {
+  const section=el('section',undefined,'site-assignment');
+  const heading=el('div',undefined,'site-assignment-heading');
+  const title=el('div');
+  title.append(el('h4',site.name||site.site_id),el('span',site.site_id));
+  heading.append(title,el('span',`${site.robots.length}대 · 맵 ${site.maps.length}개`,'site-assignment-count'));
+  section.append(heading);
+  const maps=el('div',undefined,'map-assignment-list');
+  for(const map of site.maps){
+    const assigned=site.robots.filter(r=>r.map_id===map.map_id).sort((a,b)=>a.robot_id.localeCompare(b.robot_id));
+    const mapRow=el('div',undefined,'map-assignment');
+    const mapInfo=el('div',undefined,'map-assignment-name');
+    mapInfo.append(el('strong',map.name),el('span',map.active_version?'활성 맵':'활성 버전 없음',map.active_version?'ok':'warn'));
+    const robots=el('div',undefined,'assigned-robots');
+    for(const assignment of assigned)robots.append(assignedRobot(site,assignment));
+    if(!assigned.length)robots.append(el('span','배정된 로봇 없음','map-empty-label'));
+    mapRow.append(mapInfo,robots);
+    maps.append(mapRow);
+  }
+  if(!site.maps.length)maps.append(emptyState('등록된 맵이 없습니다.','맵 관리에서 맵을 추가하면 로봇을 배정할 수 있습니다.'));
+  section.append(maps);
+  return section;
+}
+function assignedRobot(site,assigned) {
+  const robot=app.robots.get(assigned.robot_id),state=robot?.state;
+  const card=el('article',undefined,'assigned-robot');
+  const main=el('button',undefined,'assigned-robot-main');
+  main.type='button';
+  main.setAttribute('aria-label',`${assigned.robot_id} 상세 보기`);
+  main.onclick=()=>showRobot(assigned.robot_id);
+  const identity=el('span',undefined,'assigned-robot-name');
+  identity.append(el('span','▣','robot-glyph'),el('strong',assigned.robot_id));
+  const meta=el('span',undefined,'assigned-robot-meta');
+  meta.append(el('span',window.opsUI?window.opsUI.robotStatus(robot,assigned):state?label(state.sub_state||state.state):'상태 수신 전'),el('span',state?.battery?`${state.battery.charge.toFixed(0)}%`:'배터리 —'),el('span',robot?.map_synced?'맵 일치':'맵 확인 필요',robot?.map_synced?'ok':'warn'));
+  main.append(identity,meta);
+  const controls=el('div',undefined,'assigned-robot-controls');
+  controls.append(button('맵 변경',()=>openRobotAssignment(assigned.robot_id,assigned)));
+  controls.append(button('등록 해제',async()=>{
+    if(!confirm(`${assigned.robot_id}의 현장 등록을 해제할까요?`))return;
+    await request(`/api/v1/sites/${enc(site.site_id)}/robots/${enc(assigned.robot_id)}`,'DELETE');
+    await loadSites();
+    await pollFleet();
+    notify(`${assigned.robot_id}의 등록을 해제했습니다.`);
+  },'danger'));
+  card.append(main,controls);
+  return card;
 }
 function poseText(p) {
   return `${Number(p.x).toFixed(3)} / ${Number(p.y).toFixed(3)} / ${Number(p.theta||0).toFixed(3)}`;
@@ -297,11 +511,11 @@ function renderLocations() {
   const tb=$('#locationRows');
   tb.replaceChildren();
   // 픽업·반납 지점은 구역과 함께 맵의 픽업스테이션 메뉴에서 삭제한다. 여기서는 이름만 바꾼다 (반납 지점은 스테이션 이름을 따른다).
-  for(const l of app.locations)row(tb,[l.name,l.map_id,types[l.type]||l.type,poseText(l),[...(l.type==='tray_return'?[]:[button('편집',()=>fillLocation(l,true))]),...(['pickup','tray_return'].includes(l.type)?[]:[button('삭제',async()=>{
+  for(const l of app.locations)row(tb,[l.name,mapName(l.map_id),types[l.type]||l.type,poseText(l),[...(l.type==='tray_return'?[]:[button('편집',()=>fillLocation(l,true))]),...(['pickup','tray_return'].includes(l.type)?[]:[button('삭제',async()=>{
     if(!confirm(`목적지 '${l.name}'을 삭제할까요?`))return;await request(`${siteURL()}/locations/${enc(l.name)}`,'DELETE');if(app.edit===l.name)resetEdit();await refreshSite();notify('목적지를 삭제했습니다.');
   },'danger')])]]);
   empty(tb,5,app.site?'등록한 목적지가 없습니다.':'먼저 현장을 선택하세요.');
-  options($('#jobTarget'),app.locations.map(l=>[l.name,`${l.name} (${l.map_id})`]),'목적지 선택');
+  options($('#jobTarget'),app.locations.map(l=>[l.name,`${l.name} (${mapName(l.map_id)})`]),'목적지 선택');
   renderAnnotations();
 }
 function renderAnnotations() {
@@ -323,7 +537,7 @@ function fillLocation(l,edit) {
   f.elements.name.readOnly=false;
   $('#locFormTitle').textContent=edit?'목적지 편집':'맵 위치 가져오기';
   $('#cancelLocEdit').hidden=false;
-  showPage('locations');
+  showPage('locations',{site:app.site,map:app.map});
   f.elements.name.focus();
 }
 function resetEdit() {
@@ -395,11 +609,10 @@ function form(id, handler) {
 form('#siteForm',async f=>{
   const site=await request('/api/v1/sites','POST',Object.fromEntries(f));$('#siteForm').reset();await loadSites();await selectSite(site.site_id);notify('현장을 등록했습니다.');
 });
-form('#robotForm',async f=>{
-  await request(`${siteURL()}/robots`,'POST',Object.fromEntries(f));await refreshSite();await loadSites();notify('로봇을 등록했습니다.');
-});
 form('#mapForm',async f=>{
-  f.set('activate',$('#mapForm').elements.activate.checked?'true':'false');const result=await request(`${siteURL()}/maps`,'POST',f);await refreshSite();await loadSites();notify(`맵을 업로드했습니다.${result.warnings?.length?' '+result.warnings.join(' / '):''}`);
+  f.set('activate',$('#mapForm').elements.activate.checked?'true':'false');
+  for(const k of ['map_id','name','despeckle_iterations'])if(!f.get(k))f.delete(k);
+  const result=await request(`${siteURL()}/maps`,'POST',f);$('#mapForm').reset();await refreshSite();await loadSites();notify(`맵을 업로드했습니다.${result.warnings?.length?' '+result.warnings.join(' / '):''}`);
 });
 form('#locForm',async f=>{
   const data=Object.fromEntries(f);
@@ -467,7 +680,7 @@ async function loadMap() {
   const token=app.mapToken,base=mapURL(),version=map.active_version;
   const file=name=>`${base}/files/${enc(name)}?version=${enc(version)}`;
   $('#mapEmpty h2').textContent='맵을 불러오는 중';
-  $('#mapEmpty p').textContent=app.map;
+  $('#mapEmpty p').textContent=mapName(app.map);
   try{
     const [meta,annotations]=await Promise.all([request(file('fms_map.json')),request(file('annotations.json'))]);
     const image=new Image();
@@ -480,7 +693,7 @@ async function loadMap() {
       image,meta,annotations,version
     });
     $('#mapEmpty').hidden=true;
-    $('#mapCaption').textContent=app.map;
+    $('#mapCaption').textContent=mapName(app.map);
     fit();
     renderAnnotations();
   }
@@ -593,7 +806,7 @@ function draw() {
     pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
     ctx.closePath();
     const traffic=z.type==='occupancy'?window.trafficView?.snapshot?.zones.find(t=>t.zone_id===z.zone_id):null;
-    const color=z.type==='occupancy'?(traffic?.status==='blocked'?'#e57982':traffic?.status==='occupied'?'#e2bd79':'#59c8be'):z.type==='pickup'?'#f0a35e':z.type==='elevator'?'#ab9aee':z.type==='slow'?'#d6ad59':z.type==='oneway'?'#77a9e4':'#e57982';
+    const color=z.type==='occupancy'?(traffic?.status==='blocked'?'#e57982':traffic?.status==='occupied'?'#e2bd79':'#59c8be'):z.type==='pickup'?'#f0a35e':z.type==='elevator'?'#ab9aee':z.type==='slow'?'#d6ad59':z.type==='oneway'?'#77a9e4':z.type==='work'?'#c9d65a':'#e57982';
     ctx.fillStyle=color+'32';
     ctx.fill();
     ctx.strokeStyle=color;
@@ -771,7 +984,7 @@ function showObject(hit) {
   else {
     const station=d.type==='pickup'?app.pickupStations.find(s=>s.station_id===d.zone_id):null;
     box.append(el('h3',station?.name||d.name||'이름 없는 구역'),el('p',({
-      prohibit:'주행금지구역 (Forbidden zone)',elevator:'엘리베이터 구역 · 위치 표시용',slow:'감속 구역 · 구역 안 속도 제한',oneway:'일방통행 구역 · 표시 전용',
+      prohibit:'주행금지구역 (Forbidden zone)',elevator:'엘리베이터 구역 · 위치 표시용',slow:'감속 구역 · 구역 안 속도 제한',work:'작업 전용 구역 · 목적지가 안일 때만 진입',oneway:'일방통행 구역 · 표시 전용',
       occupancy:d.door?`자동문 · 문 ID ${d.door.door_id} · 한 대씩 통과`
         :d.gates?.length?'점유 존 · 한 대씩 통과':'노드 없는 점유구역 · 한 대씩 진입',
       pickup:'픽업스테이션 구역 · 적재 장치 위치 표시용 (주행을 막지 않음)'
@@ -934,6 +1147,7 @@ setInterval(()=>{
 setInterval(()=>{
   if(!app.site||siteBusy)return;siteBusy=true;run(async()=>{
     try{
+      if(app.page==='robots')await loadSites();
       await refreshSite();
     }
     finally{

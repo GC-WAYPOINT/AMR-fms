@@ -22,7 +22,7 @@ class RectangleZoneRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False, str_strip_whitespace=True)
     base_version: str = Field(min_length=1)
     name: str = Field(min_length=1, max_length=128)
-    type: Literal['prohibit', 'elevator', 'occupancy', 'occupancy_auto', 'slow', 'autodoor']
+    type: Literal['prohibit', 'elevator', 'occupancy', 'occupancy_auto', 'slow', 'work', 'autodoor']
     speed_limit: float | None = Field(default=None, gt=0, le=10)   # 감속 구역(slow)의 최고 속도 m/s
     gates: list[TrafficGate] = Field(default_factory=list, max_length=16)
     x: float

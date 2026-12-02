@@ -117,6 +117,7 @@ window.zoneEditor = (() => {
       ? (oneway() ? '대기 node 에서 출구 node 방향으로만, 한 대씩 통과합니다. 반대 방향 진입로는 만들지 않습니다. 저장하면 새 맵 버전을 로봇에 전달합니다.'
         : '한 대씩 통과합니다. 대기·출구는 차체 여유를 두고 배치하세요. 저장하면 새 맵 버전을 로봇에 전달합니다.')
       : field('type').value === 'slow' ? '구역 안에서 로봇이 이 속도 이하로 달립니다. 주행을 막지는 않습니다. 감속을 지원하는 로봇 클라이언트가 필요합니다.'
+      : field('type').value === 'work' ? '지나가는 경로는 이 구역을 피합니다. 목적지나 출발 위치가 구역 안일 때만 들어갑니다. 작업 전용 구역을 지원하는 로봇 클라이언트가 필요합니다.'
       : '저장하면 새 맵 버전을 활성화하고 로봇에 전달합니다. 엘리베이터 구역은 위치 표시용입니다.';
     $('#addTrafficGate').disabled = busy;
     $('#trafficGateRows').querySelectorAll('input,select,button').forEach(control => { control.disabled = busy; });
@@ -415,7 +416,7 @@ window.zoneEditor = (() => {
   }
   function drawEditor() {
     if (!active || !view.image) return;
-    const color = pickup ? PICKUP_COLOR : occupancy() || automatic() || autodoor() ? '#59c8be' : field('type').value==='elevator' ? '#ab9aee' : '#f2848c';
+    const color = pickup ? PICKUP_COLOR : occupancy() || automatic() || autodoor() ? '#59c8be' : field('type').value==='elevator' ? '#ab9aee' : field('type').value==='work' ? '#c9d65a' : '#f2848c';
     if (rect) {
       const pts=geometry.corners(rect).map(point), a=pts[0];
       ctx.save(); ctx.fillStyle=color+'45'; ctx.strokeStyle=color; ctx.lineWidth=2;
@@ -470,7 +471,7 @@ window.zoneEditor = (() => {
       if (station) box.append(button('픽업스테이션 삭제', () => deleteStation(station), 'danger'));
       return;
     }
-    if (['prohibit','elevator','occupancy','slow'].includes(zone.type) && rectangle(zone.polygon))
+    if (['prohibit','elevator','occupancy','slow','work'].includes(zone.type) && rectangle(zone.polygon))
       box.append(button('구역 편집',()=>start(zone)), button('구역 복사',()=>copy(zone)));
     box.append(button('구역 삭제',async()=>{
       if (!confirm(`'${zone.name||zone.zone_id}' 구역을 삭제하고 새 맵 버전을 적용할까요?`)) return;

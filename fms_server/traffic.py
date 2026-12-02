@@ -135,14 +135,32 @@ class AutomaticGate:
     gate_id: str
 
 
+def near_polygon(polygon, x, y, margin):
+    """점(또는 좌표 배열)이 다각형 안이거나 변에서 margin 이내인가 (robot map_model.cpp polygon_near 와 같은 규칙)."""
+    inside, near = False, False
+    for a, b in zip([polygon[-1], *polygon[:-1]], polygon):
+        crosses = (b.y > y) != (a.y > y)
+        edge_x = (a.x - b.x) * (y - b.y) / ((a.y - b.y) or 1.0) + b.x
+        inside = inside ^ (crosses & (x < edge_x))
+        vx, vy = b.x - a.x, b.y - a.y
+        t = np.clip(((x - a.x) * vx + (y - a.y) * vy) / ((vx*vx + vy*vy) or 1.0), 0.0, 1.0)
+        near = near | (np.hypot(x - a.x - t*vx, y - a.y - t*vy) <= margin)
+    return inside | near
+
+
 class ZonePlanner:
     """흰 픽셀 위 최단 경로가 지나는 존으로 통과 순서를 고른다. 실제 경로는 로봇이 계획한다.
 
-    존은 경로 탐색에 반영하지 않는다. 벽(정적 맵의 주행 불가)과 등록된 장애물만 피한 최단 경로를 한 번
-    구하고, 그 경로가 들어가는 존을 차례로 본다."""
+    점유 존은 경로 탐색에 반영하지 않는다. 벽(정적 맵의 주행 불가), 등록된 장애물, 닫힌 작업 전용 구역을
+    피한 최단 경로를 한 번 구하고, 그 경로가 들어가는 점유 존을 차례로 본다.
 
-    def __init__(self, model, zones, state):
+    작업 전용 구역(work_zones)은 출발점이나 목적지가 안일 때만 연다 (로봇 planner 와 같은 규칙)."""
+
+    def __init__(self, model, zones, state, work_zones=()):
         self.model, self.zones = model, zones
+        self.work_zones = list(work_zones)
+        self.half_width = state.width / 2
+        self._work_masks = {}
         self.margin = radius(state)
         grid = model.classify_grid() == 2
         self.free = grid.copy()
@@ -161,14 +179,16 @@ class ZonePlanner:
         self.factor = zone_grid.coarse_factor(model.metadata.resolution)
         self.obstacles = ()           # 맵 전역 장애물 [(x, y, width, height)]. set_obstacles 로 바꾼다
         self.obstacle_margin = state.width / 2 + 0.05
-        self._walk = self._coarse_walk = None
+        self._walk = None
+        self._coarse_walk = {}        # 닫힌 작업 전용 구역 ID 묶음 -> 거친 격자
 
     def set_obstacles(self, rects):
         """막힌 통로를 경로 탐색에 반영한다."""
         rects = tuple(sorted((round(x, 3), round(y, 3), round(w, 3), round(h, 3)) for x, y, w, h in rects))
         if rects != self.obstacles:
             self.obstacles = rects
-            self._walk = self._coarse_walk = None
+            self._walk = None
+            self._coarse_walk = {}
 
     def walkable(self):
         """주행 가능 정밀 격자: 팽창한 흰 픽셀에서 등록 장애물(여유 포함)을 뺀 것. 존은 막지 않는다."""
@@ -181,6 +201,51 @@ class ZonePlanner:
                 free[max(0, p0[1]):max(0, p1[1] + 1), max(0, p0[0]):max(0, p1[0] + 1)] = False
             self._walk = free
         return self._walk
+
+    def _closed_work(self, start, goal=None):
+        """이 구간에서 막는 작업 전용 구역. 목적지는 구역 + 반폭까지, 출발점은 그보다 10 cm 안쪽부터 "안" 이다."""
+        start_margin = max(0.0, self.half_width - 0.1)
+        return [z for z in self.work_zones
+                if not near_polygon(z.polygon, start.x, start.y, start_margin)
+                and not (goal is not None and near_polygon(z.polygon, goal.x, goal.y, self.half_width))]
+
+    def _work_cells(self, zone, margin):
+        """구역 + margin 에 걸치는 정밀 격자 칸. 경계 상자 안만 계산한다."""
+        key = (zone.zone_id, margin)
+        if key not in self._work_masks:
+            m = self.model.metadata
+            mask = np.zeros(self.free.shape, dtype=bool)
+            xs, ys = [p.x for p in zone.polygon], [p.y for p in zone.polygon]
+            x0, y0 = self.model.world_to_pixel(min(xs) - margin, min(ys) - margin)
+            x1, y1 = self.model.world_to_pixel(max(xs) + margin, max(ys) + margin)
+            x0, y0 = max(0, x0 - 1), max(0, y0 - 1)
+            x1, y1 = min(mask.shape[1] - 1, x1 + 1), min(mask.shape[0] - 1, y1 + 1)
+            if x0 <= x1 and y0 <= y1:
+                yy, xx = np.ogrid[y0:y1+1, x0:x1+1]
+                mask[y0:y1+1, x0:x1+1] = near_polygon(zone.polygon, m.origin_x + (xx + 0.5) * m.resolution,
+                                                      m.origin_y + (yy + 0.5) * m.resolution, margin)
+            self._work_masks[key] = mask
+        return self._work_masks[key]
+
+    def _without_work(self, free, closed, start):
+        """free 에서 닫힌 구역을 뺀다. 여유 띠에 살짝 걸친 출발점은 빠져나올 수 있게 주변 0.2 m 를 남긴다."""
+        if not closed:
+            return free
+        out = free.copy()
+        for z in closed:
+            out &= ~self._work_cells(z, self.half_width)
+        if any(near_polygon(z.polygon, start.x, start.y, self.half_width) for z in closed):
+            px, py = self.model.world_to_pixel(start.x, start.y)
+            r = math.ceil(0.2 / self.model.metadata.resolution)
+            y0, x0 = max(0, py - r), max(0, px - r)
+            window = (slice(y0, py + r + 1), slice(x0, px + r + 1))
+            yy, xx = np.ogrid[y0:y0 + out[window].shape[0], x0:x0 + out[window].shape[1]]
+            disc = (xx - px)**2 + (yy - py)**2 <= r*r
+            body = np.zeros_like(disc)
+            for z in closed:
+                body |= self._work_cells(z, 0.0)[window]
+            out[window] |= disc & free[window] & ~body
+        return out
 
     def _coordinates(self):
         m = self.model.metadata
@@ -202,7 +267,8 @@ class ZonePlanner:
     def path(self, start, goal):
         """흰 픽셀 위 start -> goal 최단 경로 [(x, y)] (양 끝은 정확한 좌표). 거친 격자에서 A* 한 번."""
         model, f = self.model, self.factor
-        walk = self.walkable()
+        closed = self._closed_work(start, goal)
+        walk = self._without_work(self.walkable(), closed, start)
         h, w = walk.shape
         a, b = model.world_to_pixel(start.x, start.y), model.world_to_pixel(goal.x, goal.y)
         # 출발점은 장애물 바로 옆에 서 있을 수 있다 (막혀서 멈춘 로봇). 정적 맵에서 갈 수 있으면 출발은 허용한다.
@@ -210,9 +276,14 @@ class ZonePlanner:
             raise TrafficError("출발 위치가 주행 가능 영역(흰 픽셀) 밖입니다")
         if not (0 <= b[0] < w and 0 <= b[1] < h and walk[b[1], b[0]]):
             raise TrafficError("목적지가 주행 가능 영역(흰 픽셀) 밖이거나 장애물에 막혔습니다")
-        if self._coarse_walk is None:
-            self._coarse_walk = zone_grid.coarsen(walk, f)
-        grid = self._coarse_walk
+        # 출발 칸을 연 격자는 출발점마다 달라서 캐시하지 않는다.
+        escaping = any(near_polygon(z.polygon, start.x, start.y, self.half_width) for z in closed)
+        key = tuple(z.zone_id for z in closed)
+        grid = None if escaping else self._coarse_walk.get(key)
+        if grid is None:
+            grid = zone_grid.coarsen(walk, f)
+            if not escaping:
+                self._coarse_walk[key] = grid
         ca, cb = (a[0] // f, a[1] // f), (b[0] // f, b[1] // f)
         if not grid[ca[1], ca[0]]:                       # 장애물에 막힌 출발 칸만 연다
             grid = grid.copy()
@@ -349,7 +420,9 @@ class ZonePlanner:
             if not model.in_bounds(exit_pose.x, exit_pose.y):
                 return False
             goal = model.world_to_pixel(exit_pose.x, exit_pose.y)
-        key = ("egress", zone.zone_id, start, goal, waiting.x, waiting.y, clearance)
+        closed = self._closed_work(source, exit_pose)
+        key = ("egress", zone.zone_id, start, goal, waiting.x, waiting.y, clearance,
+               tuple(z.zone_id for z in closed))
         if key not in self.cache:
             wx, wy = self._coordinates()
             # 경계 주변에서 퇴장할 여유를 확인한다. 우회가 너무 멀면 접근 전에 기다리게 한다.
@@ -362,7 +435,8 @@ class ZonePlanner:
             x0, y0 = max(0, x0), max(0, y0)
             xs, ys = slice(x0, x1 + 1), slice(y0, y1 + 1)
             wx, wy = wx[:, xs], wy[ys, :]
-            free = self.free[ys, xs] & ((wx - waiting.x)**2 + (wy - waiting.y)**2 > clearance**2)
+            base = self._without_work(self.free, closed, source)
+            free = base[ys, xs] & ((wx - waiting.x)**2 + (wy - waiting.y)**2 > clearance**2)
             for other in self.zones:
                 if other.zone_id != zone.zone_id:
                     free[self._zone_cells(other, self.margin, (wx, wy))] = False
@@ -694,7 +768,8 @@ class TrafficController:
         if planner is None:
             if len(self.planners) == 2:
                 self.planners.pop(next(iter(self.planners)))
-            planner = ZonePlanner(store.load_map_model(map_id, version), zones, state)
+            work = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.WORK]
+            planner = ZonePlanner(store.load_map_model(map_id, version), zones, state, work)
         self.planners[cache_key] = planner
         return planner
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 from common.schemas import ConnectionState, RobotState
 from fms_server.main import app
 from fms_server.sites import SiteRegistry
-from fms_server.tests.factories import make_state
+from fms_server.tests.factories import make_state, upload_map
 
 VENDOR = Path("maps/641931de9eae7cecb34d5765")
 
@@ -38,11 +40,7 @@ def _files():
 
 def _make_site_with_map(client, site_id="hq", map_id="floor-1", activate=True):
     client.post("/api/v1/sites", json={"site_id": site_id, "name": "본사"})
-    r = client.post(
-        f"/api/v1/sites/{site_id}/maps",
-        data={"map_id": map_id, "activate": str(activate).lower()},
-        files=_files(),
-    )
+    r = upload_map(client, f"/api/v1/sites/{site_id}/maps", {"map_id": map_id, "activate": str(activate).lower()}, _files())
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -86,9 +84,7 @@ def test_upload_map_to_site(client):
 
 
 def test_upload_to_missing_site_404(client):
-    r = client.post(
-        "/api/v1/sites/ghost/maps", data={"map_id": "floor-1"}, files=_files()
-    )
+    r = upload_map(client, "/api/v1/sites/ghost/maps", {"map_id": "floor-1"}, _files())
     assert r.status_code == 404
 
 
@@ -111,11 +107,7 @@ def test_bundle_and_manifest(client):
 def test_two_maps_per_site(client):
     client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
     for mid, dsp in (("floor-1", "0"), ("floor-2", "2")):
-        r = client.post(
-            f"/api/v1/sites/hq/maps",
-            data={"map_id": mid, "despeckle_iterations": dsp, "activate": "true"},
-            files=_files(),
-        )
+        r = upload_map(client, f"/api/v1/sites/hq/maps", {"map_id": mid, "despeckle_iterations": dsp, "activate": "true"}, _files())
         assert r.status_code == 200
     maps = {m["map_id"] for m in client.get("/api/v1/sites/hq/maps").json()}
     assert maps == {"floor-1", "floor-2"}
@@ -156,9 +148,23 @@ def test_register_robot_and_becomes_available(client):
         fleet.forget("AMR-001")
 
 
-def test_set_map_carries_uid_not_admin_label(client, monkeypatch):
-    """SET_MAP 의 map_id params 는 관리자 라벨(floor-1)이 아니라 map_uid 여야 한다."""
-    from fms_server.mapkit.store import compute_map_uid
+def test_move_robot_between_sites(client):
+    _make_site_with_map(client)
+    _make_site_with_map(client, site_id="branch")
+    source = "/api/v1/sites/hq/robots"
+    target = "/api/v1/sites/branch/robots"
+    robot = {"robot_id": "AMR-MOVE", "map_id": "floor-1"}
+    assert client.post(source, json=robot).status_code == 200
+    move = {**robot, "from_site_id": "hq"}
+    assert client.post(target, json={**move, "map_id": "missing"}).status_code == 422
+    assert len(client.get(source).json()) == 1
+    assert client.post(target, json=move).status_code == 200
+    assert client.get(source).json() == []
+    assert client.get(target).json()[0]["robot_id"] == robot["robot_id"]
+
+
+def test_set_map_carries_map_id(client, monkeypatch):
+    """SET_MAP 의 map_id params 는 맵 id 그대로다."""
 
     sent = []
     monkeypatch.setattr(app.state.mqtt, "publish_instant", lambda a: sent.append(a))
@@ -171,20 +177,18 @@ def test_set_map_carries_uid_not_admin_label(client, monkeypatch):
         client.post("/api/v1/sites/hq/robots", json={"robot_id": "AMR-U", "map_id": "floor-1"})
         assert sent, "SET_MAP 이 발행되지 않았다"
         params = sent[-1].params
-        uid = compute_map_uid("hq", "floor-1")
+        uid = "floor-1"
         assert params["map_id"] == uid
-        assert params["map_id"] != "floor-1"
         assert params["map_version"] == body["version"]
-        assert "/sites/hq/maps/floor-1/bundle" in params["url"]  # url 은 사람이 읽는 라우트
+        assert "/sites/hq/maps/floor-1/bundle" in params["url"]  
     finally:
         fleet.forget("AMR-U")
 
 
 def test_map_uid_in_responses(client):
-    from fms_server.mapkit.store import compute_map_uid
 
     body = _make_site_with_map(client)
-    uid = compute_map_uid("hq", "floor-1")
+    uid = "floor-1"
     assert body["map_uid"] == uid
 
     m = client.get("/api/v1/sites/hq/maps/floor-1").json()
@@ -227,11 +231,7 @@ def test_robot_with_stale_map_not_available(client):
 def test_reassign_and_unregister(client):
     client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
     for mid, dsp in (("floor-1", "0"), ("floor-2", "2")):
-        client.post(
-            "/api/v1/sites/hq/maps",
-            data={"map_id": mid, "despeckle_iterations": dsp, "activate": "true"},
-            files=_files(),
-        )
+        upload_map(client, "/api/v1/sites/hq/maps", {"map_id": mid, "despeckle_iterations": dsp, "activate": "true"}, _files())
     client.post("/api/v1/sites/hq/robots", json={"robot_id": "AMR-003", "map_id": "floor-1"})
 
     put = client.put("/api/v1/sites/hq/robots/AMR-003", json={"map_id": "floor-2"})
@@ -258,8 +258,7 @@ def test_upload_generated_map_without_grid_cfg(client):
     metadata = json.loads((source / 'fms_map.json').read_text())
     files = [("files", (name, (source / name).read_bytes()))
              for name in ('fms_map.json', metadata['image'])]
-    response = client.post('/api/v1/sites/generated/maps',
-                           data={'map_id': 'loop', 'activate': 'true'}, files=files)
+    response = upload_map(client, '/api/v1/sites/generated/maps', {'map_id': 'loop', 'activate': 'true'}, files)
     assert response.status_code == 200, response.text
     result = response.json()
     base = '/api/v1/sites/generated/maps/loop'
@@ -274,5 +273,89 @@ def test_upload_generated_map_without_grid_cfg(client):
 
     # 깨진 메타데이터는 서버 오류(500)가 아니라 업로드 오류(422)다.
     files = [('files', ('fms_map.json', b'{broken'))]
-    response = client.post('/api/v1/sites/generated/maps', data={'map_id': 'bad'}, files=files)
+    response = upload_map(client, '/api/v1/sites/generated/maps', {'map_id': 'bad'}, files)
     assert response.status_code == 422
+
+
+# =============================================================================
+# 맵 UUID / 이름 / 내려받기
+# =============================================================================
+
+MAPS = "/api/v1/sites/hq/maps"
+
+
+def _upload(client, files=None, **data):
+    return client.post(MAPS, data={"activate": "true", **data}, files=files or _files())
+
+
+def test_upload_issues_uuid_and_new_version_for_existing(client):
+    client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
+    first = _upload(client, name="1층").json()
+    map_id = first["map_id"]
+    assert str(uuid.UUID(map_id)) == map_id == first["map_uid"]
+    assert first["name"] == "1층"
+    assert (app.state.sites.map_store("hq").root / map_id / "map.json").is_file()
+
+    again = _upload(client, map_id=map_id, despeckle_iterations="2").json()
+    assert again["map_id"] == map_id and again["name"] == "1층"
+    assert again["version"] != first["version"]
+    assert len(client.get(MAPS).json()) == 1
+
+    other = _upload(client).json()
+    assert other["map_id"] != map_id
+
+
+def test_upload_unknown_id_404_and_duplicate_name_409(client):
+    client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
+    assert _upload(client, map_id=str(uuid.uuid4())).status_code == 404
+    assert _upload(client, name="1층").status_code == 200
+    assert _upload(client, name="1층").status_code == 409
+    assert len(client.get(MAPS).json()) == 1
+
+
+def test_export_zip_roundtrip(client):
+    client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
+    files = _files() + [("files", ("chargers.json", b'{"chargers":[{"id":"c1","x":1.0,"y":2.0,"theta":0.0}]}'))]
+    first = _upload(client, files, name="1층", despeckle_iterations="1").json()
+    map_id = first["map_id"]
+    client.post("/api/v1/sites/hq/locations",
+                json={"name": "dest", "map_id": map_id, "x": 3.0, "y": 4.0, "theta": 1.0})
+
+    r = client.get(f"{MAPS}/{map_id}/export")
+    assert r.status_code == 200
+    assert "filename*=UTF-8''1%EC%B8%B5-" in r.headers["content-disposition"]
+    zf = zipfile.ZipFile(io.BytesIO(r.content))
+    names = set(zf.namelist())
+    assert {f"{map_id}/{n}" for n in ("fms_map.json", "map.json", "fms_locations.json", "chargers.json",
+                                      "bundle/manifest.json")} <= names
+    meta = json.loads(zf.read(f"{map_id}/fms_map.json"))
+    assert meta["name"] == map_id
+    assert f"{map_id}/{meta['image']}" in names
+
+    # 다른 현장에 올리면 새 UUID, 내용(구역·충전기·목적지·이름)은 같다
+    client.post("/api/v1/sites", json={"site_id": "branch", "name": "지점"})
+    up = client.post("/api/v1/sites/branch/maps", data={"activate": "true"},
+                     files=[("files", ("map.zip", r.content))])
+    assert up.status_code == 200, up.text
+    copy = up.json()
+    assert copy["map_id"] != map_id and copy["name"] == "1층"
+    registry = app.state.sites
+    src, dst = registry.map_store("hq"), registry.map_store("branch")
+    a, b = src.load_annotations(map_id), dst.load_annotations(copy["map_id"])
+    assert a.zones == b.zones and a.locations == b.locations
+    assert dst.file_path(copy["map_id"], "chargers.json").read_bytes() == \
+        src.file_path(map_id, "chargers.json").read_bytes()
+    assert dst.manifest(copy["map_id"])["despeckle_iterations"] == 1
+    loc = client.get("/api/v1/sites/branch/locations/dest").json()
+    assert (loc["map_id"], loc["x"], loc["theta"]) == (copy["map_id"], 3.0, 1.0)
+
+    # 같은 현장에 새 맵으로 올리면 이름은 번호가 붙고, 이미 있는 목적지는 건드리지 않는다
+    dup = client.post(MAPS, data={"activate": "true"}, files=[("files", ("map.zip", r.content))]).json()
+    assert dup["name"] == "1층 (2)"
+    assert any("dest" in w for w in dup["warnings"])
+    assert client.get("/api/v1/sites/hq/locations/dest").json()["map_id"] == map_id
+
+
+def test_upload_broken_zip_422(client):
+    client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
+    assert _upload(client, [("files", ("map.zip", b"nope"))]).status_code == 422

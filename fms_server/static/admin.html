@@ -10,6 +10,7 @@
 <script src="/static/zone-editor.js" defer></script>
 <script src="/static/traffic.js" defer></script>
 <script src="/static/map-points.js" defer></script>
+<script src="/static/pixel-editor.js" defer></script>
 <script src="/static/elevators.js" defer></script>
 <script src="/static/elevator-status.js" defer></script>
 <script src="/static/jobs.js" defer></script>
@@ -31,6 +32,7 @@
     <button data-page="presets"><span>▤</span>작업 프리셋</button>
     <p class="nav-label">인프라</p>
     <button data-page="maps"><span>▱</span>맵 관리</button>
+    <button data-page="pixels"><span>▦</span>맵 픽셀 수정</button>
     <button data-page="locations"><span>⌖</span>목적지·도킹</button>
     <button data-page="elevators"><span>⇅</span>엘리베이터</button>
     <p class="nav-label">운영 분석</p>
@@ -46,10 +48,10 @@
   <header class="topbar">
     <button id="menuToggle" class="menu-toggle quiet" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="메뉴 열기"><span aria-hidden="true">☰</span></button>
     <h1 id="pageTitle">실시간 맵</h1>
-    <div class="context"><label for="siteSelect">현장</label><select id="siteSelect" aria-label="현장 선택"></select><span class="slash">/</span><label for="mapSelect">맵</label><select id="mapSelect" aria-label="맵 선택"></select></div>
     <button id="refresh" class="quiet" title="현재 데이터 새로고침" aria-label="새로고침">↻</button>
   </header>
   <div id="opsBanner" class="ops-banner" role="alert" hidden></div>
+  <div id="pageContext" class="page-context" hidden><label>현장 <select id="siteSelect"></select></label><label id="mapContext">맵 <select id="mapSelect"></select></label></div>
   <section id="page-map" class="page map-page">
     <div id="mapStage" tabindex="0" aria-label="실시간 맵. 드래그로 이동, 휠로 확대. 더하기·빼기 키로 확대·축소, 0 키로 전체 맞춤.">
       <canvas id="mapCanvas" aria-label="로봇, 구역, 목적지가 표시되는 현장 맵"></canvas>
@@ -82,7 +84,7 @@
         <p id="zoneHint" role="status">맵에서 드래그해 사각형을 만드세요.</p>
         <form id="zoneForm">
           <label>구역 이름<input name="name" required maxlength="128" placeholder="구역 이름"></label>
-          <label id="zoneTypeLabel">구역 종류<select name="type"><option value="prohibit">주행금지구역 (Forbidden zone)</option><option value="elevator">엘리베이터 구역</option><option value="occupancy">점유 존 (한 대씩 통과)</option><option value="occupancy_auto">노드 없는 점유구역</option><option value="oneway">일방통행 통로 (한 방향·한 대씩)</option><option value="autodoor">자동문 (진입점 2개)</option><option value="slow">감속 구역 (속도 제한)</option></select></label>
+          <label id="zoneTypeLabel">구역 종류<select name="type"><option value="prohibit">주행금지구역 (Forbidden zone)</option><option value="elevator">엘리베이터 구역</option><option value="occupancy">점유 존 (한 대씩 통과)</option><option value="occupancy_auto">노드 없는 점유구역</option><option value="oneway">일방통행 통로 (한 방향·한 대씩)</option><option value="autodoor">자동문 (진입점 2개)</option><option value="slow">감속 구역 (속도 제한)</option><option value="work">작업 전용 구역 (통과 금지)</option></select></label>
           <div class="zone-dimensions">
             <label>기준 X (m)<input name="x" type="number" step="any" required title="회전 전 사각형의 왼쪽 위 X"></label>
             <label>기준 Y (m)<input name="y" type="number" step="any" required title="회전 전 사각형의 왼쪽 위 Y"></label>
@@ -151,10 +153,16 @@
     </div>
   </section>
   <section id="page-robots" class="page content-page" hidden>
-    <div class="page-heading"><div><h2>로봇</h2><p>선택한 현장의 등록 로봇과 실시간 상태를 확인합니다.</p></div></div>
-    <div class="panel"><h3>로봇 등록</h3><form id="robotForm"><label>로봇 ID<input name="robot_id" placeholder="AMR-001" required></label><label>배정 맵<select name="map_id" class="map-options" required></select></label><button class="primary">로봇 등록</button></form></div>
-    <div class="table-wrap"><table><thead><tr><th>로봇</th><th>연결</th><th>상태</th><th>배터리</th><th>배정 맵</th><th>맵 동기화</th><th>조작</th></tr></thead><tbody id="robotRows"></tbody></table></div>
-    <details class="panel"><summary>미등록 로봇</summary><div id="unregistered"></div></details>
+    <div class="page-heading robot-page-heading"><div><h2>로봇 등록 관리</h2><p>접속한 로봇을 현장과 맵에 배정하고, 전체 배치 현황을 확인합니다.</p></div><div id="robotOverview" class="robot-overview" aria-label="로봇 등록 요약"></div></div>
+    <section class="unregistered-workbench" aria-labelledby="unregisteredTitle">
+      <div class="robot-section-heading"><h3 id="unregisteredTitle">미등록 로봇</h3><span id="unregisteredCount" class="count-badge">0대</span></div>
+      <div id="unregisteredRobots" class="unregistered-list"></div>
+    </section>
+    <section class="assignment-board" aria-labelledby="assignmentTitle">
+      <div class="robot-section-heading"><h3 id="assignmentTitle">현장별 배치 현황</h3><select id="robotSiteFilter" aria-label="배치 현황 현장 필터"><option value="">전체 현장</option></select></div>
+      <div id="robotAssignments" class="site-assignment-list"></div>
+    </section>
+    <dialog id="robotAssignmentDialog" class="panel robot-dialog" aria-labelledby="robotAssignmentTitle"></dialog>
   </section>
   <section id="page-jobs" class="page content-page" hidden>
     <div class="page-heading"><div><h2>작업 게시판</h2><p>작업 묶음을 게시하면 FMS가 같은 현장·맵의 가용 로봇을 찾아 배정합니다.</p></div></div>
@@ -208,17 +216,45 @@
   </section>
   <section id="page-maps" class="page content-page" hidden>
     <div class="page-heading"><div><h2>맵 관리</h2><p>맵을 업로드하고 현장에서 사용할 버전을 활성화합니다.</p></div></div>
-    <div class="panel"><h3>맵 업로드</h3><form id="mapForm"><label>맵 ID<input name="map_id" placeholder="floor-1" required></label><label>맵 파일<input name="files" type="file" multiple required></label><label>노이즈 정리 횟수<input name="despeckle_iterations" type="number" value="0" min="0" max="20"></label><label class="check"><input name="activate" type="checkbox" checked>업로드 후 활성화</label><button class="primary">맵 업로드</button></form><p class="muted">생성 맵: fms_map.json과 참조 PNG. 벤더 맵: grid_cfg.grid와 항법 PNG. 위치·구역 파일은 선택입니다.</p></div>
-    <div class="table-wrap"><table><thead><tr><th>맵</th><th>활성 버전</th><th>버전 선택·활성화</th><th></th></tr></thead><tbody id="mapRows"></tbody></table></div>
+    <div class="panel"><h3>맵 업로드</h3><form id="mapForm"><label>대상 맵<select name="map_id" id="mapTarget"><option value="">새 맵</option></select></label><label>이름<input name="name" maxlength="128" placeholder="floor-1"></label><label>맵 파일<input name="files" type="file" multiple required></label><label>노이즈 정리 횟수<input name="despeckle_iterations" type="number" min="0" max="20" placeholder="0"></label><label class="check"><input name="activate" type="checkbox" checked>업로드 후 활성화</label><button class="primary">맵 업로드</button></form><p class="muted">생성 맵: fms_map.json과 참조 PNG. 벤더 맵: grid_cfg.grid와 항법 PNG. 위치·구역 파일은 선택입니다. 다운로드한 zip 은 그대로 올리면 됩니다. 맵 ID(UUID)는 서버가 발급합니다.</p></div>
+    <div class="table-wrap"><table><thead><tr><th>현장</th><th>맵</th><th>활성 버전</th><th>버전 선택·활성화</th><th></th></tr></thead><tbody id="mapRows"></tbody></table></div>
+  </section>
+  <section id="page-pixels" class="page pixel-page" hidden>
+    <div class="pixel-toolbar">
+      <div class="pixel-tools" role="group" aria-label="도구">
+        <button type="button" data-pixel-tool="black" class="active">■ 검은색 (벽) <small>B</small></button>
+        <button type="button" data-pixel-tool="white">□ 흰색 (주행 가능) <small>W</small></button>
+        <button type="button" data-pixel-tool="pan">✥ 이동 <small>V</small></button>
+      </div>
+      <div class="pixel-tools">
+        <button type="button" id="pixelZoomOut" aria-label="축소">−</button><button type="button" id="pixelZoomIn" aria-label="확대">+</button><button type="button" id="pixelFit">전체 맞춤</button>
+      </div>
+      <div class="pixel-tools">
+        <button type="button" id="pixelUndo" disabled>되돌리기</button><button type="button" id="pixelReset" disabled>모두 지우기</button><button type="button" id="pixelSave" class="primary" disabled>맵 업데이트</button>
+      </div>
+    </div>
+    <div class="pixel-rect" id="pixelRectForm">
+      <strong>사각형 (px)</strong>
+      <label>X<input id="pixelX" type="number" min="0" step="1"></label>
+      <label>Y<input id="pixelY" type="number" min="0" step="1"></label>
+      <label>가로<input id="pixelW" type="number" min="1" step="1" value="1"></label>
+      <label>세로<input id="pixelH" type="number" min="1" step="1" value="1"></label>
+      <button type="button" id="pixelAdd">좌표로 추가</button>
+      <button type="button" id="pixelApply" disabled>마지막 사각형에 적용</button>
+    </div>
+    <div id="pixelStage"><canvas id="pixelCanvas" tabindex="0" aria-label="맵 픽셀 편집. 드래그로 사각형 칠하기, 휠로 확대, 오른쪽 드래그로 이동."></canvas></div>
+    <div class="pixel-status"><span id="pixelInfo">맵을 선택하세요.</span><span id="pixelCursor" class="muted"></span></div>
   </section>
   <section id="page-locations" class="page content-page" hidden>
     <div class="page-heading"><div><h2>목적지·도킹</h2><p>목적지의 좌표와 방향을 관리합니다. 충전·주차 지점은 맵에서 별도 기호로 표시합니다.</p></div></div>
+    <div class="site-map-overview" aria-label="전체 현장과 맵"></div>
     <div class="panel"><h3 id="locFormTitle">목적지 등록</h3><form id="locForm"><label>이름<input name="name" required placeholder="충전소-A"></label><label>맵<select name="map_id" class="map-options" required></select></label><label>X (m)<input name="x" type="number" step="any" required></label><label>Y (m)<input name="y" type="number" step="any" required></label><label>방향 (rad)<input name="theta" type="number" step="any" value="0" required></label><label>용도<select name="type"><option value="station">작업 지점</option><option value="charger">충전소</option><option value="parking">주차 지점</option><option value="waypoint">경유점</option><option value="other">기타</option><option value="pickup" disabled>픽업 지점 (맵의 ＋ 픽업스테이션)</option><option value="tray_return" disabled>반납 지점 (맵의 ＋ 픽업스테이션)</option></select></label><button class="primary">저장</button><button type="button" id="cancelLocEdit" hidden>편집 취소</button></form></div>
     <h3>등록한 목적지</h3><div class="table-wrap"><table><thead><tr><th>이름</th><th>맵</th><th>용도</th><th>X / Y / 방향</th><th></th></tr></thead><tbody id="locationRows"></tbody></table></div>
     <h3>맵에 포함된 위치</h3><p class="muted">선택한 맵 버전의 원본 위치입니다. 작업 목적지로 쓰려면 가져오기를 누르세요.</p><div class="table-wrap"><table><thead><tr><th>이름</th><th>용도</th><th>X / Y / 방향</th><th></th></tr></thead><tbody id="annotationRows"></tbody></table></div>
   </section>
   <section id="page-elevators" class="page content-page" hidden>
     <div class="page-heading"><div><h2>엘리베이터</h2><p>승강기의 현재 층과 동작 상태를 확인하고, 층별 구역을 연결합니다.</p></div></div>
+    <div class="site-map-overview" aria-label="전체 현장과 맵"></div>
     <section class="elevator-live" aria-label="승강기 운행 상태">
       <div class="elev-live-heading"><h3>승강기 운행 상태</h3><span id="elevatorStatusSource" class="muted">상태 확인 중</span></div>
       <p id="elevatorStatusNotice" class="muted" role="status" hidden></p>
@@ -282,6 +318,7 @@
   </section>
   <section id="page-settings" class="page content-page" hidden>
     <div class="page-heading"><div><h2>현장 설정</h2><p>현장을 등록하고 서버 연결 상태를 확인합니다.</p></div></div>
+    <div class="site-map-overview" aria-label="전체 현장과 맵"></div>
     <div class="panel"><h3>선택 맵 교통 제어</h3>
       <p id="trafficMapName" class="muted">상단에서 현장과 맵을 선택하세요.</p>
       <form id="trafficForm"><label>동시 이동 허가 대수<input id="trafficLimit" type="number" min="1" step="1" placeholder="빈칸: 무제한"></label><label class="check"><input type="checkbox" id="trafficConflictPause"> 경로 교차 예고 시 우선순위 낮은 로봇 일시정지 (실험)</label><button class="primary">적용</button></form>

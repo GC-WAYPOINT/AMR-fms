@@ -10,9 +10,8 @@ from fastapi.testclient import TestClient
 from common.schemas import ConnectionState, RobotState
 from fms_server.main import app
 from fms_server.sites import SiteRegistry
-from fms_server.mapkit.store import compute_map_uid
 from fms_server.task import JobCoordinator, JobStore
-from fms_server.tests.factories import make_state
+from fms_server.tests.factories import make_state, upload_map
 
 VENDOR = Path("maps/641931de9eae7cecb34d5765")
 
@@ -46,11 +45,7 @@ def client(tmp_path):
 def ready(client):
     """hq / floor-1(active) / AMR-001 등록·online·맵동기 / location 'dest'."""
     client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
-    r = client.post(
-        "/api/v1/sites/hq/maps",
-        data={"map_id": "floor-1", "activate": "true"},
-        files=_files(),
-    )
+    r = upload_map(client, "/api/v1/sites/hq/maps", {"map_id": "floor-1", "activate": "true"}, _files())
     version = r.json()["version"]
     client.post("/api/v1/sites/hq/robots", json={"robot_id": "AMR-001", "map_id": "floor-1"})
     client.post(
@@ -60,7 +55,7 @@ def ready(client):
     fleet = app.state.fleet
     fleet.apply_connection("AMR-001", ConnectionState.ONLINE)
     fleet.apply_state(
-        make_state("AMR-001", RobotState.IDLE, map_id=compute_map_uid("hq", "floor-1"), map_version=version)
+        make_state("AMR-001", RobotState.IDLE, map_id="floor-1", map_version=version)
     )
     yield client
     fleet.forget("AMR-001")

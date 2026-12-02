@@ -11,7 +11,7 @@ window.trafficView = (() => {
     if (key !== current) { current = key; dirty = false; snapshot = null; input.value = ''; }
     $('#trafficForm').querySelector('button').disabled = !key || busy;
     input.disabled = !key || busy;
-    $('#trafficMapName').textContent = key ? `${app.site} / ${app.map}` : '상단에서 현장과 맵을 선택하세요.';
+    $('#trafficMapName').textContent = key ? `${app.site} / ${mapName(app.map)}` : '상단에서 현장과 맵을 선택하세요.';
     if (!key) { $('#trafficStatus').replaceChildren(); return; }
     const result = await request(`${key}/traffic`);
     if (token !== generation || key !== current || key !== mapURL()) return;

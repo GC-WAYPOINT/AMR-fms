@@ -22,7 +22,7 @@
         return {id:z.zone_id, name:z.name, x0:Math.min(...xs), x1:Math.max(...xs), y0:Math.min(...ys), y1:Math.max(...ys)};
       });
       const image = new Image();
-      await new Promise((res, rej) => { image.onload = res; image.onerror = () => rej(new Error(`${m.map_id} 맵 이미지를 불러오지 못했습니다.`)); image.src = file(meta.image) + (window.fmsAuth?.get() ? '&api_key=' + enc(window.fmsAuth.get()) : ''); });
+      await new Promise((res, rej) => { image.onload = res; image.onerror = () => rej(new Error(`${mapName(m.map_id)} 맵 이미지를 불러오지 못했습니다.`)); image.src = file(meta.image) + (window.fmsAuth?.get() ? '&api_key=' + enc(window.fmsAuth.get()) : ''); });
       floors.push({map_id:m.map_id, meta, image, zones, canvas:null, hover:null});
     }
     if (site !== app.site) return;
@@ -77,7 +77,7 @@
   function floorCard(f) {
     const card = el('div', undefined, 'elev-floor');
     const head = el('div', undefined, 'elev-floor-head');
-    head.append(el('b', f.map_id));
+    head.append(el('b', mapName(f.map_id)));
     const floor = el('input'); floor.placeholder = '층 이름 (예: 1F)'; floor.maxLength = 32;
     floor.value = S.pick.get(f.map_id)?.floor || '';
     floor.oninput = () => { const p = S.pick.get(f.map_id); if (p) p.floor = floor.value.trim(); };
@@ -169,7 +169,7 @@
       tr.append(el('td', e.name), el('td', e.elevator_id));
       const td = el('td');
       for (const s of e.stops) {
-        const chip = el('span', `${s.floor ? s.floor + ' · ' : ''}${s.map_id} · ${s.zone_name ?? s.zone_id}${s.missing ? ' (구역 없음!)' : ''}`, s.missing ? 'chip bad' : 'chip');
+        const chip = el('span', `${s.floor ? s.floor + ' · ' : ''}${mapName(s.map_id)} · ${s.zone_name ?? s.zone_id}${s.missing ? ' (구역 없음!)' : ''}`, s.missing ? 'chip bad' : 'chip');
         td.append(chip);
       }
       const act = el('td');

@@ -7,7 +7,7 @@
 
     location : 이름 붙은 목표 지점 (station, charger, ...). Task 는 좌표가 아니라
                이름으로 목적지를 지정하고, FMS 가 여기서 Pose 로 바꿔 Order 에 싣는다.
-    zone     : 다각형 구역 (prohibit, elevator, pickup ...). prohibit 는 FMS 가 서버에서 grid 에
+    zone     : 다각형 구역 (prohibit, elevator, pickup, work ...). prohibit 는 FMS 가 서버에서 grid 에
                구워버리므로(navi_gridmap.baked.png) 로봇은 보통 안 읽는다. 하지만
                런타임 동적 zone / 시각화를 위해 계약으로 유지한다.
 
@@ -18,7 +18,7 @@
 동기화 대상
 -----------
 `common/` 이 원본. 바뀌면:
-    include/map_model.hpp + src/map_model.cpp (C++ 점유 존 경계 읽기)
+    include/map_model.hpp + src/map_model.cpp (C++ 점유/감속/작업 전용 구역 읽기)
     viewer/common/map_annotations.py (파일 복사, fms_server/tests/test_common_sync.py 가 검사)
 
 벤더 원본 (`location_meta.json`, `zone_meta.json`)은 이 스키마와 필드명이
@@ -139,6 +139,7 @@ class ZoneType(str, Enum):
     PICKUP = "pickup"         # 픽업스테이션 구역. 적재 장치 위치 표시용. 굽지 않고 동작도 없다
     OCCUPANCY = "occupancy"   # 한 대씩 통과하는 점유 존. 정적 이미지에 굽지 않는다
     SLOW = "slow"             # 감속 구역. 로봇이 구역 안에서 speed_limit 이하로 달린다 (굽지 않는다)
+    WORK = "work"             # 작업 전용 구역. 목적지(또는 출발점)가 안일 때만 경로가 들어간다 (굽지 않는다)
     ONEWAY = "oneway"         # 일방통행 (미구현, 예약)
 
     @classmethod

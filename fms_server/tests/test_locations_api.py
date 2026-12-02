@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from fms_server.main import app
 from fms_server.sites import SiteRegistry
+from fms_server.tests.factories import upload_map
 
 VENDOR = Path("maps/641931de9eae7cecb34d5765")
 
@@ -34,11 +35,7 @@ def _files():
 @pytest.fixture
 def site(client):
     client.post("/api/v1/sites", json={"site_id": "hq", "name": "본사"})
-    r = client.post(
-        "/api/v1/sites/hq/maps",
-        data={"map_id": "floor-1", "activate": "true"},
-        files=_files(),
-    )
+    r = upload_map(client, "/api/v1/sites/hq/maps", {"map_id": "floor-1", "activate": "true"}, _files())
     assert r.status_code == 200, r.text
     return client
 
@@ -54,7 +51,7 @@ def test_crud_roundtrip(site):
     assert body["name"] == "충전소-A"
     assert body["theta"] == 0.0
     assert body["type"] == "charger"
-    assert len(body["map_uid"]) == 24
+    assert body["map_uid"] == "floor-1"
 
     assert c.get("/api/v1/sites/hq/locations").json()[0]["name"] == "충전소-A"
     assert c.get("/api/v1/sites/hq/locations/충전소-A").json()["x"] == 1.0

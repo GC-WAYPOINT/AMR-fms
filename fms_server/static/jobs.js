@@ -13,13 +13,13 @@ window.jobUI = (()=>{
     $f('publishPreview').textContent=p?p.commands.map(describe).join(' → '):'프리셋을 먼저 등록하세요.';
   }
   function render(){
-    options($f('stepTarget'),app.locations.map(l=>[l.name,`${l.name} (${l.map_id})`]),'목적지 선택');
+    options($f('stepTarget'),app.locations.map(l=>[l.name,`${l.name} (${mapName(l.map_id)})`]),'목적지 선택');
     options($f('publishPreset'),presets.map(p=>[p.preset_id,p.name]),'프리셋 선택');
     options($f('publishRobot'),(app.detail?.robots||[]).map(r=>[r.robot_id,r.robot_id]),'로봇 선택');
     const tb=$f('presetRows');tb.replaceChildren();
     for(const p of presets)row(tb,[p.name,p.commands.map(describe).join(' → '),new Date(p.updated_at).toLocaleString(),[
       button('편집',()=>{if(!canLeave())return;editId=p.preset_id;steps=structuredClone(p.commands);$f('presetName').value=p.name;$f('presetTitle').textContent='프리셋 편집';dirty=false;renderSteps();showPage('presets');}),
-      button('게시판으로',()=>{showPage('jobs');$f('publishPreset').value=p.preset_id;preview();}),
+      button('게시판으로',()=>{showPage('jobs',{site:app.site,map:app.map});$f('publishPreset').value=p.preset_id;preview();}),
       button('삭제',async()=>{if(!confirm(`'${p.name}' 프리셋을 삭제할까요? 이미 생성된 작업은 유지됩니다.`))return;await request(`${siteURL()}/presets/${enc(p.preset_id)}`,'DELETE');await refreshSite();},'danger')
     ]]);
     empty(tb,4,app.site?'등록한 프리셋이 없습니다. 단계를 추가해 첫 프리셋을 만드세요.':'먼저 현장을 선택하세요.');

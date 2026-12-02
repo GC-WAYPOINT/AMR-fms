@@ -21,6 +21,8 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 
 ## FMS와 웹 UI
 
+관리 화면의 현장·맵 표시와 작업 대상 선택은 [웹 UI 사용 순서](../fms_server/README.md#웹-ui-사용-순서)를 참고한다.
+
 - `main.py`의 lifespan이 저장소·MQTT·맵 코디네이터·작업 코디네이터·승강기 제어기·내장 시뮬레이터·배정 루프를 시작하고 종료한다.
 - `task.py`는 작업 상태와 단일 층 Order, 다층 stage 실행을 담당한다. `route.py`가 층간 계획을 만들고 `elevator_ctl.py`가 수신 상태와 임대를 관리한다.
 - `allocator.py`는 게시판 작업을 1초마다 확인한다. 수동·자동 배정과 상태 갱신은 작업 코디네이터의 같은 락을 사용한다.
@@ -56,6 +58,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - `fms/v1/{id}/factsheet` (retained): 모델·크기·최대 속도·트레이 수·지원 액션·프로토콜 버전·`traffic_control`. `fleet.py` 가 보관하고 `supports()`·`traffic_control()` 로 답한다. 보고하지 않는 클라이언트는 전부 지원하는 것으로 보고 `State.traffic_control` 로 판정한다.
 - `State.loads`: `[{tray, payload_id}]`, 선택 필드.
 - 감속 구역: `Zone.speed_limit`. 굽지 않고 `annotations.json` 으로만 전달한다. C++ `MapModel::speed_limit_at` 을 executor 가 속도 상한에 쓴다.
+- 작업 전용 구역: `ZoneType.WORK`. 굽지 않는다. C++ `MapModel::open_work_zones`/`block_zones` 와 `traffic.ZonePlanner` 가 같은 규칙을 쓴다.
 
 ## 교통 제어
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from unittest import mock
 
 from common.schemas import (
     BatteryInfo,
@@ -59,3 +60,15 @@ def make_connection(
         robot_id=robot_id,
         connection_state=connection_state,
     )
+
+
+def upload_map(client, url: str, data: dict, files):
+    """맵 업로드. `data["map_id"]` 가 아직 없는 맵이면 그 값을 새 맵의 id·이름으로 발급시킨다."""
+    data = dict(data)
+    map_id = data.get("map_id")
+    if map_id is None or client.get(f"{url}/{map_id}").status_code == 200:
+        return client.post(url, data=data, files=files)
+    del data["map_id"]
+    data["name"] = map_id
+    with mock.patch("fms_server.api.sites.new_map_id", return_value=map_id):
+        return client.post(url, data=data, files=files)

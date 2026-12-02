@@ -17,7 +17,6 @@ from common.schemas import (
     RobotState,
     State,
 )
-from fms_server.mapkit.store import compute_map_uid
 from fms_server.fleet import Fleet
 from fms_server.sites import SiteRegistry
 from fms_server.task import JobCoordinator, JobError, JobStatus, JobStore, compile_to_order
@@ -62,7 +61,7 @@ def env(tmp_path):
     def robot_online(robot_id="AMR-001", state=RobotState.IDLE, order_id=None, mv=version):
         fleet.apply_connection(robot_id, ConnectionState.ONLINE)
         fleet.apply_state(
-            make_state(robot_id, state, order_id=order_id, map_id=compute_map_uid("hq", "floor-1"), map_version=mv)
+            make_state(robot_id, state, order_id=order_id, map_id="floor-1", map_version=mv)
         )
 
     robot_online()
@@ -200,7 +199,7 @@ def _report(fleet, robot_id, *, state, order_id, version, errors=None, last_seq=
             last_node_sequence_id=last_seq,
             order_id=order_id,
             battery=BatteryInfo(charge=80.0),
-            map_id=compute_map_uid("hq", "floor-1"),
+            map_id="floor-1",
             map_version=version,
             errors=errors or [],
         )

@@ -14,7 +14,6 @@ from fms_server.sites import SiteRegistry
 from fms_server.task import JobCoordinator, JobStatus, JobStore
 from fms_server.tests.factories import make_state
 from fms_server.tests.test_task import FakeMqtt, _vendor_files
-from fms_server.mapkit.store import compute_map_uid
 
 
 @pytest.fixture
@@ -99,7 +98,7 @@ def _coord(tmp_path, events):
     def online(state=RobotState.IDLE, order_id=None, **kw):
         fleet.apply_connection("AMR-001", ConnectionState.ONLINE)
         fleet.apply_state(make_state("AMR-001", state, order_id=order_id,
-                                     map_id=compute_map_uid("hq", "floor-1"), map_version=version, **kw))
+                                     map_id="floor-1", map_version=version, **kw))
     online()
     return registry, fleet, store, coord, online
 

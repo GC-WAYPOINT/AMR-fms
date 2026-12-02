@@ -11,7 +11,7 @@ window.opsUI = (() => {
   function renderOps() {
     const banner = $('#opsBanner'), e = ops?.evacuation;
     const state = e?.active ? `대피 중 (${e.mode === 'pullover' ? '대기 위치로 이동' : '제자리 정지'})${e.reason ? ' · ' + e.reason : ''}`
-      : ops?.paused ? `현장 정지 중${ops.map_ids ? ' (' + ops.map_ids.join(', ') + ')' : ''}${ops.reason ? ' · ' + ops.reason : ''}` : '';
+      : ops?.paused ? `현장 정지 중${ops.map_ids ? ' (' + ops.map_ids.map(mapName).join(', ') + ')' : ''}${ops.reason ? ' · ' + ops.reason : ''}` : '';
     banner.hidden = !state; banner.textContent = state; banner.className = e?.active ? 'ops-banner danger' : 'ops-banner';
     $('#opsState').textContent = !app.site ? '먼저 현장을 선택하세요.' : state || '정상 운영 중';
     $('#sitePause').disabled = !app.site || !!e?.active;
@@ -30,7 +30,7 @@ window.opsUI = (() => {
   }
   $('#sitePause').onclick = () => run(async () => {
     const scope = $('#pauseScope').value, reason = $('#opsReason').value.trim();
-    if (!confirm(scope === 'map' ? `맵 ${app.map}의 로봇을 모두 일시정지할까요?` : '현장의 로봇을 모두 일시정지할까요?')) return;
+    if (!confirm(scope === 'map' ? `맵 ${mapName(app.map)}의 로봇을 모두 일시정지할까요?` : '현장의 로봇을 모두 일시정지할까요?')) return;
     const r = await post('pause', scope === 'map' ? {map_id: app.map, reason} : {reason}, '현장을 정지했습니다.');
     notify(`일시정지 명령 ${r.paused_robots.length}대`);
   });
@@ -67,7 +67,7 @@ window.opsUI = (() => {
   });
   function renderSpots(spots) {
     const tb = $('#spotRows'); tb.replaceChildren();
-    const add = (kind, s) => row(tb, [s.name, kind, s.map_id, s.occupied ? '로봇 있음' : s.targeted ? '이동 중인 로봇 있음' : '비어 있음',
+    const add = (kind, s) => row(tb, [s.name, kind, mapName(s.map_id), s.occupied ? '로봇 있음' : s.targeted ? '이동 중인 로봇 있음' : '비어 있음',
       kind === '충전소' && !s.approach_free ? '진입 지점 막힘' : kind === '대기 위치' && !s.entry ? '단순 이동(진입 공간 없음)' : s.entry || '—',
       [el('span', (s.groups || []).join(', ') || '모든 로봇'), button('그룹', async () => {
         const value = prompt(`${s.name}을(를) 쓸 로봇 그룹 (쉼표로 구분, 빈칸 = 모든 로봇)`, (s.groups || []).join(', '));

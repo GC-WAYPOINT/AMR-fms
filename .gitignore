@@ -6,3 +6,4 @@ logs/
 
 # FMS 런타임 데이터 (site/맵 저장소, FMS_DATA_ROOT 기본값)
 fms_server/maps/
+fms_server/maps.backup-*/
