@@ -75,3 +75,16 @@ def test_candidates_are_filtered_by_supported_actions(env):
     other = c.post(BASE + f"/presets/{p['preset_id']}/publish", json={}).json()["job_id"]
     coord.allocate_pending()
     assert jobs.get(other).status == JobStatus.PENDING and "factsheet" in jobs.get(other).error
+
+
+def test_instant_estop_and_fault_types():
+    """SIM-09·10: 원격 비상정지·해제와 점진 장애 해제가 프로토콜에 있다 (C++ schemas.cpp 와 같은 이름)."""
+    from common.schemas import InstantAction, InstantActionType
+    for name in ("EMERGENCY_STOP", "RELEASE_ESTOP", "CLEAR_FAULT"):
+        a = InstantAction(header_id=1, timestamp=0.0, robot_id="AMR-1", action_id="IA-1",
+                          action_type=InstantActionType(name), params={"reason": "test"})
+        assert InstantAction.model_validate_json(a.model_dump_json()).action_type.value == name
+    a = InstantAction(header_id=1, timestamp=0.0, robot_id="AMR-1", action_id="IA-2",
+                      action_type=InstantActionType.INJECT_FAULT,
+                      params={"fault": "SPEED_DEGRADE", "factor": 0.6, "ramp_sec": 30.0, "duration_sec": 120.0})
+    assert a.params["factor"] == 0.6
