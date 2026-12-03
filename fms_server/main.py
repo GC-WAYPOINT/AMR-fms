@@ -195,7 +195,13 @@ app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
+_REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 app.mount("/static", StaticFiles(directory=_ADMIN_HTML.parent), name="static")
+app.mount(
+    "/react",
+    StaticFiles(directory=_REACT_DIST, html=True, check_dir=False),
+    name="react",
+)
 
 
 @app.get("/", include_in_schema=False)

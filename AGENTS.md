@@ -25,7 +25,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
 - **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그(minor +1)를 붙인다.
 - 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`. PR 본문에 끝난 task 마다 `Closes #번호`. PR 전에 pytest 전체 통과.
-- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 화면 React 는 보류)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
+- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 React 기본 구성은 INF-02 보류 해제)을 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
 ## 명령 (리포 루트)
 
@@ -72,7 +72,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `events.py`(이벤트 로그 `events.db`) 위에 `robot_events.py`·`kpi.py`·`alerts.py`·`webhooks.py`. `auth.py`(API 키, 기본 꺼짐).
 - `appdb.py`(업무 DB `fms.db`, `app.state.db`): 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 여기에 만든다. 스키마 원본은 `sql/Data.sql` ([docs/architecture.md](docs/architecture.md#업무-db-fmsdb)).
 - `assign.py`(로봇 비용 순위), `battery.py`·`charger_pool.py`(자동 충전·대기 복귀, 기본 꺼짐), `scheduler.py`(예약 실행), `api/ops.py`(현장 정지·대피). 사용법은 [docs/operations.md](docs/operations.md)·[docs/charging.md](docs/charging.md).
-- 웹 UI 는 `static/` 의 순수 HTML/JS (빌드·CDN 없음). `tests/zone-geometry.test.js` 는 node 로 돈다.
+- 기존 관제 UI 는 `static/` 의 순수 HTML/JS 이며 `/`에서 계속 제공한다. 신규 React 화면은 `frontend/`에서 빌드해 `/react/`로 제공한다. `tests/zone-geometry.test.js` 는 node 로 돈다.
 - 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고.
 
 ### 스레드와 락

@@ -5,7 +5,8 @@ AMR 플릿 관리 서버(FMS). 로봇의 MQTT 상태를 모으고 현장·맵·�
 
 | 경로 | 내용 |
 |---|---|
-| `fms_server/` | FastAPI 서버, 웹 UI(`static/`), 테스트(`tests/`). 사용법·API는 [fms_server/README.md](fms_server/README.md) |
+| `fms_server/` | FastAPI 서버, 기존 웹 UI(`static/`), 테스트(`tests/`). 사용법·API는 [fms_server/README.md](fms_server/README.md) |
+| `frontend/` | 신규 웹 화면 React/Vite 기본 구성. 기존 관제 UI와 분리되어 `/react/`에서 제공 |
 | `common/` | 프로토콜 계약 원본: `schemas.py`(로봇 메시지), `map_model.py`, `map_annotations.py`, `elevator_proto.py` |
 | `tools/elevator_sim.py` | 외부 가상 승강기 (`FMS_ELEVATOR_SIM=0` 일 때만) |
 | `maps/` | 테스트 고정 맵 (`641931de9eae7cecb34d5765`, `gen_loop`). AMR-simulator `maps/` 에서 복사. 테스트가 리포 루트 기준 상대경로로 읽는다 |

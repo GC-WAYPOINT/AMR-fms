@@ -1,0 +1,31 @@
+.screen {
+  width: min(100% - 2rem, 42rem);
+  margin: auto;
+  padding: 3rem 0;
+}
+
+.eyebrow {
+  color: #536273;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+h1 {
+  margin: 0;
+  color: #17212b;
+  font-size: clamp(2rem, 6vw, 3rem);
+}
+
+.description {
+  color: #536273;
+  line-height: 1.6;
+}
+
+.back-link {
+  display: inline-block;
+  margin-top: 1rem;
+  color: #075985;
+  font-weight: 600;
+  text-underline-offset: 0.2em;
+}
