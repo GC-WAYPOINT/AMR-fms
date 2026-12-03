@@ -282,7 +282,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/kpi` | GET | 통계 |
 | `/alerts`, `/alerts/{id}/ack` | GET, POST | 알림 |
 | `/webhooks` / `/webhooks/{id}` | GET·POST / PUT·DELETE | 외부 통지 (admin) |
-| `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | GET, GET·POST, DELETE | API 키 (admin) |
+| `/auth/login`, `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | POST, GET, GET·POST, DELETE | 로그인 (`FMS_AUTH=1`)·API 키 (admin) |
 | `/users`, `/users/{id}`, `/users/{id}/password` | GET·POST, GET·PATCH·DELETE, POST | 계정 관리·비밀번호 초기화 (admin API 키) |
 
 운영 제어·이력·알림·통계·webhook·인증의 절차와 규칙은 [운영 제어와 관측](../docs/operations.md), 충전·대기 위치·예약은 [충전과 대기 위치](../docs/charging.md)에 있다.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import bcrypt
 
@@ -10,6 +11,8 @@ from fms_server.appdb import AppDb
 USER_ROLES = ("ADMIN", "OPERATOR", "TRAINER")
 _PASSWORD_MIN_LENGTH = 8
 _BCRYPT_MAX_BYTES = 72
+_LOGIN_ATTEMPT_LIMIT = 5
+_LOGIN_LOCKOUT = timedelta(minutes=5)
 _USER_COLUMNS = (
     "user_id, login_id, name, role, is_active, fail_count, "
     "locked_until, last_login_at, created_at, updated_at"
@@ -30,6 +33,29 @@ class UserConflict(UserStoreError):
 
 class LastAdminConflict(UserConflict):
     pass
+
+
+class InvalidCredentials(UserStoreError):
+    pass
+
+
+class AccountLocked(UserStoreError):
+    pass
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _timestamp(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 class UserStore:
@@ -101,6 +127,74 @@ class UserStore:
         if not rows:
             raise UserNotFound(f"사용자 {user_id}를 찾을 수 없다")
         return self._public(rows[0])
+
+    def authenticate(self, login_id: str, password: str) -> dict:
+        if not isinstance(login_id, str) or not isinstance(password, str):
+            raise InvalidCredentials("아이디 또는 비밀번호가 올바르지 않다")
+
+        login_id = login_id.strip()
+        if not login_id:
+            raise InvalidCredentials("아이디 또는 비밀번호가 올바르지 않다")
+
+        outcome = None
+        account = None
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                f"SELECT {_USER_COLUMNS}, password_hash FROM user WHERE login_id = ?",
+                (login_id,),
+            ).fetchone()
+            if row is None or not row["is_active"]:
+                outcome = "invalid"
+            else:
+                now = _utc_now()
+                locked_until = (
+                    _parse_timestamp(row["locked_until"]) if row["locked_until"] else None
+                )
+                if locked_until is not None and now < locked_until:
+                    outcome = "locked"
+                else:
+                    fail_count = 0 if locked_until is not None else row["fail_count"]
+                    try:
+                        encoded_password = password.encode("utf-8")
+                    except UnicodeEncodeError:
+                        encoded_password = b""
+                        password_encodable = False
+                    else:
+                        password_encodable = len(encoded_password) <= _BCRYPT_MAX_BYTES
+                    valid = password_encodable and bcrypt.checkpw(
+                        encoded_password, row["password_hash"].encode("ascii")
+                    )
+                    if not valid:
+                        fail_count += 1
+                        new_lock = (
+                            _timestamp(now + _LOGIN_LOCKOUT)
+                            if fail_count >= _LOGIN_ATTEMPT_LIMIT
+                            else None
+                        )
+                        conn.execute(
+                            "UPDATE user SET fail_count = ?, locked_until = ?, "
+                            "updated_at = ? WHERE user_id = ?",
+                            (fail_count, new_lock, _timestamp(now), row["user_id"]),
+                        )
+                        outcome = "locked" if new_lock else "invalid"
+                    else:
+                        conn.execute(
+                            "UPDATE user SET fail_count = 0, locked_until = NULL, "
+                            "last_login_at = ?, updated_at = ? WHERE user_id = ?",
+                            (_timestamp(now), _timestamp(now), row["user_id"]),
+                        )
+                        account = conn.execute(
+                            f"SELECT {_USER_COLUMNS} FROM user WHERE user_id = ?",
+                            (row["user_id"],),
+                        ).fetchone()
+
+        if outcome == "locked":
+            raise AccountLocked("계정이 잠겨 있다. 잠시 후 다시 시도해라")
+        if outcome == "invalid":
+            raise InvalidCredentials("아이디 또는 비밀번호가 올바르지 않다")
+        if account is None:
+            raise RuntimeError("로그인 성공 계정을 조회하지 못했다")
+        return self._public(account)
 
     def create(
         self, login_id: str, password: str, name: str, role: str, is_active: bool = True
