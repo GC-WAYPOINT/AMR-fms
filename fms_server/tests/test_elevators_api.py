@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from fms_server.main import app
+from fms_server.elevators import ElevatorStore
 from fms_server.sites import SiteRegistry
 
 SITE = "elev-test"
@@ -42,7 +43,8 @@ def env(tmp_path, monkeypatch):
         app.state.sites = registry
         app.state.coordinator._registry = registry
         app.state.broadcaster._registry = registry
-        app.state.elevators = None  # 임시 registry/data_root 로 다시 만들게 한다
+        # 백그라운드 조회와 API의 지연 초기화가 서로 다른 빈 저장소를 만들지 않게 한다.
+        app.state.elevators = ElevatorStore(tmp_path, registry)
         app.state.settings = type("S", (), {"data_root": str(tmp_path)})()
         monkeypatch.setattr(app.state.coordinator, "notify_map_activated", lambda *a: [])
         registry.create_site(SITE, "엘리베이터 시험")
