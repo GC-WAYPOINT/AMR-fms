@@ -64,7 +64,7 @@ class RobotState(str, Enum):
         BUSY       job 수행 중. 세부 단계는 State.sub_state 참조
         CHARGING   충전 중
         ERROR      오류. 사람 개입 필요 (start 버튼 / RESET_ERROR 로 해제)
-        EMERGENCY  물리 e-stop 래치가 눌림. 래치를 다시 눌러야만 풀린다
+        EMERGENCY  e-stop 래치가 걸림 (제어판 버튼 또는 EMERGENCY_STOP). 래치를 다시 누르거나 RELEASE_ESTOP 으로만 풀린다
 
     EMERGENCY 는 다른 상태를 **덮어써서 보고하는 값**이다. 로봇 내부에서는
     base state(IDLE/BUSY/CHARGING/ERROR)를 그대로 들고 있다가 래치가 풀리면
@@ -173,8 +173,8 @@ class InstantActionType(str, Enum):
     """
     FMS 가 보내는 즉시 명령.
 
-    물리 e-stop(EMERGENCY 상태)은 여기 없다 — 로봇 몸체의 래치 버튼이라 원격에서
-    누를 수도, 풀 수도 없다. FMS 가 할 수 있는 원격 정지는 PAUSE 뿐이다.
+    원격 정지는 두 가지다. PAUSE 는 일시정지(로컬 pause 는 FMS 가 못 푼다), EMERGENCY_STOP 은
+    제어판 E-STOP 과 같은 래치(EMERGENCY 상태)로 RELEASE_ESTOP 으로만 풀린다. 둘 다 오더는 유지한다.
     """
 
     CANCEL_ORDER = "CANCEL_ORDER"
@@ -187,7 +187,13 @@ class InstantActionType(str, Enum):
                                     #   url 로 HTTP GET 해서 맵 번들을 받는다 (MQTT 로는 안 보낸다).
                                     #   로봇은 manifest sha 를 비교해 이미 최신이면 다운로드를 건너뛴다.
                                     #   동기화가 끝나면 State.map_id(=map_uid)/map_version 을 실어 보고한다.
-    INJECT_FAULT = "INJECT_FAULT"    # 시뮬레이터 전용: 장애 주입
+    INJECT_FAULT = "INJECT_FAULT"    # 시뮬레이터 전용: 장애 주입. params.fault 가
+                                    #   SPEED_DEGRADE(factor) · BATTERY_DRAIN(factor) · POSE_NOISE(sigma) · STALL(prob, stall_sec)
+                                    #   이면 점진 이상 (+ ramp_sec, duration_sec). 상태·errors[] 를 바꾸지 않는다 (AI-3 라벨용).
+                                    #   그 밖의 문자열은 그 이름의 FATAL 오류로 즉시 ERROR (오더 폐기)
+    CLEAR_FAULT = "CLEAR_FAULT"      # 시뮬레이터 전용: 점진 이상 해제. params.fault (없으면 전부)
+    EMERGENCY_STOP = "EMERGENCY_STOP"  # 원격 비상정지 래치 (EMERGENCY). params.reason (선택). 오더·예약 유지
+    RELEASE_ESTOP = "RELEASE_ESTOP"  # 비상정지 해제. 로봇이 현재 위치에서 다시 계획해 남은 노드를 이어 간다
     INJECT_OBSTACLE = "INJECT_OBSTACLE"  # 개발용: 동적 장애물 수동 배치 (tools/place_obstacle.py)
     CLEAR_OBSTACLE = "CLEAR_OBSTACLE"    # 개발용: 수동 배치 장애물 제거 (obstacle_id 없으면 전체)
     START_OBSTACLE_ZONE = "START_OBSTACLE_ZONE"  # 개발용: 구역 통과형 장애물 스폰 시작/재설정 (tools/obstacle_zone.py)
