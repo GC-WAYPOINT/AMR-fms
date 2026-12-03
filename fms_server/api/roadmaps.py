@@ -1,0 +1,108 @@
+"""로드맵 초안 생성/명시적 저장. 기존 사이트 범위 URL과 인증 계약을 유지한다."""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from fms_server.mapkit.roadmap import generate, validate_geometry
+from fms_server.mapkit.store import MapStoreError, MapVersionConflict, _EDIT_LOCK
+from fms_server.roadmaps import Roadmap, RoadmapError, RoadmapNotFound, RoadmapStore, components
+from fms_server.sites import SiteNotFound
+
+router = APIRouter(prefix='/api/v1/sites/{site_id}/maps/{map_id}/roadmap', tags=['roadmap'])
+
+
+class GenerateRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    map_version: str = Field(min_length=1)
+    max_edge_len: float = Field(default=3.0, gt=0, le=20)
+    robot_width: float = Field(default=0.5, gt=0, le=5)
+
+
+
+def _context(request, site_id, map_id, version=None):
+    registry = request.app.state.sites
+    store = registry.map_store(site_id)
+    active = store.active_version(map_id)
+    if not active:
+        raise RoadmapNotFound('활성 맵 버전이 없습니다.')
+    if version is not None and active != version:
+        raise MapVersionConflict('활성 맵 버전이 바뀌었습니다. 다시 생성하세요.')
+    return store, active
+
+
+def _storage(request):
+    # 설정을 테스트에서 교체해도 그 시점의 데이터 루트를 사용한다.
+    root = request.app.state.sites._sites_root.parent
+    db = getattr(request.app.state, 'db', None)
+    if db is not None and db.path != root/'fms.db':
+        db = None
+    return RoadmapStore(root, app_db=db)
+
+
+def _admin(request):
+    if getattr(request.app.state.settings, 'auth', False):
+        if request.state.api_key['role'] != 'admin':
+            raise HTTPException(403, '로드맵 생성/저장은 admin 권한이 필요합니다.')
+
+
+def _error(exc):
+    if isinstance(exc, MapVersionConflict):
+        return HTTPException(409, str(exc))
+    if isinstance(exc, (SiteNotFound, RoadmapNotFound)):
+        return HTTPException(404, str(exc))
+    return HTTPException(422, str(exc))
+
+
+@router.post('/generate', response_model=Roadmap)
+def generate_roadmap(site_id: str, map_id: str, body: GenerateRequest, request: Request):
+    _admin(request)
+    try:
+        # 느린 골격화는 coordinator 락을 잡지 않는다. 명시적 버전으로 읽고 반환 전에 재검사한다.
+        store, version = _context(request, site_id, map_id, body.map_version)
+        locations = [loc for loc in request.app.state.sites.location_store(site_id).list() if loc.map_id == map_id]
+        graph = generate(store.load_map_model(map_id, version), map_id, version, locations,
+                         robot_width=body.robot_width, max_edge_len=body.max_edge_len)
+        _context(request, site_id, map_id, version)
+        return graph
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None
+
+
+@router.get('', response_model=Roadmap)
+def get_roadmap(site_id: str, map_id: str, request: Request):
+    try:
+        _, version = _context(request, site_id, map_id)
+        return _storage(request).load(map_id, version)
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None
+
+
+@router.put('')
+def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
+    _admin(request)
+    try:
+        if body.map_id != map_id:
+            raise RoadmapError('경로의 map_id와 그래프 map_id가 다릅니다.')
+        store, version = _context(request, site_id, map_id, body.map_version)
+        model = store.load_map_model(map_id, version)
+        # 버전별 맵 파일은 불변이다. 느린 기하 검사는 락 밖에서 하고 교체 전에 버전을 재검사한다.
+        validate_geometry(body, model)
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK:
+            _context(request, site_id, map_id, body.map_version)
+            # 진행 중 작업은 변경 전 그래프로 끝낸다. 현재는 안전하게 편집 자체를 차단한다.
+            from fms_server.api.traffic import ensure_editable
+            ensure_editable(request, site_id, map_id)
+            locations = [loc for loc in request.app.state.sites.location_store(site_id).list() if loc.map_id == map_id]
+            positions = {n.node_id: model.world_to_pixel(n.x, n.y) for n in body.nodes}
+            for loc in locations:
+                mapped = body.locations.get(loc.name)
+                if mapped not in positions or positions[mapped] != model.world_to_pixel(loc.x, loc.y):
+                    raise RoadmapError(f'목적지 매핑이 누락되었거나 위치가 바뀌었습니다: {loc.name}')
+            if set(body.locations) - {loc.name for loc in locations}:
+                raise RoadmapError('삭제되거나 다른 맵의 목적지가 그래프에 남아 있습니다.')
+            _storage(request).save(body)
+        return {'nodes': len(body.nodes), 'edges': len(body.edges),
+                'components': len(components(body)), 'warnings': body.warnings}
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None

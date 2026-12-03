@@ -34,6 +34,7 @@ from fms_server.api.sites import router as sites_router
 from fms_server.api.zones import router as zones_router
 from fms_server.api.map_pixels import router as map_pixels_router
 from fms_server.api.traffic import router as traffic_router
+from fms_server.api.roadmaps import router as roadmaps_router
 from fms_server.api.map_points import router as map_points_router
 from fms_server.api.pickup_stations import router as pickup_stations_router
 from fms_server.config import settings
@@ -181,6 +182,7 @@ app.include_router(presets_router, dependencies=_AUTH)
 app.include_router(zones_router, dependencies=_AUTH)
 app.include_router(map_pixels_router, dependencies=_AUTH)
 app.include_router(traffic_router, dependencies=_AUTH)
+app.include_router(roadmaps_router, dependencies=_AUTH)
 app.include_router(map_points_router, dependencies=_AUTH)
 app.include_router(pickup_stations_router, dependencies=_AUTH)
 app.include_router(elevators_router, dependencies=_AUTH)
