@@ -190,7 +190,7 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
             p = parent[p]
         attachments.append((loc, list(reversed(path))))
     # 끝점이 없는 순환 통로도 시작점을 하나 둬서 추적한다.
-    unseen = set(skeleton)
+    unseen, groups = set(skeleton), []
     while unseen:
         group, todo = set(), [min(unseen)]
         while todo:
@@ -200,8 +200,56 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
             group.add(p)
             todo.extend(q for q in adjacency[p] if q not in group)
         unseen -= group
+        groups.append(group)
         if not anchors.intersection(group):
             anchors.add(min(group))
+
+    # 보수적 축소가 가느다란 연결부를 지웠으면 원본 격자로만 짧게 복원한다.
+    # 실제로 분리된 방은 연결하지 않으며, 복원 실패는 아래 연결성 경고로 남긴다.
+    bridges, bridge_degree = [], {}
+    bridge_free = free & (2*distance >= robot_width)
+    if factor > 1 and len(groups) > 1:
+        connected = set(max(groups, key=len))
+        pending = sorted((g for g in groups if not g.intersection(connected)), key=lambda g: (len(g), min(g)))
+        limit = math.ceil(max_edge_len/res)
+        while pending:
+            failed = []
+            for group in pending:
+                seeds = sorted(p for p in group if bridge_free[p[1], p[0]])
+                queue = deque((p, 0) for p in seeds)
+                parent = {p: None for p in seeds}
+                target = None
+                while queue and target is None:
+                    (x, y), steps = queue.popleft()
+                    if steps >= limit:
+                        continue
+                    for q in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
+                        qx, qy = q
+                        if q in parent or not (0 <= qx < w and 0 <= qy < h and bridge_free[qy, qx]):
+                            continue
+                        parent[q] = (x, y)
+                        if q in connected:
+                            target = q
+                            break
+                        queue.append((q, steps+1))
+                if target is None:
+                    failed.append(group)
+                    continue
+                path, p = [], target
+                while p is not None:
+                    path.append(p)
+                    p = parent[p]
+                bridges.append(list(reversed(path)))
+                anchors.update((path[0], path[-1]))
+                for p in (path[0], path[-1]):
+                    bridge_degree[p] = bridge_degree.get(p, 0)+1
+                for p in path[1:-1]:
+                    if p not in adjacency:
+                        bridge_degree[p] = 2
+                connected.update(group)
+            if len(failed) == len(pending):
+                break
+            pending = failed
 
     nodes, edges, ids, visited = [], [], {}, set()
     res = model.metadata.resolution
@@ -210,7 +258,7 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
         if p not in ids:
             ids[p] = f'n{len(nodes):05d}'
             x, y = model.pixel_to_world(*p)
-            degree = len(adjacency.get(p, ()))
+            degree = len(adjacency.get(p, ())) + bridge_degree.get(p, 0)
             nodes.append(Node(node_id=ids[p], x=x, y=y,
                               node_type=kind or ('JUNCTION' if degree > 2 else 'PASS'), is_dead_end=degree <= 1))
         elif kind:
@@ -225,13 +273,13 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
         edges.append(Edge(edge_id=f'e{len(edges):05d}', from_node=node(a), to_node=node(b),
                           length=math.dist(a, b)*res, width=width, single_occupancy=width < 2*robot_width))
 
-    def chain(path):
+    def chain(path, mask=free):
         # 가시선이 유지되고 최대 길이 안인 점까지만 묶는다. 꺾인 통로를 직선으로 자르지 않는다.
         i = 0
         while i < len(path)-1:
             j, best = i+1, i+1
             while j < len(path):
-                if math.dist(path[i], path[j])*res > max_edge_len or not visible(free, path[i], path[j]):
+                if math.dist(path[i], path[j])*res > max_edge_len or not visible(mask, path[i], path[j]):
                     break
                 if path[i] != path[j]:
                     best = j
@@ -252,6 +300,9 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
                 path.append(nxt)
                 previous, current = current, nxt
             chain(path)
+
+    for path in bridges:
+        chain(path, bridge_free)
 
     bindings = {}
     for loc, path in attachments:

@@ -92,6 +92,28 @@ def test_supercover_rejects_corner_cut():
     assert cells == {(0, 0), (1, 0), (0, 1), (1, 1)}
 
 
+@pytest.mark.parametrize('blocked', [False, True])
+def test_coarse_disconnect_is_bridged_only_when_original_grid_connects(blocked):
+    grid = np.zeros((40, 80), dtype=np.uint8)
+    grid[5:35, 5:30] = grid[5:35, 50:75] = 255
+    grid[19:22, 25:55] = 255
+    if blocked:
+        grid[:, 37:43] = 0
+    m = model(grid)
+    m.metadata.resolution = 0.05  # 0.1m 축소가 폭 1칸의 주행 연결부를 지운다.
+    locs = [location(m, 'A', 17, 20), location(m, 'B', 62, 20)]
+    graph = generate(m, 'map', 'v1', locs, robot_width=0.1)
+    if blocked:
+        assert len(components(graph)) == 2
+        with pytest.raises(RoadmapError):
+            validate_geometry(graph, m)
+    else:
+        assert not graph.warnings
+        assert len(components(graph)) == 1
+        validate_geometry(graph, m)
+        assert Planner(graph).plan('map', 'A', 'B', robot_width=0.1)
+
+
 def test_storage_restore_versions_and_atomic_rollback(tmp_path, loop_map):
     graph = generate(loop_map, 'map', 'v1')
     db = RoadmapStore(tmp_path)
