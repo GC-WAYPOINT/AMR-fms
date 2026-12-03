@@ -32,7 +32,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11+
 .venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000   # UI: / , API 문서: /docs , 상태: /health
-.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (362개, 약 13분)
+.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (388개, 약 13~18분)
 .venv/bin/python -m pytest fms_server/tests/test_task.py -q          # 파일 하나
 .venv/bin/python -m pytest fms_server/tests/test_task.py::test_이름 -q   # 테스트 하나 (-k 패턴도 가능)
 node --test fms_server/tests/zone-geometry.test.js                   # JS 기하 테스트
@@ -70,9 +70,10 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `task.py`(작업 상태·Order·다층 stage), `route.py`(층간 계획), `allocator.py`(1초 배정), `traffic.py`(맵별 정원·점유 존 예약, `traffic.json`).
 - `mapkit/`: `store.py` 버전 저장, `ingest.py` 검증, `bake.py` 주행금지 굽기, `chargers.py`.
 - `events.py`(이벤트 로그 `events.db`) 위에 `robot_events.py`·`kpi.py`·`alerts.py`·`webhooks.py`. `auth.py`(API 키, 기본 꺼짐).
+- `appdb.py`(업무 DB `fms.db`, `app.state.db`): 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 여기에 만든다. 스키마 원본은 `sql/Data.sql` ([docs/architecture.md](docs/architecture.md#업무-db-fmsdb)).
 - `assign.py`(로봇 비용 순위), `battery.py`·`charger_pool.py`(자동 충전·대기 복귀, 기본 꺼짐), `scheduler.py`(예약 실행), `api/ops.py`(현장 정지·대피). 사용법은 [docs/operations.md](docs/operations.md)·[docs/charging.md](docs/charging.md).
 - 웹 UI 는 `static/` 의 순수 HTML/JS (빌드·CDN 없음). `tests/zone-geometry.test.js` 는 node 로 돈다.
-- 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래 JSON 파일이다. 배치는 `fms_server/README.md` "저장 구조" 참고.
+- 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고.
 
 ### 스레드와 락
 
@@ -82,6 +83,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `Fleet` 리스너는 paho 스레드에서 불린다. 그 안에서 블로킹하거나 asyncio 객체를 직접 만지지 않는다 (`api/broadcaster.py` 처럼 `call_soon_threadsafe` 로 넘긴다).
 - 작업 상태 변경(배정·취소·진행·교통 전이)은 모두 `JobCoordinator.lock`(RLock) 안에서 한다. `traffic.py` 의 호출도 이 락을 전제로 한다.
 - 락 순서: `JobCoordinator.lock -> _EDIT_LOCK -> LocationStore._lock`. 거꾸로 잡지 않는다.
+- `AppDb.lock`(업무 DB)은 가장 안쪽 락이다. `transaction()` 안에서 다른 락을 잡거나 코디네이터를 부르지 않는다.
 
 ### 헷갈리기 쉬운 개념
 
