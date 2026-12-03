@@ -42,12 +42,13 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - `robot_events.py` 는 `Fleet` 리스너로 State 의 **변화만** 남기고, 상태별 체류 시간과 주행 거리를 1분마다 `robot.usage` 로 저장한다.
 - `kpi.py` 는 이벤트를 읽어 집계만 한다 (상태 저장 없음). `alerts.py` 는 배정 루프에서 상태 규칙을 평가하고 이벤트 구독으로 사건 규칙을 받는다. `webhooks.py` 는 이벤트 구독에서 대기열에 넣고 `webhooks` 워커가 보낸다.
 - `api/observe.py` 의 `EventStream` 은 워커 스레드의 이벤트를 `call_soon_threadsafe` 로 asyncio 루프에 넘겨 WebSocket 으로 흘린다.
-- `auth.py` 의 `authorize` 는 모든 API 라우터의 의존성이다. `FMS_AUTH=0` 이면 바로 통과한다. 역할은 메서드로 정한다 (GET viewer, 그 밖 operator, 키·webhook·현장 삭제 admin).
+- `auth.py` 의 `authorize` 는 모든 API 라우터의 의존성이다. 일반 API는 `FMS_AUTH=0`이면 바로 통과하지만, 계정 관리(`/api/v1/users`)는 인증이 꺼져 있으면 503으로 막는다. 인증을 켜면 계정 관리와 키·webhook·현장 삭제는 admin API 키만 허용한다.
 
 ## 업무 DB (`fms.db`)
 
 - 팀 결정(MySQL 미사용)에 따라 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 `appdb.py` 의 `AppDb` 가 여는 `{FMS_DATA_ROOT}/fms.db`(sqlite3, WAL)에 둔다. 기존 JSON 파일과 `events.db` 는 그대로다.
 - 스키마 원본은 `fms_server/sql/Data.sql`(산출물 Data.sql, 20개 테이블)이다. 서버가 시작할 때마다 이 파일을 실행한다 (`IF NOT EXISTS`). 버전은 `PRAGMA user_version` 에 적고, 서버보다 새 버전 파일이면 시작하지 않는다.
+- `user` 계정 CRUD는 `users.py`와 `api/users.py`가 담당한다. 첫 활성 ADMIN은 인증을 켠 뒤 admin API 키로 생성하며, 스키마 시드 계정은 두지 않는다. 비밀번호는 bcrypt 해시만 저장한다.
 - 보존 기간으로 지우는 `events.db` 와 섞지 않으려고 파일을 나눴다. 연결은 하나를 RLock 으로 나눠 쓴다 (단일 프로세스·worker 1개 전제). `foreign_keys` 는 연결마다 켠다.
 - lifespan 이 열어 `app.state.db` 에 싣고 종료 때 닫는다. 쓰기는 `with db.transaction() as c:` 로 하고 예외가 나면 전부 되돌린다. 읽기는 `db.query(sql, params)`.
 - JSON 쪽 식별자는 외래키 없이 논리 참조다: `job_id` 는 `"{site_id}-J0001"` 문자열, location 은 현장 안의 이름이므로 `mission`·`container` 는 `site_id` 를 함께 가진다. 설계서 초안에서 바꾼 점은 `Data.sql` 머리말에 적었다.

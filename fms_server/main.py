@@ -52,6 +52,7 @@ from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
+from fms_server.api.users import router as users_router
 from fms_server.alerts import AlertManager
 from fms_server.auth import AuthStore, authorize
 from fms_server.webhooks import WebhookManager
@@ -192,6 +193,7 @@ app.include_router(events_router, dependencies=_AUTH)
 app.include_router(ops_router, dependencies=_AUTH)
 app.include_router(observe_router, dependencies=_AUTH)
 app.include_router(auth_router, dependencies=_AUTH)
+app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"

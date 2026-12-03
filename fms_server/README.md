@@ -276,6 +276,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/alerts`, `/alerts/{id}/ack` | GET, POST | 알림 |
 | `/webhooks` / `/webhooks/{id}` | GET·POST / PUT·DELETE | 외부 통지 (admin) |
 | `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | GET, GET·POST, DELETE | API 키 (admin) |
+| `/users`, `/users/{id}`, `/users/{id}/password` | GET·POST, GET·PATCH·DELETE, POST | 계정 관리·비밀번호 초기화 (admin API 키) |
 
 운영 제어·이력·알림·통계·webhook·인증의 절차와 규칙은 [운영 제어와 관측](../docs/operations.md), 충전·대기 위치·예약은 [충전과 대기 위치](../docs/charging.md)에 있다.
 
@@ -336,6 +337,7 @@ sites/{site_id}/
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
 | `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
 | `auth.py` | API 키와 역할 |
+| `users.py`, `api/users.py` | `fms.db` 계정 CRUD, bcrypt 비밀번호와 관리자 권한 검사 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |
 | `api/`, `static/` | REST/WebSocket과 웹 UI |
 

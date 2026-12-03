@@ -32,7 +32,8 @@ AUTH_FILE = "auth.json"
 ROLES = ("viewer", "operator", "admin")
 _OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth/me")
 _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
-_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks")
+_USER_ADMIN_PREFIX = "/api/v1/users"
+_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX)
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
 
 
@@ -139,9 +140,11 @@ def authorize(conn: HTTPConnection) -> None:
     """라우터마다 거는 dependency. REST 와 WebSocket 을 같이 본다."""
     app = conn.app
     settings = app.state.settings
-    if not getattr(settings, "auth", False):
-        return
     path = conn.url.path
+    if not getattr(settings, "auth", False):
+        if path == _USER_ADMIN_PREFIX or path.startswith(_USER_ADMIN_PREFIX + "/"):
+            raise HTTPException(503, "사용자 관리 API를 쓰려면 FMS_AUTH=1 이어야 한다")
+        return
     if path in _OPEN_PATHS or path.startswith("/static"):
         return
     method = conn.scope.get("method", "GET")
