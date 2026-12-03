@@ -309,7 +309,9 @@ function renderMaps() {
     title.append(el('div',m.name),el('small',m.map_id,'muted'));
     row(tb,[site.name||site.site_id,title,m.active_version||'활성 버전 없음',versions,[button('맵 보기',()=>{
       showPage('map',{site:site.site_id,map:m.map_id});
-    }),button('다운로드',()=>downloadMap(m,base))]]);
+    }),button('다운로드',()=>downloadMap(m,base)),
+       button('로드맵 생성·저장',()=>window.fmsRoadmap.generate(base,m)),
+       button('로드맵 경로 전환',()=>window.fmsRoadmap.toggle(base,m))]]);
     }
   }
   empty(tb,5,app.sites.length?'현장별 맵을 불러오는 중입니다.':'현장 설정에서 현장을 등록하세요.');

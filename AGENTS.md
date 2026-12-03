@@ -21,18 +21,18 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 ## Git 운영 (팀 개발, 2026-12-02~)
 
 - `origin` = `GC-WAYPOINT/AMR-fms` (public). 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다.
-- 구성원별 브랜치 `dev/<이름>` (minjun·minseok·sihyun·taehyun·daehwan)에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·PR 병합·태그는 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
+- 구성원별 브랜치 `dev/<이름>` (minjun·minseok·sihyun·taehyun·daehwan)에서 구현하고 push 만 한다 (PR 을 올리지 않는다). 팀장(DaeHwanZZang)이 각 브랜치를 리뷰해 `main` 에 직접 병합하고 태그를 붙인다.
 - 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
-- **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
-- 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`. PR 본문에 끝난 task 마다 `Closes #번호`. PR 전에 pytest 전체 통과.
-- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 React 기본 구성은 INF-02 보류 해제)을 [docs/team-agent-guide.md](docs/team-agent-guide.md).
+- **매일 23시 병합 (PR 없음, 2026-12-04~)**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 `dev/<이름>` 에 push 하고 이슈에 작업 요약·상태·시험 결과를 댓글로 남긴다. PR 은 올리지 않는다. 23시에 팀장이 각 브랜치를 리뷰해 `main` 에 직접 병합한다. push 된 것은 병합 대상이므로 덜 된 작업은 push 하지 않는다. 충돌 나는 브랜치는 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
+- 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`, task 를 끝낸 커밋은 `Closes #번호` (main 에 병합되면 이슈가 닫힌다). push 전에 pytest 전체 통과.
+- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 화면 React 는 보류)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
 ## 명령 (리포 루트)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11+
 .venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000   # UI: / , API 문서: /docs , 상태: /health
-.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (388개, 약 13~18분)
+.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (428개, 최근 약 20분)
 .venv/bin/python -m pytest fms_server/tests/test_task.py -q          # 파일 하나
 .venv/bin/python -m pytest fms_server/tests/test_task.py::test_이름 -q   # 테스트 하나 (-k 패턴도 가능)
 node --test fms_server/tests/zone-geometry.test.js                   # JS 기하 테스트
@@ -94,3 +94,10 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - 현장 정지·대피는 로봇을 세울 뿐 교통 예약·승강기 임대를 풀지 않는다 (퇴장 증거가 아니다). 취소된 작업도 자동 재게시하지 않는다.
 - `assigned` 는 로봇 수신 확인 전에도 예약을 유지한다. 수신 여부가 불명확한 작업은 자동 재게시하지 않는다 (중복 실행 방지). 교통 예약도 TTL 로 풀지 않고 새 State 의 증거(노드 통과·차체 이탈·정지)로만 푼다.
 - API 오류 규약: 도메인 예외 `*NotFound` -> 404, `*Error` -> 422, 버전·상태 충돌 -> 409.
+
+### 로드맵 (FR-A-07 / FR-A-08 일부 / FR-S-05)
+
+- 생성/저장/경로 계산은 `api/roadmaps.py`, 골격화는 `mapkit/roadmap.py`, sqlite는 `roadmaps.py`, A*는 `planner.py`다.
+- #32는 생성 초안, 저장 API는 #33의 일부다. 수동 편집 완료 전에는 #33을 닫지 않는다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다.
+- API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
+- 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
