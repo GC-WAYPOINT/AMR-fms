@@ -12,7 +12,7 @@ import fms_server.main as main
 from fms_server.appdb import DB_NAME, SCHEMA_PATH, SCHEMA_VERSION, AppDb, AppDbError
 
 TABLES = {
-    "user", "roadmap_node", "roadmap_edge", "experiment_scenario", "experiment_run", "experiment_metric",
+    "user", "roadmap_node", "roadmap_edge", "roadmap_metadata", "experiment_scenario", "experiment_run", "experiment_metric",
     "tuning_study", "item", "mission", "container", "job_dependency", "inventory_log", "assignment_log",
     "order_log", "strategy_config", "ai_dataset", "ai_training_run", "ai_model", "ai_prediction_log",
     "copilot_log",
@@ -135,6 +135,7 @@ def test_restore_across_server_restart(tmp_path, monkeypatch):
     with TestClient(main.app):
         db = main.app.state.db
         assert db.path == tmp_path / DB_NAME
+        assert main.app.state.job_coordinator.traffic.app_db is db
         _seed(db)
     with pytest.raises(AppDbError):   # 종료 때 닫힌다
         db.query("SELECT 1")

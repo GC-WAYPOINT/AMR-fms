@@ -40,7 +40,7 @@ def _waypoint_indices(points, model, free):
     return sorted(keep)
 
 
-def prepare(registry, job, order, map_id, state, edge_delays=None):
+def prepare(registry, job, order, map_id, state, edge_delays=None, app_db=None):
     """반환 sources는 확장 노드 번호→원래 명령 번호. 삽입 경유점은 진행률에 세지 않는다."""
     root = registry._sites_root.parent
     if not (root/'fms.db').is_file():
@@ -48,7 +48,7 @@ def prepare(registry, job, order, map_id, state, edge_delays=None):
     store = registry.map_store(job.site_id)
     version = store.active_version(map_id)
     try:
-        graph = RoadmapStore(root).load(map_id, version)
+        graph = RoadmapStore(root, app_db=app_db).load(map_id, version)
     except RoadmapNotFound:
         return order, None
     if not graph.use_for_jobs:

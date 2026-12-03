@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import math
-import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from fms_server.appdb import AppDb
 
 
 class RoadmapError(ValueError):
@@ -93,32 +94,23 @@ def components(graph: Roadmap) -> list[set[str]]:
 
 
 class RoadmapStore:
-    """연결을 호출마다 열고 트랜잭션으로 교체한다. INF-01과 fms.db를 공유한다."""
+    """FR-A-08 저장 계층. Data.sql과 AppDb의 fms.db·트랜잭션을 사용한다."""
     def __init__(self, data_root: str | Path, app_db=None):
         self.path = Path(data_root) / 'fms.db'
-        self.app_db = app_db
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        ddl = Path(__file__).with_name('sql') / 'roadmap.sql'
-        with self._connect() as db:
-            # executescript는 기존 트랜잭션을 commit하므로 공유 연결에서는 문장별로 실행한다.
-            for statement in ddl.read_text(encoding='utf-8').split(';'):
-                if statement.strip():
-                    db.execute(statement)
+        # fixture가 registry를 바꾼 경우 이전 앱 DB에 쓰지 않는다.
+        self.app_db = (app_db if app_db is not None and
+                       Path(app_db.path).resolve() == self.path.resolve() else None)
 
     @contextmanager
     def _connect(self):
-        if self.app_db is not None:
-            # INF-01 PR #119의 공개 계약. 병합 전에는 독립 sqlite 연결로도 시험할 수 있다.
-            with self.app_db.transaction() as db:
-                yield db
-            return
-        db = sqlite3.connect(self.path, timeout=10)
+        # 서버에서는 lifespan의 단일 연결을 공유한다. 독립 시험/CLI도 같은 AppDb로 연다.
+        owner = self.app_db or AppDb(self.path.parent)
         try:
-            db.execute('PRAGMA foreign_keys=ON')
-            with db:
+            with owner.transaction() as db:
                 yield db
         finally:
-            db.close()
+            if self.app_db is None:
+                owner.close()
 
     def save(self, graph: Roadmap):
         with self._connect() as db:
@@ -126,25 +118,29 @@ class RoadmapStore:
             key = graph.map_id, graph.map_version
             db.execute('DELETE FROM roadmap_edge WHERE map_id=? AND map_version=?', key)
             db.execute('DELETE FROM roadmap_node WHERE map_id=? AND map_version=?', key)
-            db.executemany('INSERT INTO roadmap_node VALUES (?,?,?,?,?,?,?,?,?)', [
+            db.executemany('INSERT INTO roadmap_node '
+                           '(map_id,map_version,node_id,x,y,node_type,is_dead_end,capacity,source) '
+                           'VALUES (?,?,?,?,?,?,?,?,?)', [
                 (*key, n.node_id, n.x, n.y, n.node_type, n.is_dead_end, n.capacity, n.source)
                 for n in graph.nodes])
-            db.executemany('INSERT INTO roadmap_edge VALUES (?,?,?,?,?,?,?,?,?,?,?)', [
+            db.executemany('INSERT INTO roadmap_edge '
+                           '(map_id,map_version,edge_id,from_node,to_node,length,width,direction,'
+                           'single_occupancy,speed_limit,source) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [
                 (*key, e.edge_id, e.from_node, e.to_node, e.length, e.width, e.direction,
                  e.single_occupancy, e.speed_limit, e.source) for e in graph.edges])
-            db.execute('INSERT OR REPLACE INTO roadmap_metadata VALUES (?,?,?)',
+            db.execute('INSERT OR REPLACE INTO roadmap_metadata (map_id,map_version,payload) VALUES (?,?,?)',
                        (*key, graph.model_dump_json(exclude={'nodes', 'edges'})))
 
     def load(self, map_id: str, version: str) -> Roadmap:
         with self._connect() as db:
-            db.row_factory = sqlite3.Row
             row = db.execute('SELECT payload FROM roadmap_metadata WHERE map_id=? AND map_version=?',
                              (map_id, version)).fetchone()
-            if row is None:
-                raise RoadmapNotFound('이 맵 버전에 저장된 로드맵이 없습니다.')
-            body = json.loads(row['payload'])
+            # 공용 스키마의 노드·엣지만 등록된 그래프도 읽는다. 작업 적용은 명시적으로 켜야 한다.
+            body = json.loads(row['payload']) if row else dict(map_id=map_id, map_version=version)
             for table, field in [('roadmap_node', 'nodes'), ('roadmap_edge', 'edges')]:
                 body[field] = [{k: v for k, v in dict(r).items() if k not in ('map_id', 'map_version')}
                                for r in db.execute(f'SELECT * FROM {table} WHERE map_id=? AND map_version=?',
                                                    (map_id, version))]
+            if row is None and not body['nodes']:
+                raise RoadmapNotFound('이 맵 버전에 저장된 로드맵이 없습니다.')
         return Roadmap.model_validate(body)

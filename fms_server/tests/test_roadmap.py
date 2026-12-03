@@ -1,7 +1,7 @@
 """로드맵 생성·보존·경로 탐색 계약. 실제 SQLite 및 주행 격자로 검증한다."""
 import math
 import sqlite3
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,6 +11,7 @@ from common.map_model import MapMetadata, MapModel
 from fms_server.mapkit.roadmap import generate, line_cells, validate_geometry, walkable
 from fms_server.planner import NoPathError, Planner
 from fms_server.roadmaps import Edge, Node, Roadmap, RoadmapError, RoadmapNotFound, RoadmapStore, components
+from fms_server.appdb import AppDb
 
 
 def model(grid):
@@ -196,23 +197,84 @@ def test_unknown_edge_id_and_map_are_rejected():
 
 
 def test_store_can_use_inf01_shared_transaction_without_closing_it(tmp_path, loop_map):
-    connection = sqlite3.connect(tmp_path/'fms.db')
-    connection.execute('PRAGMA foreign_keys=ON')
-    connection.row_factory = sqlite3.Row
-    calls = []
-
-    @contextmanager
-    def transaction():
-        calls.append(True)
-        with connection:
-            yield connection
-
+    db = AppDb(tmp_path)
     try:
         graph = generate(loop_map, 'map', 'v1')
-        store = RoadmapStore(tmp_path, app_db=SimpleNamespace(transaction=transaction))
+        store = RoadmapStore(tmp_path, app_db=db)
         store.save(graph)
         assert store.load('map', 'v1') == graph
-        assert len(calls) == 3
-        assert connection.execute('SELECT count(*) FROM roadmap_node').fetchone()[0] == len(graph.nodes)
+        assert db.query('SELECT count(*) FROM roadmap_node')[0][0] == len(graph.nodes)
+        assert db.query('PRAGMA foreign_keys')[0][0] == 1
     finally:
-        connection.close()
+        db.close()
+
+
+def test_store_constructor_does_not_commit_callers_transaction(tmp_path):
+    db = AppDb(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match='rollback'):
+            with db.transaction() as connection:
+                connection.execute("INSERT INTO item (item_code,name) VALUES ('PENDING','임시')")
+                RoadmapStore(tmp_path, app_db=db)
+                assert connection.in_transaction
+                raise RuntimeError('rollback')
+        assert db.query("SELECT * FROM item WHERE item_code='PENDING'") == []
+    finally:
+        db.close()
+
+
+def test_canonical_node_edge_rows_work_without_optional_metadata(tmp_path):
+    db = AppDb(tmp_path)
+    try:
+        with db.transaction() as connection:
+            connection.executemany('INSERT INTO roadmap_node '
+                                   '(map_id,map_version,node_id,x,y,node_type,source) '
+                                   "VALUES (?,?,?,?,?,'PASS','AUTO')",
+                                   [('m', 'v1', 'a', 0, 0), ('m', 'v1', 'b', 1, 0)])
+            connection.execute('INSERT INTO roadmap_edge '
+                               '(map_id,map_version,edge_id,from_node,to_node,length,width,direction,source) '
+                               "VALUES ('m','v1','ab','a','b',1,1,'BIDIRECTIONAL','AUTO')")
+        graph = RoadmapStore(tmp_path, app_db=db).load('m', 'v1')
+        assert Planner(graph).plan('m', 'a', 'b') == ['a', 'b']
+        assert not graph.use_for_jobs
+        assert db.query('SELECT * FROM roadmap_metadata') == []
+    finally:
+        db.close()
+
+
+def test_store_does_not_write_to_previous_registry_db(tmp_path, loop_map):
+    db = AppDb(tmp_path/'previous')
+    try:
+        graph = generate(loop_map, 'map', 'v1')
+        store = RoadmapStore(tmp_path/'current', app_db=db)
+        store.save(graph)
+        assert store.load('map', 'v1') == graph
+        assert db.query('SELECT count(*) FROM roadmap_node')[0][0] == 0
+    finally:
+        db.close()
+
+
+def test_shared_graph_and_business_writes_do_not_lose_rows(tmp_path, loop_map):
+    db = AppDb(tmp_path)
+    try:
+        graph = generate(loop_map, 'map', 'v1')
+        store = RoadmapStore(tmp_path, app_db=db)
+
+        def graph_writes():
+            for _ in range(8):
+                store.save(graph)
+                assert store.load('map', 'v1') == graph
+
+        def item_writes():
+            for i in range(8):
+                with db.transaction() as connection:
+                    connection.execute('INSERT INTO item (item_code,name) VALUES (?,?)', (f'PART-{i}', '부품'))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(graph_writes), pool.submit(item_writes)]
+            for future in futures:
+                future.result()
+        assert db.query('SELECT count(*) FROM item')[0][0] == 8
+        assert store.load('map', 'v1') == graph
+    finally:
+        db.close()

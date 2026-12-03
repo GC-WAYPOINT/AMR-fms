@@ -50,8 +50,6 @@ def _storage(request):
     # 설정을 테스트에서 교체해도 그 시점의 데이터 루트를 사용한다.
     root = request.app.state.sites._sites_root.parent
     db = getattr(request.app.state, 'db', None)
-    if db is not None and db.path != root/'fms.db':
-        db = None
     return RoadmapStore(root, app_db=db)
 
 
@@ -95,6 +93,7 @@ def get_roadmap(site_id: str, map_id: str, request: Request):
 
 @router.put('')
 def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
+    """FR-A-08의 저장 API. FR-A-07 생성 초안과 분리한다."""
     _admin(request)
     try:
         if body.map_id != map_id:

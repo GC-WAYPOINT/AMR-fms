@@ -483,8 +483,9 @@ def _reachable(free, start, goal=None, *, escape=None):
 
 
 class TrafficController:
-    def __init__(self, registry, fleet, jobs, events=None, doors=None):
+    def __init__(self, registry, fleet, jobs, events=None, doors=None, app_db=None):
         self.registry, self.fleet, self.jobs = registry, fleet, jobs
+        self.app_db = app_db
         self.events = events
         from fms_server.obstacles import ObstacleRegistry
         self.obstacles = ObstacleRegistry(registry, fleet, events)   # 맵 전역 장애물 (경로 선택·재경로에 쓴다)
@@ -690,7 +691,7 @@ class TrafficController:
         from fms_server.roadmap_jobs import prepare as prepare_roadmap
         from fms_server.roadmaps import RoadmapError
         try:
-            order, roadmap = prepare_roadmap(self.registry, job, order, map_id, state)
+            order, roadmap = prepare_roadmap(self.registry, job, order, map_id, state, app_db=self.app_db)
         except RoadmapError as exc:
             raise TrafficError(str(exc)) from None
         if not zones and self.limit(job.site_id, map_id) is None and roadmap is None:

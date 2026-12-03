@@ -89,3 +89,30 @@ def test_roadmap_write_requires_admin_when_auth_enabled(env):
         assert client.post(url, json={'map_version': version}, headers={'Authorization': f'Bearer {admin}'}).status_code == 200
     finally:
         app.state.settings = original
+
+
+def test_api_and_job_coordinator_use_lifespan_db_and_canonical_schema(env, monkeypatch):
+    from fms_server.appdb import AppDb
+    from fms_server.roadmaps import RoadmapStore
+    client, version, root = env
+    assert app.state.job_coordinator.traffic.app_db is app.state.db
+    db = AppDb(root)
+    try:
+        monkeypatch.setattr(app.state, 'db', db)
+
+        def independent_connection(*args, **kwargs):
+            raise AssertionError('공유 DB 대신 새 연결을 열었습니다.')
+
+        monkeypatch.setattr('fms_server.roadmaps.AppDb', independent_connection)
+        url = '/api/v1/sites/s/maps/m/roadmap'
+        graph = client.post(url+'/generate', json={'map_version': version}).json()
+        assert client.get(url).status_code == 404
+        assert client.put(url, json=graph).status_code == 200
+        assert client.get(url).json() == graph
+        assert db.query('SELECT count(*) FROM roadmap_node')[0][0] == len(graph['nodes'])
+        assert db.query('SELECT count(*) FROM roadmap_edge')[0][0] == len(graph['edges'])
+        assert db.query('SELECT count(*) FROM roadmap_metadata')[0][0] == 1
+        assert db.query('SELECT count(*) FROM item')[0][0] == 0
+        assert RoadmapStore(root, app_db=db).load('m', version).model_dump() == graph
+    finally:
+        db.close()

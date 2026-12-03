@@ -528,6 +528,7 @@ class JobCoordinator:
         door_ctl=None,           # DoorController (자동문 존 통과용)
         site_coordinator=None,   # SiteCoordinator: 층을 옮긴 로봇에 바로 SET_MAP 을 보낸다 (없으면 다음 state 때)
         events=None,             # EventLog (없으면 기록하지 않는다)
+        app_db=None,             # lifespan이 소유한 공유 업무 DB (로드맵 저장/경로 조회)
     ) -> None:
         self._fleet = fleet
         self._registry = registry
@@ -541,11 +542,12 @@ class JobCoordinator:
         self._door_ctl = door_ctl
         self._site_coordinator = site_coordinator
         self._events = events
+        self._app_db = app_db
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
         self._unsubscribe = None
         self._lock = threading.RLock()
         from fms_server.traffic import TrafficController
-        self._traffic = TrafficController(registry, fleet, store, events=events, doors=door_ctl)
+        self._traffic = TrafficController(registry, fleet, store, events=events, doors=door_ctl, app_db=app_db)
 
     @property
     def events(self):
@@ -590,7 +592,7 @@ class JobCoordinator:
                 or self._traffic.jobs is not self._store):
             from fms_server.traffic import TrafficController
             self._traffic = TrafficController(self._registry, self._fleet, self._store, events=self._events,
-                                            doors=self._door_ctl)
+                                            doors=self._door_ctl, app_db=self._app_db)
         return self._traffic
 
     @property

@@ -96,7 +96,7 @@ async def lifespan(app: FastAPI):
 
     job_coordinator = JobCoordinator(fleet, registry, jobs, mqtt, elevators=elevator_store,
                                      elevator_ctl=elevator_ctl, site_coordinator=coordinator, events=events,
-                                     door_ctl=door_ctl)
+                                     door_ctl=door_ctl, app_db=appdb)
     elevator_ctl.add_listener(job_coordinator.on_elevator_state)
     elevator_sim = (BuiltinElevatorSim(settings, elevator_store, lambda: app.state.sites)
                     if settings.elevator_sim else None)

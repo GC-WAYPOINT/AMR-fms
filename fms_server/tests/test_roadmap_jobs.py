@@ -94,3 +94,33 @@ def test_reduces_stops_without_removing_original_commands_or_wait(env):
     assert originals[1].action.action_type.value == 'WAIT'
     assert originals[1].action.duration == 2
     assert sorted(job.traffic['sources'].values()) == [0, 1, 2]
+
+
+def test_shared_db_graph_routing_keeps_zone_gate_grants(env, monkeypatch):
+    from fms_server.appdb import AppDb
+    from fms_server.main import app
+    from fms_server.tests.test_traffic import add_zone
+    e = env
+    add_zone(e)
+    e['version'] = e['registry'].map_store('hq').active_version('f1')
+    db = AppDb(e['tmp'])
+    try:
+        monkeypatch.setattr(app.state, 'db', db)
+        e['coord'].traffic.app_db = db
+
+        def independent_connection(*args, **kwargs):
+            raise AssertionError('공유 DB 대신 새 연결을 열었습니다.')
+
+        monkeypatch.setattr('fms_server.roadmaps.AppDb', independent_connection)
+        enable(e)
+        job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}], 'R1')
+        e['coord'].dispatch(job.job_id, 'R1')
+        order = e['mqtt'].orders[-1]
+        assert job.traffic['roadmap']['paths']
+        assert job.traffic['crossings']
+        assert len(job.traffic['sources']) == 1
+        assert any(not n.released for n in order.nodes)
+        assert db.query('SELECT count(*) FROM roadmap_edge')[0][0] > 0
+    finally:
+        e['coord'].traffic.app_db = None
+        db.close()
