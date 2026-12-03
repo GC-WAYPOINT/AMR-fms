@@ -29,6 +29,12 @@ class PlanRequest(BaseModel):
     edge_delays: dict[str, float] = Field(default_factory=dict)
 
 
+class RoutingRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    map_version: str = Field(min_length=1)
+    use_for_jobs: bool
+
+
 def _context(request, site_id, map_id, version=None):
     registry = request.app.state.sites
     store = registry.map_store(site_id)
@@ -130,5 +136,29 @@ def plan_roadmap(site_id: str, map_id: str, body: PlanRequest, request: Request)
         return {'map_version': body.map_version, 'path': path,
                 'positions': [{'node_id': n, 'x': planner.nodes[n].x, 'y': planner.nodes[n].y} for n in path],
                 'reserved': False}
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None
+
+
+@router.put('/routing')
+def set_job_routing(site_id: str, map_id: str, body: RoutingRequest, request: Request):
+    _admin(request)
+    try:
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK:
+            _context(request, site_id, map_id, body.map_version)
+            from fms_server.api.traffic import ensure_editable
+            ensure_editable(request, site_id, map_id)
+            # 점유 존이 없는 기존 작업도 실행 중에는 경로 전략을 바꾸지 않는다.
+            for job in request.app.state.jobs.list(site_id):
+                if job.status.value not in ('assigned', 'working', 'canceling'):
+                    continue
+                assignment = request.app.state.sites.assignment_for(job.robot_id) if job.robot_id else None
+                if assignment and assignment.map_id == map_id:
+                    raise HTTPException(409, '작업이 진행 중입니다. 종료 후 경로 방식을 바꾸세요.')
+            db = _storage(request)
+            graph = db.load(map_id, body.map_version)
+            graph.use_for_jobs = body.use_for_jobs
+            db.save(graph)
+            return {'use_for_jobs': graph.use_for_jobs, 'map_version': graph.map_version}
     except (SiteNotFound, MapStoreError, RoadmapError) as exc:
         raise _error(exc) from None

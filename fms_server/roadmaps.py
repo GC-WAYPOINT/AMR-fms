@@ -48,6 +48,7 @@ class Roadmap(BaseModel):
     map_id: str = Field(min_length=1)
     map_version: str = Field(min_length=1)
     robot_width: float = Field(default=0.5, gt=0)
+    use_for_jobs: bool = False
     nodes: list[Node]
     edges: list[Edge]
     locations: dict[str, str] = Field(default_factory=dict)

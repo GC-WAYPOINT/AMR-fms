@@ -1,0 +1,79 @@
+"""기존 작업 API→JobCoordinator→교통 허가→Order→진행률 통합 시험."""
+
+import pytest
+import math
+
+from fms_server.task import JobError, JobStatus
+from fms_server.tests.test_traffic import env  # noqa: F401 — 기존 실제 앱 fixture
+
+BASE = '/api/v1/sites/hq/maps/f1/roadmap'
+
+
+def enable(e):
+    c = e['client']
+    graph = c.post(BASE+'/generate', json={'map_version': e['version']})
+    assert graph.status_code == 200, graph.text
+    assert c.put(BASE, json=graph.json()).status_code == 200
+    result = c.put(BASE+'/routing', json={'map_version': e['version'], 'use_for_jobs': True})
+    assert result.status_code == 200, result.text
+
+
+def test_existing_jobs_use_roadmap_and_count_only_commands(env):
+    e = env
+    enable(e)
+    job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}, {'type': 'move', 'target': 'west'}], 'R1')
+    e['coord'].dispatch(job.job_id, 'R1')
+    order = e['mqtt'].orders[-1]
+    assert len(order.nodes) > 2
+    assert len(job.traffic['sources']) == 2
+    assert job.traffic['roadmap']['map_version'] == e['version']
+    assert all(n.released for n in order.nodes)
+    for node, nxt in zip(order.nodes, order.nodes[1:]):
+        if node.node_id not in job.traffic['sources']:
+            expected = math.atan2(nxt.position.y-node.position.y, nxt.position.x-node.position.x)
+            assert node.position.theta == pytest.approx(expected)
+    for i, node in enumerate(order.nodes):
+        e['report']('R1', node.position.x, node.position.y, order=order, node=i)
+        expected = sum(n.node_id in job.traffic['sources'] for n in order.nodes[:i+1])
+        assert job.done_commands == expected
+    e['report']('R1', 3, 7)
+    assert job.status == JobStatus.SUCCESS
+    assert job.done_commands == 2
+
+
+def test_default_routing_unchanged_and_activation_persists(env):
+    e = env
+    job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}], 'R1')
+    e['coord'].dispatch(job.job_id, 'R1')
+    assert len(e['mqtt'].orders[-1].nodes) == 1
+    # 기존 경로 작업이 실행 중이면 전환을 거부한다.
+    c = e['client']
+    graph = c.post(BASE+'/generate', json={'map_version': e['version']}).json()
+    assert c.put(BASE, json=graph).status_code == 200
+    assert c.put(BASE+'/routing', json={'map_version': e['version'], 'use_for_jobs': True}).status_code == 409
+
+
+def test_failed_roadmap_does_not_publish_partial_order(env):
+    e = env
+    enable(e)
+    # 유효한 그래프가 있어도 주행 범위 밖의 출발 위치는 거부한다.
+    e['report']('R1', -5, -5)
+    job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}], 'R1')
+    before = len(e['mqtt'].orders)
+    with pytest.raises(JobError):
+        e['coord'].dispatch(job.job_id, 'R1')
+    assert len(e['mqtt'].orders) == before
+
+
+def test_zone_reservations_remain_active_with_roadmap(env):
+    from fms_server.tests.test_traffic import add_zone
+    e = env
+    add_zone(e)
+    e['version'] = e['registry'].map_store('hq').active_version('f1')
+    enable(e)
+    job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}], 'R1')
+    e['coord'].dispatch(job.job_id, 'R1')
+    assert job.traffic['crossings']
+    assert job.traffic['roadmap']
+    assert len(job.traffic['sources']) == 1
+    assert any(not n.released for n in e['mqtt'].orders[-1].nodes)

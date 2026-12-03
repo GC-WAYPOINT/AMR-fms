@@ -687,7 +687,13 @@ class TrafficController:
         store = self.registry.map_store(job.site_id)
         version = store.active_version(map_id)
         zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
-        if not zones and self.limit(job.site_id, map_id) is None:
+        from fms_server.roadmap_jobs import prepare as prepare_roadmap
+        from fms_server.roadmaps import RoadmapError
+        try:
+            order, roadmap = prepare_roadmap(self.registry, job, order, map_id, state)
+        except RoadmapError as exc:
+            raise TrafficError(str(exc)) from None
+        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None:
             job.traffic = {}
             return order
         record = self.fleet.get(job.robot_id)
@@ -754,12 +760,17 @@ class TrafficController:
             n.sequence_id, n.released = len(nodes), False
             if open_crossing is not None:
                 n.allowed_zone_ids = [open_crossing["zone"]]
-            sources[n.node_id] = original.sequence_id
+            if roadmap is None:
+                sources[n.node_id] = original.sequence_id
+            elif original.sequence_id in roadmap['sources']:
+                sources[n.node_id] = roadmap['sources'][original.sequence_id]
             nodes.append(n)
             previous = next_start
         job.traffic = {"map": self.key(job.site_id, map_id), "map_id": map_id,
                        "version": version, "uid": store.map_uid(map_id), "crossings": crossings,
                        "sources": sources, "waiting": "층별 이동 허가 대기"}
+        if roadmap is not None:
+            job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
         return order.model_copy(update={"nodes": nodes})
 
     def _planner(self, store, site, map_id, version, zones, state):

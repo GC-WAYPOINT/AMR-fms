@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -11,9 +13,14 @@ from fms_server.roadmaps import Edge, Node, Roadmap, RoadmapError, components
 
 def clearance(grid):
     """맵 밖도 벽으로 취급하는 정확한 유클리드 거리 변환(픽셀 중심 사이 거리)."""
-    data = np.where(np.pad(grid, 1), 1e12, 0.0)
+    padded = np.pad(grid, 1)
+    x = np.arange(padded.shape[1])[None, :]
+    left = np.maximum.accumulate(np.where(~padded, x, -padded.shape[1]), axis=1)
+    right = np.minimum.accumulate(np.where(~padded, x, 2*padded.shape[1])[:, ::-1], axis=1)[:, ::-1]
+    data = np.minimum(x-left, right-x).astype(float)**2
 
     def transform(f):
+        f = f.tolist()
         n = len(f)
         sites, bounds = [0] * n, [-math.inf] + [math.inf] * n
         k = 0
@@ -24,15 +31,13 @@ def clearance(grid):
                 s = ((f[q] + q*q) - (f[sites[k]] + sites[k]*sites[k])) / (2*(q-sites[k]))
             k += 1
             sites[k], bounds[k], bounds[k+1] = q, s, math.inf
-        result, k = np.empty(n), 0
+        result, k = [0.0]*n, 0
         for q in range(n):
             while bounds[k+1] < q:
                 k += 1
             result[q] = (q-sites[k])**2 + f[sites[k]]
         return result
 
-    for y in range(data.shape[0]):
-        data[y] = transform(data[y])
     for x in range(data.shape[1]):
         data[:, x] = transform(data[:, x])
     # 반 픽셀을 빼서 벽 셀의 면까지 보수적으로 측정한다.
@@ -40,6 +45,22 @@ def clearance(grid):
 
 
 def walkable(model, robot_width):
+    if model._grid is None and model.image_path.is_file():
+        image = model.image_path.stat()
+        return _cached_walkable(model.metadata.model_dump_json(), str(model.base_dir.resolve()),
+                                image.st_mtime_ns, image.st_size, robot_width)
+    return _walkable(model, robot_width)
+
+
+@lru_cache(maxsize=2)
+def _cached_walkable(metadata, base_dir, mtime, size, robot_width):
+    from common.map_model import MapMetadata, MapModel
+    free, distance = _walkable(MapModel(MapMetadata.model_validate_json(metadata), Path(base_dir)), robot_width)
+    free.flags.writeable = distance.flags.writeable = False
+    return free, distance
+
+
+def _walkable(model, robot_width):
     raw = model.classify_grid() == 2
     res = model.metadata.resolution
     distance = clearance(raw)
@@ -108,7 +129,14 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
     if not math.isfinite(robot_width) or robot_width <= 0:
         raise RoadmapError('로봇 폭은 양수여야 합니다.')
     free, distance = walkable(model, robot_width)
-    skeleton = {tuple(map(int, p[::-1])) for p in np.argwhere(thin(free))}
+    # 실제 제공 맵(예: empty_hall1 2400x1088)에서는 0.1m 수준의 보수적 격자에서 골격화한다.
+    # 각 블록은 모두 주행 가능할 때만 열고, 모든 연결은 원래 해상도에서 다시 검사한다.
+    res = model.metadata.resolution
+    factor = min(max(1, math.ceil(0.1/res)), max(1, int(max_edge_len/(res*math.sqrt(2)))))
+    h, w = free.shape
+    coarse = np.pad(free, ((0, (-h) % factor), (0, (-w) % factor)))
+    coarse = coarse.reshape(coarse.shape[0]//factor, factor, coarse.shape[1]//factor, factor).all(axis=(1, 3))
+    skeleton = {(int(p[1])*factor+factor//2, int(p[0])*factor+factor//2) for p in np.argwhere(thin(coarse))}
     if not skeleton:
         raise RoadmapError('로봇이 통과할 수 있는 주행 영역이 없습니다.')
 
@@ -117,11 +145,11 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
         result = []
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
-                q = (x+dx, y+dy)
+                q = (x+dx*factor, y+dy*factor)
                 if q == p or q not in skeleton:
                     continue
                 # 직각 연결이 있으면 중복 대각선(삼각형)을 만들지 않는다.
-                if dx and dy and ((x+dx, y) in skeleton or (x, y+dy) in skeleton):
+                if dx and dy and ((x+dx*factor, y) in skeleton or (x, y+dy*factor) in skeleton):
                     continue
                 if visible(free, p, q):
                     result.append(q)
@@ -134,6 +162,12 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
         start = model.world_to_pixel(loc.x, loc.y)
         if not visible(free, start, start):
             warnings.append(f'UNREACHABLE_LOCATION:{loc.name}')
+            continue
+        target = next((p for p in sorted(skeleton, key=lambda p: (math.dist(start, p), p))
+                       if visible(free, start, p)), None)
+        if target is not None:
+            anchors.add(target)
+            attachments.append((loc, list(line_cells(start, target))))
             continue
         queue, parent, target = deque([start]), {start: None}, None
         while queue:

@@ -97,4 +97,4 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 - 생성/저장/경로 계산은 `api/roadmaps.py`, 골격화는 `mapkit/roadmap.py`, sqlite는 `roadmaps.py`, A*는 `planner.py`다.
 - API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
-- 기본 점유 존은 유지한다. `/plan`은 예약·MQTT 발행을 하지 않는다. 예약 전략의 일반 작업 연동은 FR-S-06/07에서 진행한다.
+- 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.

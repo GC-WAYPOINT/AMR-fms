@@ -6,9 +6,11 @@
 ## 생성과 저장
 
 `mapkit/roadmap.py`는 활성 버전의 baked 주행 격자에서 FREE만 허용하고 UNKNOWN·맵 밖·금지구역을
-막는다. 로봇 반폭 원판 팽창 후 Zhang-Suen 골격화로 교차점·끝점을 찾고, 목적지를 주행 가능 셀
-BFS로 연결한다. 벽 너머 최근접점에 바로 연결하지 않는다. 가시선을 유지하며 최대 3m로 단순화하고,
+막는다. 로봇 반폭 원판 팽창 후 Zhang-Suen 골격화로 교차점·끝점을 찾고, 목적지를 가시선 또는
+주행 가능 셀 BFS로 연결한다. 벽 너머 최근접점에 바로 연결하지 않는다. 가시선을 유지하며 최대 3m로 단순화하고,
 원래 주행 격자의 벽까지 거리로 통로 폭을 보수적으로 측정한다. 물리 회전의 성공 여부는 로봇이 판단한다.
+큰 공식 맵은 약 0.1m의 보수적 격자에서 골격화한 뒤 모든 연결을 원래 해상도에서 검사한다.
+거리 변환은 벡터화하며, 불변 이미지와 차체 폭별로 최근 두 개의 주행 격자를 캐시한다.
 
 생성은 초안만 반환한다. 명시적인 저장 요청에서 연결성·주행 영역·엣지 폭·활성 버전을 검사한다.
 실패하면 기존 그래프를 보존한다. `{FMS_DATA_ROOT}/fms.db`에 `roadmap_node`, `roadmap_edge`,
@@ -33,6 +35,7 @@ BFS로 연결한다. 벽 너머 최근접점에 바로 연결하지 않는다. �
 | PUT 접두 경로 | 생성 응답 전체 Roadmap | 저장된 노드·엣지·연결 성분 수 |
 | GET 접두 경로 | 없음 | 활성 맵 버전의 저장된 그래프 |
 | POST `/plan` | `map_version`, `start`, `goal`, 선택 `speed`, `robot_width`, `edge_delays` | 노드 경로·좌표, `reserved: false` |
+| PUT `/routing` | `map_version`, `use_for_jobs` | 해당 맵에서 다음 작업에 로드맵 경로를 사용할지 전환 |
 
 `start`/`goal`은 노드 ID 또는 목적지 이름이며, `edge_delays`는 `{edge_id: 예측대기초}`다.
 잘못된 참조·음수/비유한 비용·벽 교차·경로 없음은 422, 버전 충돌은 409, 저장된 그래프 없음은 404다.
@@ -46,33 +49,40 @@ BFS로 연결한다. 벽 너머 최근접점에 바로 연결하지 않는다. �
 0으로 두어 최적성을 유지한다. 경로가 없으면 NoPathError다. AI 학습·추론·실패 대체는
 FR-S-15/AIS-23 담당 범위다. 시험용 지연 입력은 AI 모델 성능을 검증하는 것이 아니다.
 
-`/plan`은 예약이나 MQTT 발행을 하지 않는다. 기존 일반 작업의 경로 선택도 자동으로 바꾸지 않는다.
-예약·통행권 전략을 통한 일반 작업 연동은 FR-S-06/07의 후속 범위다.
+`/plan`은 경로 조회만 한다. 기본 `use_for_jobs=false`이며 기존 동작을 유지한다.
+명시적으로 적용하면 `roadmap_jobs.py`가 기존 `TrafficController.prepare()` 안에서 작업 Order에
+로드맵 경유점을 추가한다. 이후 기존 점유 존/층 정원 허가를 통과한 Order만 JobCoordinator가 발행한다.
+새 경유점은 명령 완료 수에서 제외하고 원래 목적지/액션만 진행률로 센다. 재시작한 작업도 원래 명령
+번호 매핑을 보존한다. 실행 중 작업이 있으면 경로 방식을 바꿀 수 없다.
+노드·엣지 시간창 예약과 2~3노드 통행권은 FR-S-06/07의 후속 범위다.
 
 ## 실제 시뮬레이터 확인
 
-두 저장소를 형제 폴더로 두고 시뮬레이터를 빌드한 뒤 FMS 루트에서 실행한다.
-필요하면 SIM_PYTHON에 PySide6가 설치된 Python을 지정한다.
+두 저장소를 형제 폴더로 두고 시뮬레이터 README대로 빌드한다. AMR-fms를 실행하고,
+**AMR-simulator 리포 원본의 공식 런처**에서 브로커·로봇·뷰어를 실행한다.
 
 ```bash
-.venv/bin/python tools/roadmap_review.py --data-root /tmp/roadmap-review --viewer
-.venv/bin/python tools/roadmap_review.py --data-root /tmp/roadmap-review --verify
+# AMR-fms 루트
+.venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000
+# AMR-simulator 루트 (다른 터미널)
+./launcher
 ```
 
-전용 MQTT 18887·FMS 8007과 실행별 새 데이터 폴더를 사용한다. 사용 중인 포트가 있으면 중단하며
-기존 프로세스·현장 데이터는 건드리지 않는다. 합성 순환 맵 업로드 → 목적지 생성 → 그래프 생성/저장
-→ API 경로 계획을 수행한다. `1`은 기본 경로, `2`는 한 엣지에 시험용 지연 120초를 넣은 우회다.
-매번 실제 C++ 로봇 1대를 같은 위치에서 다시 시작하고 계산 경로를 기존 Order로 보낸다.
-이 도구가 명령 발행을 대행하며 일반 작업 게시판 배정 시험은 아니다.
-뷰어에서 `t`는 계획 경로, `l`은 궤적이며 `q`/Ctrl+C로 도구가 시작한 프로세스만 종료한다.
+1. 공식 `maps/empty_hall1` 등 저장소에 포함된 맵을 FMS 맵 업로드로 등록한다.
+2. 공식 런처에서 같은 맵으로 로봇을 시작하고 FMS에서 현장·맵에 배정한다. 기존 로봇 ID와 중복되지 않게 한다.
+3. 웹의 **맵 관리 → 로드맵 생성·저장**에서 차체 폭과 생성 결과를 확인하고 저장한다.
+4. **로드맵 경로 전환**에서 작업 적용을 켠다. 꺼져 있으면 기존 경로를 유지한다.
+5. 기존 작업 게시판에서 목적지 이동 또는 프리셋을 AMR에 배정한다.
+6. 공식 뷰어(`t`: 계획 경로, `l`: 궤적)에서 이동을 보고 게시판의 완료/진행 수를 확인한다.
 
-실행 폴더에는 roadmap.json, routes.png(파랑 기본/주황 지연), results.json, State와 프로세스 로그가
-남는다. 마지막 노드 도착+IDLE와 FATAL 없음을 확인한다. 여러 대 교착/시간 예약은 시험 범위가 아니다.
+입증할 것은 공식 로봇의 실제 이동, 원래 명령 수대로 진행률 집계, 작업 성공, 기존 점유 존 허가 유지다.
+시뮬레이터 소스와 MQTT 계약은 변경하지 않는다. 별도 시뮬레이터·합성 데모 맵·대체 실행기를 사용하지 않는다.
 
 ## 자동 시험
 
 ```bash
 .venv/bin/python -m pytest -q fms_server/tests/test_roadmap.py fms_server/tests/test_roadmap_api.py
+.venv/bin/python -m pytest -q fms_server/tests/test_roadmap_jobs.py
 .venv/bin/python -m pytest -q fms_server/tests
 ```
 
