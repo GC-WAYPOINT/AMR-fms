@@ -58,6 +58,7 @@ from fms_server.webhooks import WebhookManager
 from fms_server.battery import BatteryManager
 from fms_server.scheduler import ScheduleStore, Scheduler
 from fms_server.events import EventLog
+from fms_server.appdb import AppDb
 from fms_server.robot_events import RobotEventRecorder
 
 logging.basicConfig(
@@ -71,6 +72,7 @@ log = logging.getLogger("fms.main")
 async def lifespan(app: FastAPI):
     registry = SiteRegistry(settings.data_root)
     events = EventLog(settings.data_root, retention_days=settings.event_retention_days)
+    appdb = AppDb(settings.data_root)   # 새 데이터(사용자·미션·재고 …)용 fms.db
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
     coordinator = SiteCoordinator(fleet, registry, mqtt, settings.public_url, robot_token=settings.robot_token)
@@ -118,6 +120,7 @@ async def lifespan(app: FastAPI):
 
     app.state.settings = settings
     app.state.events = events
+    app.state.db = appdb
     app.state.robot_events = robot_events
     app.state.sites = registry
     app.state.fleet = fleet
@@ -167,6 +170,7 @@ async def lifespan(app: FastAPI):
         robot_events.stop()
         events.record("server.stop")
         events.stop()
+        appdb.close()
         log.info("FMS 서버 종료")
 
 
