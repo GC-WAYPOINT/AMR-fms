@@ -45,7 +45,13 @@ def test_api_preview_save_restore_plan_and_invalid_inputs(env):
     assert client.get(url).status_code == 404  # 초안은 저장하지 않는다.
     assert client.put(url, json=graph).status_code == 200
     assert client.get(url).json() == graph
+    body = {'map_version': version, 'start': graph['nodes'][0]['node_id'], 'goal': graph['nodes'][-1]['node_id']}
+    planned = client.post(url+'/plan', json=body)
+    assert planned.status_code == 200, planned.text
+    assert planned.json()['reserved'] is False
+    assert planned.json()['path'][0] == body['start']
     assert (root/'fms.db').is_file()
+    assert client.post(url+'/plan', json={**body, 'edge_delays': {'unknown': 5}}).status_code == 422
     assert client.post(url+'/generate', json={'map_version': 'old'}).status_code == 409
     assert client.put(url, json={**graph, 'map_version': 'old'}).status_code == 409
     assert client.post(url+'/generate', json={'map_version': version, 'robot_width': -1}).status_code == 422

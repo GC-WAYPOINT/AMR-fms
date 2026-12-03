@@ -9,6 +9,7 @@ import pytest
 
 from common.map_model import MapMetadata, MapModel
 from fms_server.mapkit.roadmap import generate, line_cells, validate_geometry, walkable
+from fms_server.planner import NoPathError, Planner
 from fms_server.roadmaps import Edge, Node, Roadmap, RoadmapError, RoadmapNotFound, RoadmapStore, components
 
 
@@ -59,6 +60,10 @@ def test_location_bindings_and_route_around_wall(loop_map):
     assert not graph.warnings
     assert set(graph.locations) == {'A', 'B'}
     validate_geometry(graph, loop_map)
+    path = Planner(graph).plan('map', 'A', 'B')
+    assert path[0] == graph.locations['A'] and path[-1] == graph.locations['B']
+    assert len(path) >= 4
+    assert any(Planner(graph).nodes[n].y < 1 or Planner(graph).nodes[n].y > 5 for n in path)
 
 
 def test_unknown_narrow_and_outside_are_blocked():
@@ -101,3 +106,91 @@ def test_storage_restore_versions_and_atomic_rollback(tmp_path, loop_map):
     assert db.load('map', 'v1') == graph
     with pytest.raises(RoadmapNotFound):
         db.load('map', 'v3')
+
+
+def diamond():
+    nodes = [Node(node_id=n, x=x, y=y) for n, x, y in [('a', 0, 0), ('b', 1, 0), ('c', 1, 1), ('d', 2, 0)]]
+    edges = [Edge(edge_id=n, from_node=a, to_node=b, length=length, width=1)
+             for n, a, b, length in [('ab', 'a', 'b', 1), ('bd', 'b', 'd', 1),
+                                      ('ac', 'a', 'c', math.sqrt(2)), ('cd', 'c', 'd', math.sqrt(2))]]
+    return Roadmap(map_id='m', map_version='v1', nodes=nodes, edges=edges)
+
+
+def test_astar_shortest_and_congestion_detour():
+    p = Planner(diamond())
+    assert p.plan('m', 'a', 'd') == ['a', 'b', 'd']
+    assert p.plan('m', 'a', 'd', edge_delays={'ab': 10}) == ['a', 'c', 'd']
+    assert p.plan('m', 'a', 'd') == ['a', 'b', 'd']  # 예측 스냅샷을 그래프에 저장하지 않는다.
+
+
+def test_oneway_width_speed_and_no_path():
+    g = diamond()
+    g.edges = g.edges[:2]
+    g.edges[0].direction = 'ONEWAY'
+    p = Planner(g)
+    assert p.plan('m', 'a', 'd') == ['a', 'b', 'd']
+    with pytest.raises(NoPathError):
+        p.plan('m', 'd', 'a')
+    with pytest.raises(NoPathError):
+        p.plan('m', 'a', 'd', robot_width=1.1)
+    with pytest.raises(NoPathError):
+        p.plan('m', 'missing', 'd')
+    assert p.plan('m', 'a', 'a') == ['a']
+    g = diamond()
+    g.edges[0].speed_limit = 0.1
+    assert Planner(g).plan('m', 'a', 'd') == ['a', 'c', 'd']
+
+
+@pytest.mark.parametrize('value', [-1, math.inf, math.nan])
+def test_invalid_prediction_cost_is_rejected(value):
+    with pytest.raises(RoadmapError):
+        Planner(diamond()).plan('m', 'a', 'd', edge_delays={'ab': value})
+
+
+def test_custom_cost_keeps_optimality_even_below_distance():
+    assert Planner(diamond()).plan('m', 'a', 'd', lambda e: 0.1 if e.edge_id in ('ac', 'cd') else 1) == ['a', 'c', 'd']
+
+
+def test_planner_uses_graph_snapshot():
+    g = diamond()
+    p = Planner(g)
+    g.edges.clear()
+    assert p.plan('m', 'a', 'd') == ['a', 'b', 'd']
+
+
+def test_save_geometry_rejects_faked_corridor_width(loop_map):
+    graph = generate(loop_map, 'map', 'v1')
+    graph.edges[0].width = 100
+    with pytest.raises(RoadmapError, match='폭'):
+        validate_geometry(graph, loop_map)
+
+
+def test_unknown_edge_id_and_map_are_rejected():
+    p = Planner(diamond())
+    with pytest.raises(RoadmapError):
+        p.plan('m', 'a', 'd', edge_delays={'old-edge': 10})
+    with pytest.raises(NoPathError):
+        p.plan('wrong-map', 'a', 'd')
+
+
+def test_store_can_use_inf01_shared_transaction_without_closing_it(tmp_path, loop_map):
+    connection = sqlite3.connect(tmp_path/'fms.db')
+    connection.execute('PRAGMA foreign_keys=ON')
+    connection.row_factory = sqlite3.Row
+    calls = []
+
+    @contextmanager
+    def transaction():
+        calls.append(True)
+        with connection:
+            yield connection
+
+    try:
+        graph = generate(loop_map, 'map', 'v1')
+        store = RoadmapStore(tmp_path, app_db=SimpleNamespace(transaction=transaction))
+        store.save(graph)
+        assert store.load('map', 'v1') == graph
+        assert len(calls) == 3
+        assert connection.execute('SELECT count(*) FROM roadmap_node').fetchone()[0] == len(graph.nodes)
+    finally:
+        connection.close()

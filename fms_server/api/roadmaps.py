@@ -19,6 +19,15 @@ class GenerateRequest(BaseModel):
     robot_width: float = Field(default=0.5, gt=0, le=5)
 
 
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    map_version: str = Field(min_length=1)
+    start: str = Field(min_length=1)
+    goal: str = Field(min_length=1)
+    speed: float = Field(default=1.0, gt=0, le=10)
+    robot_width: float = Field(default=0.5, gt=0, le=5)
+    edge_delays: dict[str, float] = Field(default_factory=dict)
+
 
 def _context(request, site_id, map_id, version=None):
     registry = request.app.state.sites
@@ -104,5 +113,22 @@ def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
             _storage(request).save(body)
         return {'nodes': len(body.nodes), 'edges': len(body.edges),
                 'components': len(components(body)), 'warnings': body.warnings}
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None
+
+
+@router.post('/plan')
+def plan_roadmap(site_id: str, map_id: str, body: PlanRequest, request: Request):
+    """경로 계산만 수행한다. 예약 확보나 MQTT 명령 발행은 하지 않는다."""
+    from fms_server.planner import Planner
+    try:
+        _context(request, site_id, map_id, body.map_version)
+        planner = Planner(_storage(request).load(map_id, body.map_version))
+        path = planner.plan(map_id, body.start, body.goal, speed=body.speed,
+                            robot_width=body.robot_width, edge_delays=body.edge_delays)
+        _context(request, site_id, map_id, body.map_version)
+        return {'map_version': body.map_version, 'path': path,
+                'positions': [{'node_id': n, 'x': planner.nodes[n].x, 'y': planner.nodes[n].y} for n in path],
+                'reserved': False}
     except (SiteNotFound, MapStoreError, RoadmapError) as exc:
         raise _error(exc) from None

@@ -32,6 +32,49 @@ BFS로 연결한다. 벽 너머 최근접점에 바로 연결하지 않는다. �
 | POST `/generate` | `map_version`, `robot_width`(기본 0.5m), `max_edge_len`(기본 3m) | 그래프 초안, 저장 안 함 |
 | PUT 접두 경로 | 생성 응답 전체 Roadmap | 저장된 노드·엣지·연결 성분 수 |
 | GET 접두 경로 | 없음 | 활성 맵 버전의 저장된 그래프 |
+| POST `/plan` | `map_version`, `start`, `goal`, 선택 `speed`, `robot_width`, `edge_delays` | 노드 경로·좌표, `reserved: false` |
 
+`start`/`goal`은 노드 ID 또는 목적지 이름이며, `edge_delays`는 `{edge_id: 예측대기초}`다.
 잘못된 참조·음수/비유한 비용·벽 교차·경로 없음은 422, 버전 충돌은 409, 저장된 그래프 없음은 404다.
 `UNREACHABLE_LOCATION`, `DISCONNECTED_COMPONENTS` 경고가 있으면 보정해야 한다.
+
+## 경로 비용과 연동 경계
+
+`Planner(graph).plan(map_id, start, goal, edge_cost=None, ...)`은 A*로 노드 순서를 반환한다.
+단방향·폭·제한 속도를 적용한다. 기본 비용은 길이/유효속도 + 예측대기초다.
+혼잡은 호출자가 제공한 스냅샷을 사용한다. 전체 비용 함수 `edge_cost(edge)`를 받으면 휴리스틱을
+0으로 두어 최적성을 유지한다. 경로가 없으면 NoPathError다. AI 학습·추론·실패 대체는
+FR-S-15/AIS-23 담당 범위다. 시험용 지연 입력은 AI 모델 성능을 검증하는 것이 아니다.
+
+`/plan`은 예약이나 MQTT 발행을 하지 않는다. 기존 일반 작업의 경로 선택도 자동으로 바꾸지 않는다.
+예약·통행권 전략을 통한 일반 작업 연동은 FR-S-06/07의 후속 범위다.
+
+## 실제 시뮬레이터 확인
+
+두 저장소를 형제 폴더로 두고 시뮬레이터를 빌드한 뒤 FMS 루트에서 실행한다.
+필요하면 SIM_PYTHON에 PySide6가 설치된 Python을 지정한다.
+
+```bash
+.venv/bin/python tools/roadmap_review.py --data-root /tmp/roadmap-review --viewer
+.venv/bin/python tools/roadmap_review.py --data-root /tmp/roadmap-review --verify
+```
+
+전용 MQTT 18887·FMS 8007과 실행별 새 데이터 폴더를 사용한다. 사용 중인 포트가 있으면 중단하며
+기존 프로세스·현장 데이터는 건드리지 않는다. 합성 순환 맵 업로드 → 목적지 생성 → 그래프 생성/저장
+→ API 경로 계획을 수행한다. `1`은 기본 경로, `2`는 한 엣지에 시험용 지연 120초를 넣은 우회다.
+매번 실제 C++ 로봇 1대를 같은 위치에서 다시 시작하고 계산 경로를 기존 Order로 보낸다.
+이 도구가 명령 발행을 대행하며 일반 작업 게시판 배정 시험은 아니다.
+뷰어에서 `t`는 계획 경로, `l`은 궤적이며 `q`/Ctrl+C로 도구가 시작한 프로세스만 종료한다.
+
+실행 폴더에는 roadmap.json, routes.png(파랑 기본/주황 지연), results.json, State와 프로세스 로그가
+남는다. 마지막 노드 도착+IDLE와 FATAL 없음을 확인한다. 여러 대 교착/시간 예약은 시험 범위가 아니다.
+
+## 자동 시험
+
+```bash
+.venv/bin/python -m pytest -q fms_server/tests/test_roadmap.py fms_server/tests/test_roadmap_api.py
+.venv/bin/python -m pytest -q fms_server/tests
+```
+
+직선/T/십자/꺾임/순환 통로, 목적지 연결, 금지 영역, 엣지 길이, SQLite 복원·롤백,
+단방향·폭·속도·혼잡 비용, 실제 앱 API의 저장 분리·권한·버전 충돌을 검증한다.

@@ -72,6 +72,10 @@ planner는 노드별 `allowed_zone_ids` 이외의 존을 차체 외접원+0.1 m�
 
 ## 세부 계약 변경 시
 
+로드맵 생성(`mapkit/roadmap.py`), 버전별 sqlite 저장(`roadmaps.py`), 그래프 A*(`planner.py`)는
+기존 점유 존과 분리된 모듈이다. API·저장 계약과 후속 예약 연동 경계는
+[로드맵 경로 계획](roadmap-planning.md)을 따른다.
+
 1. Python 원본 common을 바꾸면 뷰어에 대응 사본이 있는 파일도 동기화한다.
 2. 로봇 프로토콜이면 AMR-simulator 의 `include/schemas.hpp`, `src/schemas.cpp`와 생산자·소비자를 함께 확인한다.
 3. 기능 설명은 해당 사용자 문서 한 곳에서 관리하고 다른 문서는 링크로 연결한다.
