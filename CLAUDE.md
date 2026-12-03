@@ -23,7 +23,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - `origin` = `GC-WAYPOINT/AMR-fms` (public). 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다.
 - 구성원별 브랜치 `dev/<이름>` (minjun·minseok·sihyun·taehyun·daehwan)에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·PR 병합·태그는 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
 - 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
-- **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그(minor +1)를 붙인다.
+- **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
 - 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`. PR 본문에 끝난 task 마다 `Closes #번호`. PR 전에 pytest 전체 통과.
 - 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 React 기본 구성은 INF-02 보류 해제)을 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
