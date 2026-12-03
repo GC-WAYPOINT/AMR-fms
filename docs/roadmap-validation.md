@@ -106,3 +106,8 @@ factory_angled는 폭 0.5m 기준 생성 결과가 1802노드 / 1996엣지, 연�
 Order를 갱신했다. 실시간 traffic 조회에서 `free → reserved → occupied → free`, AMR-105의
 점유권, 완료 후 leases/owner 해제를 관찰했다. 양방향 crossing 완료, 물리 토픽 맵 ID 일치,
 충돌·FATAL 0건을 확인했다. 다중 로봇 경합이나 시간창 예약을 검증한 시험은 아니다.
+
+같은 통합 코드에서 기존 gen_loop 저장본도 AMR-101로 재실행했다.
+`official-sim-J0029`(A→B, 33.20초)와 `official-sim-J0030`(B→A, 33.97초)이 모두 성공·1/1이었고,
+전달 노드는 각각 3개, 전체 A* 경로는 14/15개였다. 물리 맵 ID 일치, 충돌·FATAL 0건을 확인했다.
+이는 공용 DB 통합 후 동작 확인이며 과거 시간 측정과 같은 조건의 성능 비교는 아니다.
