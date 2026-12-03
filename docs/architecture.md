@@ -47,9 +47,10 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 ## 업무 DB (`fms.db`)
 
 - 팀 결정(MySQL 미사용)에 따라 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 `appdb.py` 의 `AppDb` 가 여는 `{FMS_DATA_ROOT}/fms.db`(sqlite3, WAL)에 둔다. 기존 JSON 파일과 `events.db` 는 그대로다.
-- 스키마 원본은 `fms_server/sql/Data.sql`(산출물 Data.sql, 20개 테이블)이다. 서버가 시작할 때마다 이 파일을 실행한다 (`IF NOT EXISTS`). 버전은 `PRAGMA user_version` 에 적고, 서버보다 새 버전 파일이면 시작하지 않는다.
+- 스키마 원본은 `fms_server/sql/Data.sql`(산출물 Data.sql, 21개 테이블)이다. 서버가 시작할 때마다 이 파일을 실행한다 (`IF NOT EXISTS`). 버전은 `PRAGMA user_version` 에 적고, 서버보다 새 버전 파일이면 시작하지 않는다.
 - 보존 기간으로 지우는 `events.db` 와 섞지 않으려고 파일을 나눴다. 연결은 하나를 RLock 으로 나눠 쓴다 (단일 프로세스·worker 1개 전제). `foreign_keys` 는 연결마다 켠다.
 - lifespan 이 열어 `app.state.db` 에 싣고 종료 때 닫는다. 쓰기는 `with db.transaction() as c:` 로 하고 예외가 나면 전부 되돌린다. 읽기는 `db.query(sql, params)`.
+- 로드맵 API와 작업 경로 계획도 같은 `AppDb`를 주입받는다. `roadmap_node`·`roadmap_edge`는 #119의 컬럼을 유지하고, FR-A-08의 보조 설정을 `roadmap_metadata`에 저장한다.
 - JSON 쪽 식별자는 외래키 없이 논리 참조다: `job_id` 는 `"{site_id}-J0001"` 문자열, location 은 현장 안의 이름이므로 `mission`·`container` 는 `site_id` 를 함께 가진다. 설계서 초안에서 바꾼 점은 `Data.sql` 머리말에 적었다.
 - 재시작 복원(NFR-06)은 `tests/test_appdb.py` 가 검사한다 (다시 열기, close 없이 종료, lifespan 재시작).
 
@@ -80,6 +81,11 @@ planner는 노드별 `allowed_zone_ids` 이외의 존을 차체 외접원+0.1 m�
 `traffic.js`는 편집 입력을 보존하면서 정원·예약·존 상태를 표시한다. 운영·제약은 [교통 제어](traffic.md)를 따른다.
 
 ## 세부 계약 변경 시
+
+로드맵 생성(`mapkit/roadmap.py`), 버전별 sqlite 저장(`roadmaps.py`), 그래프 A*(`planner.py`)는
+기존 점유 존과 분리된 모듈이다. 명시적으로 적용한 맵은 `roadmap_jobs.py`가 기존 작업 Order에
+경유점을 삽입하며, 점유 존 허가·발행·진행률 처리는 기존 경로를 따른다. API·저장 계약은
+[로드맵 경로 계획](roadmap-planning.md)을 따른다.
 
 1. Python 원본 common을 바꾸면 뷰어에 대응 사본이 있는 파일도 동기화한다.
 2. 로봇 프로토콜이면 AMR-simulator 의 `include/schemas.hpp`, `src/schemas.cpp`와 생산자·소비자를 함께 확인한다.

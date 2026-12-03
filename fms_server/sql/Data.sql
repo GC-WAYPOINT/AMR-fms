@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS roadmap_edge (
 );
 
 -- 논리 참조: (map_id) → map(map_id) — sites/{site_id}/maps/{map_id}/map.json
+-- FR-A-08: 그래프 적용 설정·생성 차체 폭·목적지 매핑. 노드/엣지 컬럼 계약은 유지한다.
+CREATE TABLE IF NOT EXISTS roadmap_metadata (
+  map_id                 TEXT NOT NULL,
+  map_version            TEXT NOT NULL,
+  payload                TEXT NOT NULL,
+  PRIMARY KEY (map_id, map_version)
+);
+
+-- 논리 참조: (map_id) → map(map_id) — sites/{site_id}/maps/{map_id}/map.json
 CREATE TABLE IF NOT EXISTS experiment_scenario (
   scenario_id            INTEGER PRIMARY KEY AUTOINCREMENT,
   name                   TEXT NOT NULL,

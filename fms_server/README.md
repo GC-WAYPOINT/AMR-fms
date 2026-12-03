@@ -1,5 +1,12 @@
 # FMS 서버와 웹 UI
 
+로드맵 초안 자동 생성(#32)·저장 API(#33 일부)·그래프 A*(#56) 및 실제 시뮬레이터 확인은
+[로드맵 경로 계획](../docs/roadmap-planning.md)을 참고한다. 기존 점유 존 제어가 기본이다.
+로드맵의 작업 적용 방법과 전송 경유점 축소·남는 정지 제약도 같은 문서에 설명한다.
+직접 확인할 때는 [로드맵 로컬 확인 체크리스트](../docs/roadmap-validation.md)를 따른다.
+큰 맵의 보수적 격자 축소와 연결 복원 범위는 위 구현 문서에 명시한다.
+로드맵 저장·경로 조회는 INF-01의 공용 `fms.db`·`sql/Data.sql`·`AppDb`를 사용한다.
+
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
