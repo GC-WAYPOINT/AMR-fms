@@ -9,6 +9,37 @@ from fms_server.planner import NoPathError, Planner
 from fms_server.roadmaps import Edge, Node, RoadmapNotFound, RoadmapStore
 
 
+def _waypoint_indices(points, model, free):
+    """선택한 통로에서 15cm 이내인 직선 중간점만 생략한다. 원래 끝점은 보존한다.
+
+    공식 로봇은 Order 노드마다 정지한다. 그래프의 3m 분할점을 전부 보내지 않되,
+    꺾임·되돌아감과 차체 폭으로 팽창한 격자의 장애물은 가로지르지 않는다.
+    """
+    keep = {0, len(points)-1}
+    pending = [(0, len(points)-1)]
+    while pending:
+        first, last = pending.pop()
+        if last-first < 2:
+            continue
+        a, b = points[first], points[last]
+        dx, dy = b.x-a.x, b.y-a.y
+        length2 = dx*dx + dy*dy
+        farthest, deviation = first+1, -1.0
+        for i in range(first+1, last):
+            p = points[i]
+            t = min(1.0, max(0.0, ((p.x-a.x)*dx+(p.y-a.y)*dy)/length2)) if length2 else 0.0
+            distance = math.hypot(p.x-a.x-t*dx, p.y-a.y-t*dy)
+            if distance > deviation:
+                farthest, deviation = i, distance
+        if deviation <= 0.15:
+            if visible(free, model.world_to_pixel(a.x, a.y), model.world_to_pixel(b.x, b.y)):
+                continue
+            farthest = (first+last)//2
+        keep.add(farthest)
+        pending.extend(((first, farthest), (farthest, last)))
+    return sorted(keep)
+
+
 def prepare(registry, job, order, map_id, state, edge_delays=None):
     """반환 sources는 확장 노드 번호→원래 명령 번호. 삽입 경유점은 진행률에 세지 않는다."""
     root = registry._sites_root.parent
@@ -63,11 +94,14 @@ def prepare(registry, job, order, map_id, state, edge_delays=None):
         end_id = attach(target, f'goal-{original.sequence_id}')
         path = Planner(graph).plan(map_id, start_id, end_id, robot_width=state.width, edge_delays=edge_delays)
         paths.append(path)
-        # 마지막 목적지·액션은 원래 노드를 유지한다. 도킹은 진입 시작점도 경유한다.
-        intermediates = path[1:] if target is not goal else path[1:-1]
-        for index, nid in enumerate(intermediates):
-            n = poses[nid]
-            nxt = poses[intermediates[index+1]] if index+1 < len(intermediates) else target
+        # 전체 A* 경로는 paths에 남기고, 전송할 이동 경유점만 줄인다.
+        points = [previous, *(poses[n] for n in path[1:-1]), target]
+        intermediates = [points[i] for i in _waypoint_indices(points, model, free)[1:-1]]
+        # 도킹 진입 시작점과 원래 목적지·액션은 정지 지점이므로 반드시 유지한다.
+        if target is not goal:
+            intermediates.append(target)
+        for index, n in enumerate(intermediates):
+            nxt = intermediates[index+1] if index+1 < len(intermediates) else target
             heading = math.atan2(nxt.y-n.y, nxt.x-n.x) if math.hypot(nxt.x-n.x, nxt.y-n.y) > 1e-9 else target.theta
             seq = len(nodes)
             nodes.append(OrderNode(node_id=f'{order.order_id}-roadmap-{seq}', sequence_id=seq, released=True,

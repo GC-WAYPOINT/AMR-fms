@@ -24,7 +24,7 @@ def test_existing_jobs_use_roadmap_and_count_only_commands(env):
     job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}, {'type': 'move', 'target': 'west'}], 'R1')
     e['coord'].dispatch(job.job_id, 'R1')
     order = e['mqtt'].orders[-1]
-    assert len(order.nodes) > 2
+    assert all(len(path) > 2 for path in job.traffic['roadmap']['paths'])
     assert len(job.traffic['sources']) == 2
     assert job.traffic['roadmap']['map_version'] == e['version']
     assert all(n.released for n in order.nodes)
@@ -77,3 +77,20 @@ def test_zone_reservations_remain_active_with_roadmap(env):
     assert job.traffic['roadmap']
     assert len(job.traffic['sources']) == 1
     assert any(not n.released for n in e['mqtt'].orders[-1].nodes)
+
+
+def test_reduces_stops_without_removing_original_commands_or_wait(env):
+    e = env
+    enable(e)
+    job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}, {'type': 'wait', 'duration': 2},
+                                {'type': 'move', 'target': 'west'}], 'R1')
+    e['coord'].dispatch(job.job_id, 'R1')
+    order = e['mqtt'].orders[-1]
+    paths = job.traffic['roadmap']['paths']
+    assert len(order.nodes) < sum(len(path) for path in paths)
+    originals = [n for n in order.nodes if n.node_id in job.traffic['sources']]
+    assert len(originals) == 3
+    assert [(n.position.x, n.position.y) for n in originals] == [(13, 3), (13, 3), (3, 7)]
+    assert originals[1].action.action_type.value == 'WAIT'
+    assert originals[1].action.duration == 2
+    assert sorted(job.traffic['sources'].values()) == [0, 1, 2]
