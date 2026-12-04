@@ -189,6 +189,7 @@ _INSTANT_PREFIX = {
     InstantActionType.CANCEL_ORDER: "CANCEL", InstantActionType.SET_MAP: "SETMAP",
     InstantActionType.INIT_POSITION: "INITPOS", InstantActionType.PAUSE: "PAUSE",
     InstantActionType.RESUME: "RESUME", InstantActionType.RESET_ERROR: "RESETERR",
+    InstantActionType.EMERGENCY_STOP: "ESTOP", InstantActionType.RELEASE_ESTOP: "RELESTOP",
 }
 
 
