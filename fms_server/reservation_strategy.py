@@ -229,7 +229,7 @@ class ReservationStrategy:
             return False
         return True
 
-    def limit(self, job, order, state, zone_through):
+    def limit(self, job, order, state, zone_through, *, clear_waiting=False):
         if not job.traffic.get('reservation'):
             return zone_through
         plan = self._plan(job)
@@ -258,6 +258,10 @@ class ReservationStrategy:
         if blocker:
             job.traffic['blocked_by'] = blocker
             self.traffic.set_waiting(job,'예약 자원 확보 대기',phase='approach' if granted>plan.last_progress else 'at_wait')
+        elif clear_waiting:
+            # 존 허가와 자원 확보가 모두 된 뒤에만 대기 종료를 기록한다.
+            # 매 State마다 존 단계에서 먼저 지우면 같은 자원 대기가 종료/시작으로 반복된다.
+            self.traffic.set_waiting(job,None)
         if granted > plan.grant_end:
             plan = self.table.grant(plan.order_id,granted,held)
             job.traffic['reservation'] = plan.snapshot()

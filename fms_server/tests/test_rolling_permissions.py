@@ -200,3 +200,30 @@ def test_partial_corridor_marking_cannot_let_peer_wait_on_exit_junction(env,monk
     finish(e,first)
     finish(e,second)
     assert first.status==second.status==JobStatus.SUCCESS
+
+
+def test_unchanged_partial_resource_wait_keeps_one_event_segment(env,monkeypatch):
+    e=env
+    enable(e)
+    graph=e['client'].get(BASE+'/roadmap').json()
+    graph['nodes'].extend([{'node_id':'u','x':13,'y':6.75},{'node_id':'v','x':13,'y':6.5}])
+    graph['edges']=[edge for edge in graph['edges'] if edge['edge_id']!='cr']
+    graph['edges'].extend({'edge_id':a+b,'from_node':a,'to_node':b,'length':length,'width':1.5}
+                          for a,b,length in [('c','u',.25),('u','v',.25),('v','r',1.5)])
+    response=e['client'].put(BASE+'/roadmap',json=graph)
+    assert response.status_code==200,response.text
+    dispatch(e)
+    waiting,_=dispatch(e,'R2','west')
+    events=[]
+    traffic=e['coord'].traffic
+    monkeypatch.setattr(traffic,'_wait_event',lambda kind,*args,**kwargs:events.append(kind))
+    advance_clock(e,monkeypatch)
+    e['coord'].tick_traffic()
+    assert through(latest(waiting))==0
+    assert waiting.traffic['waiting']=='예약 자원 확보 대기'
+    segment=waiting.traffic['wait_seg'].copy()
+    count=len(events)
+    for _ in range(8):
+        e['coord'].tick_traffic()
+    assert len(events)==count
+    assert waiting.traffic['wait_seg']==segment

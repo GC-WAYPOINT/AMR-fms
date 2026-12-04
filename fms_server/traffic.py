@@ -1221,6 +1221,8 @@ class TrafficController:
             self.set_waiting(job, "층별 동시 이동 대수 제한", phase="floor")
             return None
         through = len(order.nodes)-1
+        rolling = bool(t.get('reservation',{}).get('lookahead_nodes'))
+        clear_waiting = False
         leases = self.data["leases"]
         t.pop("blocked_by", None)
         reached = s.last_node_id in {n.node_id for n in order.nodes}
@@ -1242,7 +1244,9 @@ class TrafficController:
                 continue
             if own:
                 through = end_seq
-                self.set_waiting(job, None)
+                clear_waiting = True
+                if not rolling:
+                    self.set_waiting(job, None)
                 break
             wait = order.nodes[c["wait"]] if c["wait"] is not None else None
             door = c.get("door")
@@ -1322,14 +1326,18 @@ class TrafficController:
                             queued_s=round(now - c["arrived"], 2) if c.get("arrived") else None)
                 self._zone_entered(zk, now)
                 through = end_seq
-                self.set_waiting(job, None)
+                clear_waiting = True
+                if not rolling:
+                    self.set_waiting(job, None)
             else:
                 through = c["wait"] if wait is not None else -1
                 self.set_waiting(job, "점유 존 진입 허가 대기", c, "at_wait" if at_wait else "approach")
             break
         else:
-            self.set_waiting(job, None)
-        through = self.reservations.limit(job,order,s,through)
+            clear_waiting = True
+            if not rolling:
+                self.set_waiting(job, None)
+        through = self.reservations.limit(job,order,s,through,clear_waiting=clear_waiting)
         changed = False
         for n in order.nodes:
             if n.sequence_id <= through and not n.released:
