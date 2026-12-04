@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from fms_server.api.broadcaster import FleetBroadcaster
@@ -54,6 +54,7 @@ from fms_server.api.charging import router as charging_router
 from fms_server.api.inventory import router as inventory_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
+from fms_server.api.users import router as users_router
 from fms_server.alerts import AlertManager
 from fms_server.auth import AuthStore, authorize
 from fms_server.webhooks import WebhookManager
@@ -205,11 +206,36 @@ app.include_router(events_router, dependencies=_AUTH)
 app.include_router(ops_router, dependencies=_AUTH)
 app.include_router(observe_router, dependencies=_AUTH)
 app.include_router(auth_router, dependencies=_AUTH)
+app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
+_REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 app.mount("/static", StaticFiles(directory=_ADMIN_HTML.parent), name="static")
+
+
+def _mount_react_ui(app: FastAPI, dist_dir: Path) -> None:
+    if dist_dir.is_dir():
+        app.mount("/react", StaticFiles(directory=dist_dir, html=True), name="react")
+        return
+
+    @app.get("/react", include_in_schema=False)
+    @app.get("/react/", include_in_schema=False)
+    @app.get("/react/{asset_path:path}", include_in_schema=False)
+    def react_build_missing() -> HTMLResponse:
+        return HTMLResponse(
+            "<!doctype html><html lang='ko'><meta charset='utf-8'>"
+            "<title>React 화면 빌드 필요</title>"
+            "<main><h1>React 화면을 아직 빌드하지 않았습니다.</h1>"
+            "<p>저장소 루트의 frontend 디렉터리에서 "
+            "<code>npm ci &amp;&amp; npm run build</code>를 실행한 뒤 "
+            "FMS를 다시 시작해 주세요.</p></main></html>",
+            status_code=503,
+        )
+
+
+_mount_react_ui(app, _REACT_DIST)
 
 
 @app.get("/", include_in_schema=False)

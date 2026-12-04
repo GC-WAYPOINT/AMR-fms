@@ -32,7 +32,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
   락 순서는 `JobCoordinator.lock → _EDIT_LOCK → LocationStore._lock`이다. 생성·zone 변경은 `edit_zone(activate=False)`로 새 버전을 준비하고
   location을 쓴 뒤 활성화한다. 두 파일은 원자적이지 않으므로 목록 조회가 양쪽을 대조해 broken을 표시하고 삭제로 정리한다.
   pickup zone은 `prohibit_zones()`에 들지 않아 굽지 않는다.
-- HTML/CSS/JS는 `fms_server/static/`에서 제공하며 npm 빌드나 CDN은 필요 없다. `fms.js`는 현장·맵 선택과 Canvas, `zone-editor.js`/`map-points.js`는 배치 편집, `jobs.js`는 프리셋과 게시판을 맡는다. 메뉴 분류와 여닫기 방식은 [웹 UI 사용 순서](../fms_server/README.md#웹-ui-사용-순서)를 따른다.
+- 기존 관제 UI의 HTML/CSS/JS는 `fms_server/static/`에서 제공하며 `/` 경로를 유지한다. `fms.js`는 현장·맵 선택과 Canvas, `zone-editor.js`/`map-points.js`는 배치 편집, `jobs.js`는 프리셋과 게시판을 맡는다. 신규 화면의 React 소스는 `frontend/`에서 Vite로 빌드하고 FastAPI가 `/react/`에서 제공한다. 메뉴 분류와 여닫기 방식은 [웹 UI 사용 순서](../fms_server/README.md#웹-ui-사용-순서)를 따른다.
 - `robot-details.js`는 DOM을 유지하며 팝업 데이터를 갱신한다. `elevator-status.js`는 운행 상태 표만 갱신해 연결 편집 폼을 보존한다. 서버 미연결, 상태 미수신, 오래된 마지막 수신값을 구분한다.
 
 ## 이벤트 로그와 그 위의 기능
@@ -42,7 +42,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - `robot_events.py` 는 `Fleet` 리스너로 State 의 **변화만** 남기고, 상태별 체류 시간과 주행 거리를 1분마다 `robot.usage` 로 저장한다.
 - `kpi.py` 는 이벤트를 읽어 집계만 한다 (상태 저장 없음). `alerts.py` 는 배정 루프에서 상태 규칙을 평가하고 이벤트 구독으로 사건 규칙을 받는다. `webhooks.py` 는 이벤트 구독에서 대기열에 넣고 `webhooks` 워커가 보낸다.
 - `api/observe.py` 의 `EventStream` 은 워커 스레드의 이벤트를 `call_soon_threadsafe` 로 asyncio 루프에 넘겨 WebSocket 으로 흘린다.
-- `auth.py` 의 `authorize` 는 모든 API 라우터의 의존성이다. `FMS_AUTH=0` 이면 바로 통과한다. 역할은 메서드로 정한다 (GET viewer, 그 밖 operator, 키·webhook·현장 삭제 admin).
+- `auth.py` 의 `authorize` 는 모든 API 라우터의 의존성이다. 일반 API는 `FMS_AUTH=0`이면 바로 통과하지만, 계정 관리(`/api/v1/users`)는 인증이 꺼져 있으면 503으로 막는다. 인증을 켜면 계정 관리와 키·webhook·현장 삭제는 admin API 키만 허용한다.
 
 ## 업무 DB (`fms.db`)
 
@@ -50,6 +50,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - 스키마 원본은 `fms_server/sql/Data.sql`(산출물 Data.sql, 21개 테이블)이다. 서버가 시작할 때마다 이 파일을 실행한다 (`IF NOT EXISTS`). 버전은 `PRAGMA user_version` 에 적고, 서버보다 새 버전 파일이면 시작하지 않는다.
 - 시각 컬럼(`*_at`, `locked_until`)은 모두 UTC Unix epoch 초(REAL)다. `events.db` 의 `ts` 와 같은 단위라 이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 코드에서 넣을 때는 `appdb.now()` 를 쓴다. REST 응답의 `*_at` 은 기존 API(jobs·locations)처럼 ISO 8601 UTC 문자열로 바꿔 내보낸다 (`appdb.iso()`). DB 는 epoch, API 는 ISO 다. `updated_at` 은 UPDATE 때 트리거가 갱신한다 (직접 넣은 값은 그대로 둔다).
 - 스키마를 바꿔 기존 파일 변환이 필요하면 `SCHEMA_VERSION` 을 올리고 `_open` 에 변환 단계를 더한다. v1(#119, 시각 TEXT) → v2 는 `_migrate_v1` 이 데이터를 보존하며 바꾼다.
+- `user` 계정 CRUD는 `users.py`와 `api/users.py`가 담당한다. 첫 활성 ADMIN은 인증을 켠 뒤 admin API 키로 생성하며, 스키마 시드 계정은 두지 않는다. 비밀번호는 bcrypt 해시만 저장한다.
 - 보존 기간으로 지우는 `events.db` 와 섞지 않으려고 파일을 나눴다. 연결은 하나를 RLock 으로 나눠 쓴다 (단일 프로세스·worker 1개 전제). `foreign_keys` 는 연결마다 켠다.
 - lifespan 이 열어 `app.state.db` 에 싣고 종료 때 닫는다 (초기화가 중간에 실패해도 닫힌다). 쓰기는 `with db.transaction() as c:` 로 하고 예외가 나면 전부 되돌린다. 읽기는 `db.query(sql, params)`.
 - 로드맵 API와 작업 경로 계획도 같은 `AppDb`를 주입받는다. `roadmap_node`·`roadmap_edge`는 #119의 컬럼을 유지하고, FR-A-08의 보조 설정을 `roadmap_metadata`에 저장한다.
