@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import LoginPage from './LoginPage.jsx'
+import UsersPage from './UsersPage.jsx'
 import { clearSession, getStoredUser, storeSession } from './api.js'
 import './App.css'
 
@@ -25,7 +26,7 @@ function App() {
   const onLogin = useCallback((session) => {
     storeSession(session)
     setUser(session.user)
-    navigate('/')
+    navigate(session.user.role === 'ADMIN' ? '/users' : '/')
   }, [])
 
   const onLogout = useCallback(() => {
@@ -38,12 +39,16 @@ function App() {
 
   return (
     <Shell user={user} onLogout={onLogout}>
-      <HomePage user={user} />
+      {route === '/users' && user?.role === 'ADMIN'
+        ? <UsersPage />
+        : <HomePage user={user} />}
     </Shell>
   )
 }
 
 function Shell({ user, onLogout, children }) {
+  const isAdmin = user?.role === 'ADMIN'
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -53,6 +58,11 @@ function Shell({ user, onLogout, children }) {
         </a>
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
+          {isAdmin && (
+            <a href="#/users" aria-current={currentRoute() === '/users' ? 'page' : undefined}>
+              사용자 관리
+            </a>
+          )}
         </nav>
         <div className="account-menu">
           <span className="account-name">{user?.name || user?.login_id}</span>
