@@ -8,4 +8,5 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9   # 맵 업로드 (멀티파트)
 pytest>=8.0               # fms_server/tests
+pytest-cov>=6.0           # NFR-08 핵심 모듈 테스트 커버리지 측정
 httpx>=0.27               # fastapi.testclient
