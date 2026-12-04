@@ -9,6 +9,9 @@
 비활성 로드맵은 작업 배정 시 메타데이터만 조회한다. 공유 연결과 시험·CLI 연결의 차이는
 [로드맵 경로 계획](../docs/roadmap-planning.md)에 설명한다.
 
+노드·엣지 시공간 예약(#57)의 설정·예약 조회 API와 초기 전체 경로 허가 방식은
+[시공간 예약](../docs/spatiotemporal-reservations.md)을 참고한다. 기본 교통 전략은 ZONE이다.
+
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.

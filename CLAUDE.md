@@ -102,3 +102,9 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
 - 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
 - 작업 배정의 활성화 확인은 `RoadmapStore.is_enabled_for_jobs()`로 메타데이터만 조회한다. 비활성/메타데이터 없음이면 전체 그래프·격자를 읽지 않는다. 서버는 공유 AppDb를 주입하며 미주입/경로 불일치의 독립 연결은 시험·CLI용이다.
+
+### 시공간 예약 (FR-S-06)
+
+- `reservations.py`는 메모리 시간표·원자적 예약 계산, `reservation_strategy.py`는 실제 사용권·복원·스냅샷을 담당한다. 설정과 API는 [docs/spatiotemporal-reservations.md](docs/spatiotemporal-reservations.md).
+- 기본 ZONE을 유지한다. 초기 RESERVATION은 전체 경로 확보 후 출발하며, 시간 만료만으로 사용권을 해제하지 않는다. #58 rolling 통행권·#59 지연 재계산과 구분한다.
+- 예약 경계는 경유점 축소로 없애지 않는다. 미해제 사용권이 있으면 맵/로봇 배정 편집·작업 삭제를 차단한다. 새 State의 같은 맵·정지 증거와 기존 작업 스냅샷을 사용한다.
