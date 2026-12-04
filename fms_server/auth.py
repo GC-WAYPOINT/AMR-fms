@@ -32,7 +32,7 @@ AUTH_FILE = "auth.json"
 ROLES = ("viewer", "operator", "admin")
 _OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth/me")
 _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
-_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks")
+_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", "/api/v1/experiments")   # 실험 = 관리자 (FR-A-18)
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
 
 

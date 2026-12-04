@@ -51,6 +51,7 @@ from fms_server.task import JobCoordinator, JobStore
 from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
+from fms_server.api.experiments import router as experiments_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
 from fms_server.alerts import AlertManager
@@ -195,6 +196,7 @@ app.include_router(ops_router, dependencies=_AUTH)
 app.include_router(observe_router, dependencies=_AUTH)
 app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
+app.include_router(experiments_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
 app.mount("/static", StaticFiles(directory=_ADMIN_HTML.parent), name="static")
