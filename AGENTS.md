@@ -25,7 +25,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
 - **매일 23시 병합 (PR 없음, 2026-12-04~)**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 `dev/<이름>` 에 push 하고 이슈에 작업 요약·상태·시험 결과를 댓글로 남긴다. PR 은 올리지 않는다. 23시에 팀장이 각 브랜치를 리뷰해 `main` 에 직접 병합한다. push 된 것은 병합 대상이므로 덜 된 작업은 push 하지 않는다. 충돌 나는 브랜치는 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
 - 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`, task 를 끝낸 커밋은 `Closes #번호` (main 에 병합되면 이슈가 닫힌다). push 전에 pytest 전체 통과.
-- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 화면 React 는 보류)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
+- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 화면은 `frontend/` React, 기존 `static/` 화면 유지)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
 ## 명령 (리포 루트)
 
