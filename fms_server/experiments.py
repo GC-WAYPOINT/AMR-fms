@@ -26,6 +26,8 @@ from typing import Any, Optional
 
 import yaml
 
+from fms_server.appdb import iso
+
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,49}$")   # TB-19 name VARCHAR(50)
 CONDS = ("1", "2", "3", "4", "5", "DATA", "TUNE")
 ALLOCATORS = ("GREEDY", "COST", "OPT")
@@ -373,7 +375,7 @@ def _row(r: sqlite3.Row) -> dict:
     return {"scenario_id": r["scenario_id"], "name": r["name"], "map_id": r["map_id"], "cond": r["cond"],
             "robot_count": r["robot_count"], "duration_sec": r["duration_sec"], "seeds": json.loads(r["seeds"]),
             "yaml": r["yaml_text"], "sha256": r["yaml_sha256"], "created_by": r["created_by"],
-            "created_at": r["created_at"], "updated_at": r["updated_at"]}
+            "created_at": iso(r["created_at"]), "updated_at": iso(r["updated_at"])}
 
 
 def _sha(text: str) -> str:
@@ -417,7 +419,7 @@ class ScenarioStore:
             with self.db.transaction() as db:
                 cur = db.execute(
                     "UPDATE experiment_scenario SET name=?, map_id=?, cond=?, robot_count=?, duration_sec=?, seeds=?, "
-                    "yaml_text=?, yaml_sha256=?, updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE scenario_id=?",
+                    "yaml_text=?, yaml_sha256=? WHERE scenario_id=?",   # updated_at 은 트리거가 갱신
                     (v.name, v.map_id, v.cond, v.robot_count, v.duration_sec, json.dumps(v.seeds), text, _sha(text),
                      scenario_id))
                 if cur.rowcount == 0:

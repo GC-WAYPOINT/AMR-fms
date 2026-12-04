@@ -97,7 +97,8 @@ def test_login_locks_after_five_failures_and_allows_retry_after_five_minutes(
         "SELECT fail_count, locked_until FROM user WHERE user_id = ?", (admin["user_id"],)
     )[0]
     assert stored["fail_count"] == 5
-    assert datetime.fromisoformat(stored["locked_until"]) == now[0] + timedelta(minutes=5)
+    assert isinstance(stored["locked_until"], float)                       # DB 는 epoch 초 (INF-01)
+    assert datetime.fromtimestamp(stored["locked_until"], timezone.utc) == now[0] + timedelta(minutes=5)
 
     now[0] += timedelta(minutes=5)
     retry = _login(client, admin["login_id"], "valid-password-123")

@@ -156,3 +156,14 @@ def test_experiments_need_admin():
     from fms_server.auth import required_role
     assert required_role("GET", URL) == "admin"
     assert required_role("POST", URL + "/validate") == "admin"
+
+
+def test_scenario_times_epoch_in_db_iso_in_api(client):
+    """INF-01: experiment_scenario 시각은 epoch 초, API 는 ISO 8601 UTC. updated_at 은 트리거가 갱신."""
+    c = client
+    sid = c.post(URL, json={"yaml": GOOD}).json()["scenario_id"]
+    item = c.put(f"{URL}/{sid}", json={"yaml": GOOD.replace("robots: 10", "robots: 11")}).json()
+    assert item["created_at"].endswith("+00:00") and item["updated_at"].endswith("+00:00")
+    row = app.state.db.query("SELECT created_at, updated_at FROM experiment_scenario WHERE scenario_id = ?", (sid,))[0]
+    assert isinstance(row["created_at"], float) and isinstance(row["updated_at"], float)
+    assert row["updated_at"] >= row["created_at"]

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 
-from fms_server.appdb import AppDb
+from fms_server.appdb import AppDb, iso
 
 USER_ROLES = ("ADMIN", "OPERATOR", "TRAINER")
 _PASSWORD_MIN_LENGTH = 8
@@ -47,12 +47,15 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _timestamp(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+def _timestamp(value: datetime) -> float:
+    """fms.db 시각 컬럼은 UTC epoch 초 (INF-01, appdb.now() 와 같은 단위)."""
+    return value.timestamp()
 
 
-def _parse_timestamp(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
+def _parse_timestamp(value) -> datetime:
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, timezone.utc)
+    parsed = datetime.fromisoformat(value)   # v1 시절 ISO 문자열이 남아 있을 때
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
@@ -108,6 +111,9 @@ class UserStore:
     def _public(row: sqlite3.Row) -> dict:
         user = dict(row)
         user["is_active"] = bool(user["is_active"])
+        for key in ("locked_until", "last_login_at", "created_at", "updated_at"):   # DB epoch → API ISO
+            if key in user and isinstance(user[key], (int, float)):
+                user[key] = iso(user[key])
         return user
 
     @staticmethod
@@ -262,8 +268,7 @@ class UserStore:
             params = [*values.values(), user_id]
             try:
                 conn.execute(
-                    f"UPDATE user SET {assignments}, "
-                    "updated_at = strftime('%Y-%m-%d %H:%M:%f','now') "
+                    f"UPDATE user SET {assignments} "
                     "WHERE user_id = ?",
                     params,
                 )
@@ -280,8 +285,8 @@ class UserStore:
         password_hash = self._password_hash(password)
         with self._db.transaction() as conn:
             cursor = conn.execute(
-                "UPDATE user SET password_hash = ?, fail_count = 0, locked_until = NULL, "
-                "updated_at = strftime('%Y-%m-%d %H:%M:%f','now') WHERE user_id = ?",
+                "UPDATE user SET password_hash = ?, fail_count = 0, locked_until = NULL "
+                "WHERE user_id = ?",
                 (password_hash, user_id),
             )
             if cursor.rowcount == 0:

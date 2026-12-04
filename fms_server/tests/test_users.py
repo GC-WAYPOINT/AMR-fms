@@ -170,3 +170,20 @@ def test_password_limits_are_rejected_without_echoing_password(users_api, passwo
     response = _create(client, headers["admin"], "first-admin", "ADMIN", password=password)
     assert response.status_code == 422
     assert password not in response.text
+
+
+def test_user_times_epoch_in_db_iso_in_api(tmp_path):
+    """INF-01: fms.db 시각은 epoch 초(REAL), API 응답은 ISO 8601 UTC."""
+    from fms_server.users import UserStore
+
+    db = AppDb(tmp_path)
+    try:
+        store = UserStore(db)
+        user = store.create("epoch-user", "valid-password-123", "시각", "ADMIN")
+        store.update(user["user_id"], {"name": "시각2"})
+        row = db.query("SELECT created_at, updated_at FROM user WHERE user_id = ?", (user["user_id"],))[0]
+        assert isinstance(row["created_at"], float) and isinstance(row["updated_at"], float)
+        got = store.get(user["user_id"])
+        assert got["created_at"].endswith("+00:00") and got["updated_at"].endswith("+00:00")
+    finally:
+        db.close()

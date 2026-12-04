@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 
 STATUSES = {"running", "preempted", "succeeded", "failed"}
@@ -45,7 +45,14 @@ def _json(value, default):
         return default
 
 
-def _stamp(value: float) -> str:
+def _stamp(value: float) -> float:
+    """fms.db 시각 컬럼은 UTC epoch 초 (INF-01). API 로 낼 때는 _iso."""
+    return float(value)
+
+
+def _iso(value) -> Optional[str]:
+    if value is None or isinstance(value, str):   # v1 시절 ISO 문자열은 그대로
+        return value
     return datetime.fromtimestamp(float(value), timezone.utc).isoformat(timespec="microseconds")
 
 
@@ -75,9 +82,9 @@ def _row(row) -> dict[str, Any]:
         "params": dict(hyperparams.get("params", {})),
         "metrics": dict(metrics),
         "message": progress.get("message") or row[8],
-        "created_at": row[9],
-        "updated_at": row[10],
-        "finished_at": row[11],
+        "created_at": _iso(row[9]),
+        "updated_at": _iso(row[10]),
+        "finished_at": _iso(row[11]),
     }
 
 
