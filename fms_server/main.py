@@ -52,6 +52,7 @@ from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
 from fms_server.api.inventory import router as inventory_router
+from fms_server.api.experiments import router as experiments_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
 from fms_server.api.users import router as users_router
@@ -209,6 +210,7 @@ app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
+app.include_router(experiments_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
 _REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

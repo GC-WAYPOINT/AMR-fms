@@ -9,7 +9,7 @@
 
 ## 로봇 즉시 명령
 
-실시간 맵에서 로봇을 눌러 여는 상세 창에 **일시정지 / 재개 / 오류 해제** 버튼이 있다.
+실시간 맵에서 로봇을 눌러 여는 상세 창에 **일시정지 / 재개 / 오류 해제 / 비상정지 / 비상정지 해제** 버튼이 있다.
 
 | API | 로봇에 보내는 명령 | 거절 |
 |---|---|---|
@@ -20,6 +20,26 @@
 - 일시정지는 작업을 유지한다. 재개하면 이어서 간다.
 - 로봇 화면·버튼으로 건 일시정지(LOCAL)는 FMS 가 풀 수 없다. 로봇에서 해제한다 (프로토콜 규칙).
 - 응답은 발행 여부뿐이다. 결과는 로봇 State 로 확인한다.
+
+### 로봇 명령 API (API-065) — 비상정지·해제 (FR-U-13)
+
+`POST /api/v1/robots/{id}/actions {action, reason?}` 하나로 `PAUSE`·`RESUME`·`EMERGENCY_STOP`·`RELEASE_ESTOP`·`RESET_ERROR` 를 보낸다.
+상세 창의 비상정지·해제 버튼이 이 API 를 쓴다 (비상정지는 확인 대화상자 MSG-031 뒤).
+위 개별 경로는 예전 호환용으로 남겨 두었고, 이 API 만 연결·상태 검사를 더 한다.
+
+| 응답 | 경우 |
+|---|---|
+| 202 `{action_id, robot_id, action, accepted_at}` | 즉시 명령 발행 (MQ-02, QoS 1). `action_id` 는 `ESTOP-…`·`RELESTOP-…` 처럼 명령별 접두어 |
+| 404 `ERR-3003` | state 를 못 받은 로봇 |
+| 409 `ERR-4004` | ONLINE 이 아님 (OFFLINE·STALE·LOST) |
+| 409 `ERR-4007` | 이미 같은 상태 (비상정지 중 비상정지, 비상정지 아닌데 해제, 이미 일시정지) 또는 `RESUME` 거절 조건(위 표) |
+| 422 | 모르는 `action`·필드 |
+
+- 비상정지(`EMERGENCY_STOP`)는 로봇의 e-stop 래치를 건다. 로봇은 EMERGENCY 로 보고하고, 오더·작업·교통 예약은 그대로 남는다. 교통 제어는 EMERGENCY 동안 통행권을 늘리지 않는다.
+- 해제(`RELEASE_ESTOP`)하면 로봇이 현재 위치에서 다시 계획해 남은 노드를 이어 간다. FMS 는 다음 State 부터 통행권 확장을 다시 한다.
+- `reason` 은 이벤트 로그(`robot.command`)에 남고, 비상정지면 로봇에도 `params.reason` 으로 간다.
+- 비상정지 뒤 2초 안에 EMERGENCY 보고가 없으면 `estop_timeout` 알림을 연다 (MSG-032, 아래 알림 표).
+- 전체 비상정지(API-066, FR-U-14)는 아직 없다. 현장 단위로는 아래 현장 정지(`PAUSE`)를 쓴다.
 
 ## 현장 정지
 
@@ -120,6 +140,7 @@
 | `deadlock` | 교착(대기 순환) | 자동 |
 | `elevator_stale` / `elevator_fault` / `elevator_attention` | 승강기 상태 끊김 / 장애 / 칸 안 로봇 확인 필요 | 자동 |
 | `job_failed` / `deadline_missed` | 작업 실패 / 마감 초과 | 운영자 확인(ack) |
+| `estop_timeout` | 비상정지 명령(API-065) 뒤 2초 안에 EMERGENCY 보고 없음 | 운영자 확인(ack), 또는 늦게라도 EMERGENCY 보고 |
 
 실시간은 WebSocket `GET /api/v1/events/stream?site=` — 기록된 이벤트를 그대로 흘린다 (`robot.usage` 제외). 알림은 `alert.opened` / `alert.resolved` / `alert.acked` 이벤트로 온다.
 

@@ -42,11 +42,22 @@ window.robotDetails = (()=>{
       controls.append(b);return b;
     }
     const pauseButton=command('일시정지','pause','일시정지 명령을 보냈습니다.'),resumeButton=command('재개','resume','재개 명령을 보냈습니다.'),resetButton=command('오류 해제','reset-error','오류 해제 명령을 보냈습니다.');
+    // 비상정지·해제 (FR-U-13, API-065). 비상정지는 확인 대화상자(MSG-031) 뒤에 보낸다. 작업·예약은 유지된다.
+    function action(text,name,ask,done,cls){
+      const b=el('button',text,cls);b.type='button';
+      b.onclick=()=>run(async()=>{
+        if(ask&&!confirm(ask(card.robotId)))return;
+        await request(`/api/v1/robots/${enc(card.robotId)}/actions`,'POST',{action:name});notify(`${card.robotId}: ${done}`);
+      });
+      controls.append(b);return b;
+    }
+    const estopButton=action('비상정지','EMERGENCY_STOP',id=>`${id}을(를) 비상정지할까요? 작업은 유지되며, 해제하면 이어서 수행합니다.`,'비상정지 명령을 보냈습니다.','danger');
+    const releaseButton=action('비상정지 해제','RELEASE_ESTOP',null,'비상정지 해제 명령을 보냈습니다. 현재 위치에서 이어서 수행합니다.');
     const historyButton=el('button','이력');historyButton.type='button';historyButton.onclick=()=>window.eventsView?.show({robot:card.robotId});
     controls.append(historyButton);
     root.append(header,status,notice,battery,task,facts,errors,controls,diagnostics,updated);
     container.replaceChildren(root);
-    const card={root,name,connection,status,notice,charge,chargeState,batteryTrack,batteryFill,pauseButton,resumeButton,resetButton,robotId:null,
+    const card={root,name,connection,status,notice,charge,chargeState,batteryTrack,batteryFill,pauseButton,resumeButton,resetButton,estopButton,releaseButton,robotId:null,
       taskTitle,taskStep,progress,taskLabel,mode,localization,speed,errors,diagnostics,
       x,y,heading,map,sync,version,score,size,order,updated,errorKey:null};
     cards.set(container,card);return card;
@@ -70,6 +81,9 @@ window.robotDetails = (()=>{
     c.resumeButton.disabled=!connected||!s||!s.paused||s.pause_source!=='FMS';
     c.resumeButton.title=s?.paused&&s.pause_source==='LOCAL'?'로봇에서 건 일시정지는 로봇에서 해제해야 합니다.':'';
     c.resetButton.disabled=!connected||!s||!(s.state==='ERROR'||s.errors?.length);
+    c.estopButton.disabled=!connected||!s||s.state==='EMERGENCY';
+    c.releaseButton.disabled=!connected||!s||s.state!=='EMERGENCY';
+    c.estopButton.title=!connected?'연결된 로봇에만 보낼 수 있습니다.':'';
     if(robot.display_status)c.root.dataset.status=robot.display_status;
     set(c.connection,connectionNames[robot.liveness]||robot.liveness||'상태 미수신');
     c.connection.dataset.online=connected?'true':'false';
@@ -78,7 +92,7 @@ window.robotDetails = (()=>{
     if(!s)notice='로봇 상태 정보가 없습니다.';
     else if(!robot.registered)notice='현장에 등록되지 않은 로봇입니다.';
     else if(!connected)notice='마지막 수신 상태입니다. 연결을 확인하세요.';
-    else if(s.state==='EMERGENCY')notice='로봇의 비상정지 상태를 확인하세요.';
+    else if(s.state==='EMERGENCY')notice='비상정지 중입니다. 현장을 확인한 뒤 [비상정지 해제]를 누르면 현재 위치에서 이어서 수행합니다.';
     else if(fatal)notice='오류를 해소해야 작업을 받을 수 있습니다.';
     else if(s.state==='ERROR')notice='로봇의 오류 상태를 확인하세요.';
     else if(s.paused)notice=s.pause_source==='LOCAL'?'로봇에서 일시정지를 해제해야 합니다.':'FMS가 작업을 일시정지했습니다.';

@@ -291,6 +291,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/robots`, `/robots/{id}`, `/robots/stream` | GET, GET, WebSocket | 플릿 상태와 변경 스트림 |
 | `/robots/{id}/init-position` | POST | 위치 힌트 |
 | `/robots/{id}/pause`, `/resume`, `/reset-error` | POST | 로봇 즉시 명령 |
+| `/robots/{id}/actions` | POST | 로봇 명령 API-065: `{action: PAUSE·RESUME·EMERGENCY_STOP·RELEASE_ESTOP·RESET_ERROR, reason?}` → 202. 비상정지·해제 ([운영 제어](../docs/operations.md#로봇-명령-api-api-065--비상정지해제-fr-u-13)) |
+| `/experiments/scenarios`, `/{id}`, `/validate` | GET, POST, PUT, DELETE | 실험 시나리오 YAML 검증·저장 (FR-A-18, ADMIN, [실험 시나리오](../docs/experiments.md)) |
 | `/sites/{site}/ops`, `/pause`, `/resume`, `/evacuation` | GET, POST | 현장 정지·대피 |
 | `/sites/{site}/charging`, `/charging/spots` | GET·PUT, GET | 자동 충전 정책 / 충전소·주차 지점 점유 |
 | `/sites/{site}/schedules` / `.../schedules/{id}` | GET·POST / PUT·DELETE | 프리셋 예약 실행 |

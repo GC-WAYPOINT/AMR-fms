@@ -6,6 +6,9 @@
     POST /api/v1/robots/{id}/pause           원격 일시정지 (PAUSE)
     POST /api/v1/robots/{id}/resume          재개 (RESUME). FMS 가 건 일시정지만 풀 수 있다 (아니면 409)
     POST /api/v1/robots/{id}/reset-error     오류 해제 (RESET_ERROR)
+    POST /api/v1/robots/{id}/actions         로봇 명령 (API-065): PAUSE·RESUME·EMERGENCY_STOP·RELEASE_ESTOP·RESET_ERROR.
+                                             202 {action_id, robot_id, action, accepted_at}. 위 개별 경로와 달리
+                                             ONLINE 이 아니면 409(ERR-4004), 이미 같은 상태면 409(ERR-4007)
     WS   /api/v1/robots/stream     스냅샷 1회 + 이후 변경 이벤트 스트림
 
 오더 발행은 job API(api/jobs.py)가 한다.
@@ -14,12 +17,15 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from common.schemas import InstantActionType, PauseSource
+from common.schemas import InstantActionType, PauseSource, RobotState
+from fms_server.fleet import RobotLiveness
 from fms_server.mqtt_client import send_instant
 
 from fms_server.api.views import FleetView, RobotView, build_robot_view
@@ -119,6 +125,67 @@ def resume_robot(robot_id: str, request: Request):
 @router.post("/robots/{robot_id}/reset-error")
 def reset_error(robot_id: str, request: Request):
     return _command(request, robot_id, InstantActionType.RESET_ERROR)
+
+
+class RobotActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["PAUSE", "RESUME", "EMERGENCY_STOP", "RELEASE_ESTOP", "RESET_ERROR"]
+    reason: Optional[str] = Field(default=None, max_length=200, description="기록용")
+
+
+def _error(status: int, code: str, detail: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"code": code, "detail": detail})
+
+
+@router.post("/robots/{robot_id}/actions", status_code=202)
+def robot_action(robot_id: str, body: RobotActionRequest, request: Request):
+    """
+    로봇 명령 (API-065, FR-U-12·FR-U-13). 즉시 명령(MQ-02, QoS 1)을 보내고 202 를 돌려준다.
+    결과는 로봇 State 로 확인한다 — 비상정지는 2초 안에 EMERGENCY 보고가 없으면 알림을 연다 (MSG-032).
+    비상정지·해제 모두 오더와 교통 예약을 지우지 않는다. 해제하면 로봇이 현재 위치에서 다시 계획해
+    남은 노드를 이어 가고, 교통 제어는 EMERGENCY 동안 멈췄던 통행권 확장을 다음 State 부터 다시 한다.
+    """
+    fleet = request.app.state.fleet
+    record = fleet.get(robot_id)
+    if record is None or record.state is None:
+        return _error(404, "ERR-3003", f"로봇 {robot_id} 의 state 를 아직 못 받았다")
+    liveness = record.liveness(fleet.stale_after)
+    if liveness != RobotLiveness.ONLINE:
+        return _error(409, "ERR-4004", f"로봇 {robot_id} 이(가) {liveness.value} 상태라 명령을 보낼 수 없다")
+    state, action = record.state, body.action
+    problem = None
+    if action == "PAUSE" and state.paused:
+        problem = "이미 일시정지 상태다"
+    elif action == "RESUME":
+        hold = _site_hold(request, robot_id)
+        if not state.paused:
+            problem = "로봇이 일시정지 상태가 아니다"
+        elif state.pause_source != PauseSource.FMS:
+            problem = "로봇에서 건 일시정지(LOCAL)는 FMS 가 풀 수 없다 — 로봇에서 해제해라"
+        elif hold:
+            problem = f"{hold} — 현장 재개(또는 대피 해제) 후에 풀린다"
+    elif action == "EMERGENCY_STOP" and state.state == RobotState.EMERGENCY:
+        problem = "이미 비상정지 상태다"
+    elif action == "RELEASE_ESTOP" and state.state != RobotState.EMERGENCY:
+        problem = "로봇이 비상정지 상태가 아니다"
+    if problem:
+        return _error(409, "ERR-4007", problem)
+
+    params = {"reason": body.reason} if body.reason and action == "EMERGENCY_STOP" else None
+    sent = send_instant(request.app.state.mqtt, robot_id, InstantActionType(action), params)
+    assignment = request.app.state.sites.assignment_for(robot_id)
+    site_id = assignment.site_id if assignment else None
+    from fms_server.api.events import record as record_event
+    record_event(request, "robot.command", robot_id=robot_id, command=action, site_id=site_id,
+                 action_id=sent.action_id, reason=body.reason)
+    if action == "EMERGENCY_STOP":
+        alerts = getattr(request.app.state, "alerts", None)
+        if alerts is not None:
+            alerts.expect_estop(robot_id, site_id=site_id, action_id=sent.action_id)
+    log.info("%s -> %s (%s)", action, robot_id, body.reason or "-")
+    accepted = datetime.fromtimestamp(sent.timestamp, timezone.utc).isoformat(timespec="milliseconds")
+    return {"action_id": sent.action_id, "robot_id": robot_id, "action": action,
+            "accepted_at": accepted.replace("+00:00", "Z")}
 
 
 @router.websocket("/robots/stream")

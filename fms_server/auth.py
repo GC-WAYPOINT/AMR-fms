@@ -36,7 +36,8 @@ _LOGIN_PATH = "/api/v1/auth/login"
 _OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth/me", _LOGIN_PATH)
 _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
 _USER_ADMIN_PREFIX = "/api/v1/users"
-_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX)
+_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX,
+                   "/api/v1/experiments")   # 실험 = 관리자 (FR-A-18)
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
 _USER_ROLE_TO_API_ROLE = {"ADMIN": "admin", "OPERATOR": "operator", "TRAINER": "viewer"}
 
