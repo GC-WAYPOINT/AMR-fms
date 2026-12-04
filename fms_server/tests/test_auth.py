@@ -18,6 +18,9 @@ def test_required_role():
     assert required_role("DELETE", "/api/v1/sites/hq/jobs/hq-J0001") == "operator"
     assert required_role("GET", "/api/v1/webhooks") == "admin"
     assert required_role("POST", "/api/v1/auth/keys") == "admin"
+    assert required_role("POST", "/api/v1/ai/reload") == "admin"
+    assert required_role("POST", "/api/v1/ai/models/activate") == "admin"
+    assert required_role("POST", "/api/v1/ai/predict/wait") == "viewer"
 
 
 def test_store_hashes_keys_and_keeps_last_admin(tmp_path):

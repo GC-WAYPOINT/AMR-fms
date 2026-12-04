@@ -103,13 +103,13 @@ class EventLog:
 
     # -- 기록 -------------------------------------------------------------
 
-    def record(self, kind: str, *, site_id: Optional[str] = None, severity: str = "info",
+    def record(self, event_kind: str, *, site_id: Optional[str] = None, severity: str = "info",
                robot_id: Optional[str] = None, job_id: Optional[str] = None,
                actor: Optional[str] = None, ts: Optional[float] = None, **data) -> None:
         """큐에 넣기만 한다. 어떤 스레드에서 불러도 된다."""
         if severity not in SEVERITIES:
             severity = "info"
-        self._queue.put((self._clock() if ts is None else ts, site_id, kind, severity,
+        self._queue.put((self._clock() if ts is None else ts, site_id, event_kind, severity,
                          robot_id, job_id, actor, data))
 
     def _run(self) -> None:

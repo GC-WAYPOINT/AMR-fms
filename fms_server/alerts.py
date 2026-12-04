@@ -155,7 +155,7 @@ class AlertManager:
             log.exception("알림 규칙 평가 실패")
             return
         state_rules = ("robot_error", "robot_offline", "battery_critical", "job_pending", "deadlock",
-                       "elevator_stale", "elevator_fault", "elevator_attention")
+                       "elevator_stale", "elevator_fault", "elevator_attention", "anomaly")
         for key, alert in wanted.items():
             self.open(alert.pop("rule"), key, alert.pop("message"), **alert)
         for key in self._open_keys():

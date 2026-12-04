@@ -322,7 +322,7 @@
     <div class="site-map-overview" aria-label="전체 현장과 맵"></div>
     <div class="panel"><h3>선택 맵 교통 제어</h3>
       <p id="trafficMapName" class="muted">상단에서 현장과 맵을 선택하세요.</p>
-      <form id="trafficForm"><label>동시 이동 허가 대수<input id="trafficLimit" type="number" min="1" step="1" placeholder="빈칸: 무제한"></label><label class="check"><input type="checkbox" id="trafficConflictPause"> 경로 교차 예고 시 우선순위 낮은 로봇 일시정지 (실험)</label><button class="primary">적용</button></form>
+      <form id="trafficForm"><label>동시 이동 허가 대수<input id="trafficLimit" type="number" min="1" step="1" placeholder="빈칸: 무제한"></label><label>통로 선택 정책<select id="trafficRoutePolicy"><option value="distance">거리</option><option value="rule">예약 수 규칙</option><option value="ai">AI 예상 대기</option></select></label><label class="check"><input type="checkbox" id="trafficAssignWait"> 로봇 배정 비용에도 예상 대기 반영</label><label class="check"><input type="checkbox" id="trafficConflictPause"> 경로 교차 예고 시 우선순위 낮은 로봇 일시정지 (실험)</label><button class="primary">적용</button></form>
       <p class="muted">작업 없는 주차·충전 로봇은 제외합니다. 실행 중 일시정지·점유 존 대기·액션은 허가를 유지합니다.</p>
       <div id="trafficStatus" role="status"></div>
     </div>

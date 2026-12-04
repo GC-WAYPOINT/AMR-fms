@@ -75,6 +75,12 @@ class Settings:
     # 이벤트 로그(events.db) 보존 기간 (일). 0 이하면 지우지 않는다.
     event_retention_days: float = 30.0
 
+    # AI 추론은 실패해도 규칙 기반 값으로 대체한다.
+    ai_dir: str = "models"
+    ai_dataset_dir: str = "datasets"
+    ai_timeout_ms: float = 100.0
+    ai_anomaly: bool = True
+
     # 인증 (기본 꺼짐). 켜면 REST·WebSocket 에 API 키가 필요하다. fms_server/auth.py 참고.
     auth: bool = False
     admin_key: str = ""       # 키가 하나도 없을 때 등록할 admin 키 (없으면 무작위로 만들어 로그에 찍는다)
@@ -99,6 +105,10 @@ class Settings:
             reroute_wait=_env_float("FMS_REROUTE_WAIT", cls.reroute_wait),
             reroute_max=_env_int("FMS_REROUTE_MAX", cls.reroute_max),
             event_retention_days=_env_float("FMS_EVENT_RETENTION_DAYS", cls.event_retention_days),
+            ai_dir=_env_str("FMS_AI_DIR", cls.ai_dir),
+            ai_dataset_dir=_env_str("FMS_AI_DATASET_DIR", cls.ai_dataset_dir),
+            ai_timeout_ms=_env_float("FMS_AI_TIMEOUT_MS", cls.ai_timeout_ms),
+            ai_anomaly=_env_str("FMS_AI_ANOMALY", "1") not in ("0", "", "false", "False", "no", "off"),
             auth=_env_str("FMS_AUTH", "0") not in ("0", "", "false", "False", "no", "off"),
             admin_key=_env_str("FMS_ADMIN_KEY", ""),
             robot_token=_env_str("FMS_ROBOT_TOKEN", ""),

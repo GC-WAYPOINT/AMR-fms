@@ -7,7 +7,7 @@
 큰 맵의 보수적 격자 축소와 연결 복원 범위는 위 구현 문서에 명시한다.
 로드맵 저장·경로 조회는 INF-01의 공용 `fms.db`·`sql/Data.sql`·`AppDb`를 사용한다.
 
-[프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [개발 구조](../docs/architecture.md)
+[프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
 웹 UI는 서버의 `/`, API 문서는 `/docs`에서 제공한다. 프런트엔드 빌드나 외부 CDN은 필요 없다.
@@ -46,6 +46,10 @@
 | `FMS_AUTH` | `0` | API 키 인증 사용 여부 ([운영 제어](../docs/operations.md#인증)) |
 | `FMS_ADMIN_KEY` | (없음) | 인증을 켰는데 키가 없을 때 등록할 admin 키. 없으면 무작위 키를 로그에 찍는다 |
 | `FMS_ROBOT_TOKEN` | (없음) | 로봇이 맵 번들을 받을 때 쓰는 토큰. 없으면 번들은 인증 없이 열린다 |
+| `FMS_AI_DIR` | `models` | 활성 모델과 모델 카드 경로 |
+| `FMS_AI_DATASET_DIR` | `datasets` | AI 데이터셋 manifest 경로 |
+| `FMS_AI_TIMEOUT_MS` | `100` | AI 추론 제한 시간(ms), 초과 시 규칙값 사용 |
+| `FMS_AI_ANOMALY` | `1` | 이상 탐지 주기 실행 여부 |
 
 기본 설정에서는 MQTT에 붙지 못해도 서버는 실행되며 재연결을 시도한다.
 `FMS_MQTT_REQUIRED=1`은 시작 호출의 오류를 전파하는 옵션이며, 비동기 브로커 연결 완료를 보장하지 않는다.
@@ -270,6 +274,10 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/alerts`, `/alerts/{id}/ack` | GET, POST | 알림 |
 | `/webhooks` / `/webhooks/{id}` | GET·POST / PUT·DELETE | 외부 통지 (admin) |
 | `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | GET, GET·POST, DELETE | API 키 (admin) |
+| `/ai/status`, `/ai/models`, `/ai/datasets` | GET | AI 상태·모델·데이터셋 |
+| `/ai/models/reload`, `/activate`, `/rollback` | POST | 모델 재로드·활성화·롤백 (admin) |
+| `/ai/training-runs` | GET·POST·PATCH | 학습 실행과 epoch 진행 기록 |
+| `/ai/predict/wait`, `/ai/predict/battery` | POST | 운영과 같은 예측·규칙 대체 경로 |
 
 운영 제어·이력·알림·통계·webhook·인증의 절차와 규칙은 [운영 제어와 관측](../docs/operations.md), 충전·대기 위치·예약은 [충전과 대기 위치](../docs/charging.md)에 있다.
 
@@ -337,7 +345,16 @@ sites/{site_id}/
 
 ```bash
 .venv/bin/python -m pytest fms_server/tests/ -q
+
+# NFR-08: 핵심 모듈 5개의 분기 포함 커버리지(각 80% 이상)
+.venv/bin/python -m pytest -q fms_server/tests \
+  --cov=fms_server.task --cov=fms_server.traffic \
+  --cov=fms_server.assign --cov=fms_server.battery \
+  --cov=fms_server.ai_adapter --cov-branch --cov-report=term-missing
 ```
+
+2026-12-03 로컬 전체 시험 기준으로 417개가 통과했고, 핵심 모듈 커버리지는
+`task 85%`, `traffic 85%`, `assign 91%`, `battery 82%`, `ai_adapter 85%`다.
 
 맵별 동시 이동 대수 제한과 점유 존의 한 대씩 통과는 [교통 제어](../docs/traffic.md)를 따른다.
 전체 경로의 중앙 예약은 제공하지 않으며, 교착은 감지·알림하되 자동 해소 범위가 좁다.

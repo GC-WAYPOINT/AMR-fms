@@ -264,7 +264,7 @@ class ZonePlanner:
         walk = self.walkable()
         return 0 <= y < walk.shape[0] and 0 <= x < walk.shape[1] and bool(walk[y, x])
 
-    def path(self, start, goal):
+    def path(self, start, goal, zone_penalties=None):
         """흰 픽셀 위 start -> goal 최단 경로 [(x, y)] (양 끝은 정확한 좌표). 거친 격자에서 A* 한 번."""
         model, f = self.model, self.factor
         closed = self._closed_work(start, goal)
@@ -288,7 +288,17 @@ class ZonePlanner:
         if not grid[ca[1], ca[0]]:                       # 장애물에 막힌 출발 칸만 연다
             grid = grid.copy()
             grid[ca[1], ca[0]] = True
-        cells = zone_grid.path(grid, ca, cb)
+        penalty_masks = []
+        for zone in self.zones:
+            penalty = float((zone_penalties or {}).get(zone.zone_id, 0.0))
+            if penalty > 0:
+                # 셀 중심만 표시하면 대각선이 비용 영역의 모서리를 스칠 수 있다.
+                # 거친 셀 대각선만큼 넓혀 실제 존 판정과 같은 경로에 비용을 붙인다.
+                margin = (self.margin + (0 if zone.gates else STOP_CLEARANCE)
+                          + f * model.metadata.resolution * math.sqrt(2))
+                mask = zone_grid.coarsen(self._zone_cells(zone, margin), f)
+                penalty_masks.append((mask, penalty / (f * model.metadata.resolution)))
+        cells = zone_grid.path(grid, ca, cb, penalty_masks=penalty_masks)
         if not cells:
             raise TrafficError("흰 픽셀 위로 목적지까지 가는 경로가 없습니다")
         return [(start.x, start.y)] + [self._cell_point(c, walk) for c in cells[1:-1]] + [(goal.x, goal.y)]
@@ -337,7 +347,7 @@ class ZonePlanner:
             i += 1
         return spans, xs, ys, vertex
 
-    def route(self, start, goal):
+    def route(self, start, goal, zone_penalties=None):
         """start -> goal 이 지나는 [(존, gate)] 순서.
 
         - gate 가 지정된 존: 경로 진행 방향과 같은 방향 gate 중 경로의 진입·퇴장 점에 가까운 것을 고르고,
@@ -351,7 +361,7 @@ class ZonePlanner:
                     and any(intersects(bounds(z), p, self.margin) for p in (start, goal))}
         crossings, origin = [], start
         for _ in range(sum(len(z.gates) for z in self.zones) + 1):
-            points = self.path(origin, goal)
+            points = self.path(origin, goal, zone_penalties)
             spans, xs, ys, vertex = self._spans(points)
             restart = None
             for k, (zone, first, last) in enumerate(spans):
@@ -483,13 +493,14 @@ def _reachable(free, start, goal=None, *, escape=None):
 
 
 class TrafficController:
-    def __init__(self, registry, fleet, jobs, events=None, doors=None, app_db=None):
+    def __init__(self, registry, fleet, jobs, events=None, doors=None, app_db=None, ai=None):
         self.registry, self.fleet, self.jobs = registry, fleet, jobs
         self.app_db = app_db
         self.events = events
         from fms_server.obstacles import ObstacleRegistry
         self.obstacles = ObstacleRegistry(registry, fleet, events)   # 맵 전역 장애물 (경로 선택·재경로에 쓴다)
         self.doors = doors   # DoorController (자동문 존용). 없으면 자동문 존에서 문이 안 열려 계속 기다린다
+        self.ai = ai         # AIAdapter. 경로 정책 ai 에서만 사용하며 실패하면 규칙값으로 대체한다
         self.aside_requests = set()   # (site_id, robot_id): 길을 막고 선 유휴 로봇. 코디네이터가 대기 위치로 보낸다
         self._motion = {}             # robot_id -> 정체 판정용 {x, y, since, waiting_since, reported}
         self.reroute_tried = {}       # job_id -> 마지막 재경로 판단 시각 (너무 자주 계산하지 않는다)
@@ -581,11 +592,41 @@ class TrafficController:
         snap["moving_robots"] = len({v["robot"] for v in leases.values()
                                      if v["kind"] == "floor" and v["map"] == key and not v.get("future")
                                      and v["robot"] != job.robot_id})
-        snap["floor_cap"] = self.limit(job.site_id, t["map_id"])
+        configured_cap = self.limit(job.site_id, t["map_id"])
+        if configured_cap is None:
+            configured_cap = sum(1 for a in self.registry.get_site(job.site_id).robots.values()
+                                 if a.map_id == t["map_id"])
+        snap["floor_cap"] = max(1, configured_cap)
         others = [j for j in self.jobs.list(job.site_id)
                   if j.job_id != job.job_id and not j.status.terminal and j.robot_id
                   and j.traffic and j.traffic.get("map") == key]
-        for c in t.get("crossings", []):
+        order = job.order_snapshot or {}
+        order_nodes = order.get("nodes", []) if isinstance(order, dict) else []
+
+        def node_pose(index, fallback):
+            if index is None or index < 0 or index >= len(order_nodes):
+                return fallback
+            return order_nodes[index].get("position", fallback)
+
+        wait_positions = [
+            node_pose(c.get("wait"), c.get("start") or state.pose.model_dump())
+            for c in t.get("crossings", [])
+        ]
+        try:
+            from fms_server.route import path_distances
+            model = self.registry.map_store(job.site_id).load_map_model(t["map_id"], t["version"])
+            wait_distances = path_distances(
+                model, (state.pose.x, state.pose.y),
+                [(float(position["x"]), float(position["y"])) for position in wait_positions],
+            )
+        except Exception:
+            wait_distances = [
+                math.hypot(float(position["x"]) - state.pose.x,
+                           float(position["y"]) - state.pose.y)
+                for position in wait_positions
+            ]
+
+        for crossing_index, c in enumerate(t.get("crossings", [])):
             zk = f'zone:{key}:{c["zone"]}'
             queue = dir_queue = before_wait = ahead = 0
             for j in others:
@@ -602,15 +643,28 @@ class TrafficController:
                     before_wait += 1
             hist = self._zone_hist.get(zk, {"entries": (), "passes": ()})
             lease = leases.get(zk)
+            start = node_pose(c.get("wait"), c.get("start") or state.pose.model_dump())
+            end = node_pose(c.get("exit"), order_nodes[-1].get("position", start) if order_nodes else start)
+            dx, dy = float(end["x"]) - float(start["x"]), float(end["y"]) - float(start["y"])
+            direction = ("east" if dx >= 0 else "west") if abs(dx) >= abs(dy) else (
+                "north" if dy >= 0 else "south")
+            eta = wait_distances[crossing_index] / max(abs(state.velocity), 0.5)
             snap["zones"].append({
+                "map_id": t["map_id"],
                 "zone_id": c["zone"], "gate_id": c["gate"],
+                "dir": direction,
                 "queue_len": queue, "queue_len_dir": dir_queue, "before_wait": before_wait,
                 "reserved_ahead": ahead,
                 "occupied": lease is not None,
-                "occ_elapsed_s": round(now - lease["at"], 2) if lease else None,
+                "occ_elapsed_s": round(now - lease["at"], 2) if lease else 0.0,
                 "entries_1m": sum(1 for e in hist["entries"] if e >= now - 60),
                 "entries_3m": sum(1 for e in hist["entries"] if e >= now - 180),
-                "avg_pass_s": round(sum(hist["passes"]) / len(hist["passes"]), 2) if hist["passes"] else None,
+                "avg_pass_s": round(sum(hist["passes"]) / len(hist["passes"]), 2) if hist["passes"] else 0.0,
+                "eta_to_wait_s": round(eta, 2),
+                # 최근 3분 게시 밀도는 JobCoordinator가 전체 작업·등록 대수를 센 뒤 덮어쓴다.
+                "order_density": 0.0,
+                "moving_robots": snap["moving_robots"],
+                "floor_cap": snap["floor_cap"],
                 "passes_n": len(hist["passes"])})
         return snap
 
@@ -632,10 +686,15 @@ class TrafficController:
         self.save()
 
     def options(self, site, map_id):
-        """맵별 선택 기능. conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔)."""
-        return dict({"conflict_pause": False}, **self.data["options"].get(self.key(site, map_id), {}))
+        """맵별 선택 기능. 예전 traffic.json 에도 안전한 기본값을 채운다."""
+        return dict({"conflict_pause": False, "route_policy": "distance", "assign_wait": False},
+                    **self.data["options"].get(self.key(site, map_id), {}))
 
     def set_options(self, site, map_id, **options):
+        if "route_policy" in options:
+            from fms_server.route_cost import ROUTE_POLICIES
+            if options["route_policy"] not in ROUTE_POLICIES:
+                raise TrafficError(f"알 수 없는 경로 정책: {options['route_policy']}")
         self.data["options"].setdefault(self.key(site, map_id), {}).update(options)
         self.save()
 
@@ -669,8 +728,18 @@ class TrafficController:
         on_map = {r.robot_id for r in records if r.state and r.state.map_id == uid}
         on_map.update(a.robot_id for a in self.registry.get_site(site).robots.values() if a.map_id == map_id)
         analysis = self.analysis
+        options = self.options(site, map_id)
+        forecast_by_gate = {}
+        for job in self.jobs.list(site):
+            if job.status.terminal or not job.traffic or job.traffic.get("map") != key:
+                continue
+            for row in job.traffic.get("route_forecast", []):
+                forecast_by_gate[(row.get("zone_id"), row.get("gate_id"))] = dict(row)
         return {"max_moving_robots": self.limit(site, map_id),
-                "conflict_pause": self.options(site, map_id)["conflict_pause"],
+                "conflict_pause": options["conflict_pause"],
+                "route_policy": options["route_policy"],
+                "assign_wait": options["assign_wait"],
+                "forecast": list(forecast_by_gate.values()),
                 "deadlocks": [d for d in analysis["deadlocks"] if set(d["robots"]) & on_map],
                 "stalls": [s for s in analysis["stalls"] if s["robot_id"] in on_map],
                 "conflicts": [c for c in analysis["conflicts"] if set(c["robots"]) & on_map],
@@ -681,6 +750,100 @@ class TrafficController:
                              "reason": j.traffic.get("waiting")}
                             for j in self.jobs.list(site) if j.traffic.get("map") == key
                             and not j.status.terminal and j.traffic.get("waiting")]}
+
+    def congestion_heatmap(self, site, map_id):
+        """현재 점유·대기열로 각 게이트의 예상 대기시간을 만든다.
+
+        화면 표시용 읽기 모델이다. AI가 없거나 실패하면 ``RouteCostPolicy``가
+        동일한 특징의 규칙값으로 대체하며, 실제 진입 허가에는 영향을 주지 않는다.
+        """
+        from fms_server.route_cost import RouteCostPolicy
+
+        now = time.time()
+        key = self.key(site, map_id)
+        store = self.registry.map_store(site)
+        annotations = store.load_annotations(map_id)
+        zones = [zone for zone in annotations.zones if zone.type == ZoneType.OCCUPANCY]
+        leases = self.data["leases"]
+        active = [job for job in self.jobs.list(site)
+                  if not job.status.terminal and job.robot_id and job.traffic
+                  and job.traffic.get("map") == key]
+        moving = len({lease["robot"] for lease in leases.values()
+                      if lease["kind"] == "floor" and lease["map"] == key
+                      and not lease.get("future")})
+        floor_cap = self.limit(site, map_id)
+        if floor_cap is None:
+            floor_cap = sum(1 for assignment in self.registry.get_site(site).robots.values()
+                            if assignment.map_id == map_id)
+        recent = 0
+        for job in self.jobs.list(site):
+            try:
+                created = datetime.fromisoformat(str(job.created_at).replace("Z", "+00:00")).timestamp()
+            except (TypeError, ValueError):
+                continue
+            recent += created >= now - 180
+        robot_count = max(1, len(self.registry.get_site(site).robots))
+        status_by_zone = {row["zone_id"]: row for row in self.snapshot(site, map_id)["zones"]}
+        policy = RouteCostPolicy("ai", ai=self.ai)
+        rows = []
+        for zone in zones:
+            zone_key = f"zone:{key}:{zone.zone_id}"
+            lease = leases.get(zone_key)
+            history = self._zone_hist.get(zone_key, {"entries": (), "passes": ()})
+            if history["passes"]:
+                avg_pass = sum(history["passes"]) / len(history["passes"])
+            else:
+                _, _, _, _, half_width, half_height = bounds(zone)
+                avg_pass = 2 * max(half_width, half_height) / policy.v_avg
+            gates = list(zone.gates) or [None]
+            reserved = sum(any(crossing["zone"] == zone.zone_id and not crossing["done"]
+                               for crossing in job.traffic.get("crossings", []))
+                           for job in active)
+            zone_status = status_by_zone.get(zone.zone_id, {})
+            for gate in gates:
+                queue = queue_dir = 0
+                for job in active:
+                    current = self._current(job)
+                    if current is None or current["zone"] != zone.zone_id:
+                        continue
+                    owns = lease is not None and lease.get("job") == job.job_id
+                    if current.get("arrived") and not owns:
+                        queue += 1
+                        queue_dir += gate is not None and current.get("gate") == gate.gate_id
+                if gate is None:
+                    cx, cy, _, _, _, _ = bounds(zone)
+                    point_x, point_y, gate_id, direction = cx, cy, None, "unknown"
+                else:
+                    point_x, point_y, gate_id = gate.wait.x, gate.wait.y, gate.gate_id
+                    dx, dy = gate.exit.x - gate.wait.x, gate.exit.y - gate.wait.y
+                    direction = ("east" if dx >= 0 else "west") if abs(dx) >= abs(dy) else (
+                        "north" if dy >= 0 else "south")
+                features = {
+                    "map_id": map_id, "zone_id": zone.zone_id, "direction": direction,
+                    "entries_1m": sum(entry >= now - 60 for entry in history["entries"]),
+                    "entries_3m": sum(entry >= now - 180 for entry in history["entries"]),
+                    "queue_len": queue, "queue_len_dir": queue_dir,
+                    "reserved_ahead": reserved, "avg_pass_s": round(avg_pass, 3),
+                    "occupied": int(lease is not None),
+                    "occ_elapsed_s": round(now - lease["at"], 3) if lease else 0.0,
+                    "eta_to_wait_s": 0.0, "order_density": round(recent / robot_count, 3),
+                    "moving_robots": moving, "floor_cap": max(1, floor_cap),
+                }
+                wait = policy.expected_wait(features)
+                rows.append({
+                    "node_id": f"{zone.zone_id}:{gate_id or 'center'}",
+                    "zone_id": zone.zone_id, "zone_name": zone.name, "gate_id": gate_id,
+                    "x": round(point_x, 3), "y": round(point_y, 3),
+                    "status": zone_status.get("status", "free"),
+                    "queue": queue, "reserved_ahead": reserved,
+                    "expected_wait_s": round(wait.seconds, 3),
+                    "source": wait.source, "model": wait.model,
+                })
+        peak = max((row["expected_wait_s"] for row in rows), default=0.0)
+        for row in rows:
+            row["intensity"] = round(row["expected_wait_s"] / peak, 3) if peak > 0 else 0.0
+        return {"site_id": site, "map_id": map_id, "generated_at": round(now, 3),
+                "nodes": rows, "count": len(rows), "peak_wait_s": round(peak, 3)}
 
     def prepare(self, job, order, map_id, state):
         if job.traffic:
@@ -704,6 +867,7 @@ class TrafficController:
         planner = self._planner(store, job.site_id, map_id, version, zones, state) if zones else None
         obstacles = self.obstacles.rects(job.site_id, map_id) if planner else []
         nodes, crossings, sources = [], [], {}
+        route_forecast = []
         previous = state.pose
         open_crossing = None
 
@@ -734,7 +898,9 @@ class TrafficController:
                     if action.action_type != ActionType.STRAIGHT:
                         goal = fixed_end
             try:
-                route = self._route(planner, previous, goal, obstacles) if planner else []
+                penalties, forecast = self._route_penalties(job, map_id, previous, goal, zones)
+                route = self._route(planner, previous, goal, obstacles, penalties) if planner else []
+                route_forecast.extend(forecast)
             except TrafficError as exc:
                 # 첫 구간(로봇 위치에서 출발)이 아니면 어느 로봇을 보내도 같은 이유로 실패한다.
                 exc.robot_specific = previous is state.pose
@@ -769,10 +935,104 @@ class TrafficController:
             previous = next_start
         job.traffic = {"map": self.key(job.site_id, map_id), "map_id": map_id,
                        "version": version, "uid": store.map_uid(map_id), "crossings": crossings,
-                       "sources": sources, "waiting": "층별 이동 허가 대기"}
+                       "sources": sources, "waiting": "층별 이동 허가 대기",
+                       "route_policy": self.options(job.site_id, map_id)["route_policy"],
+                       "route_forecast": route_forecast}
         if roadmap is not None:
             job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
+        if self.events is not None and route_forecast and not str(job.order_id or "").endswith("-ai-probe"):
+            self.events.record("route.choice", site_id=job.site_id, robot_id=job.robot_id,
+                               job_id=job.job_id, map_id=map_id,
+                               policy=job.traffic["route_policy"],
+                               chosen=[crossing["zone"] for crossing in crossings],
+                               forecast=route_forecast)
         return order.model_copy(update={"nodes": nodes})
+
+    def _route_penalties(self, job, map_id, start, goal, zones):
+        """존별 예상 대기를 거리 비용으로 바꾸고 설명 가능한 예측값을 함께 돌려준다."""
+        from datetime import datetime
+
+        from fms_server.route_cost import RouteCostPolicy
+
+        options = self.options(job.site_id, map_id)
+        policy = RouteCostPolicy(options["route_policy"], ai=self.ai)
+        if policy.mode == "distance":
+            return {}, []
+        now = time.time()
+        key = self.key(job.site_id, map_id)
+        leases = self.data["leases"]
+        active = [other for other in self.jobs.list(job.site_id)
+                  if other.job_id != job.job_id and not other.status.terminal and other.robot_id
+                  and other.traffic and other.traffic.get("map") == key]
+        moving = len({lease["robot"] for lease in leases.values()
+                      if lease["kind"] == "floor" and lease["map"] == key and not lease.get("future")
+                      and lease["robot"] != job.robot_id})
+        floor_cap = self.limit(job.site_id, map_id)
+        if floor_cap is None:
+            floor_cap = sum(1 for assignment in self.registry.get_site(job.site_id).robots.values()
+                            if assignment.map_id == map_id)
+
+        recent = 0
+        for other in self.jobs.list(job.site_id):
+            try:
+                created = datetime.fromisoformat(str(other.created_at).replace("Z", "+00:00")).timestamp()
+            except (TypeError, ValueError):
+                continue
+            recent += created >= now - 180
+        robot_count = max(1, len(self.registry.get_site(job.site_id).robots))
+        heading = (goal.x - start.x, goal.y - start.y)
+        penalties, forecast = {}, []
+        for zone in zones:
+            candidates = [gate for gate in zone.gates
+                          if (gate.exit.x - gate.wait.x) * heading[0] + (gate.exit.y - gate.wait.y) * heading[1] > 0]
+            gate = min(candidates or list(zone.gates),
+                       key=lambda item: math.hypot(item.wait.x - start.x, item.wait.y - start.y),
+                       default=None)
+            zone_key = f"zone:{key}:{zone.zone_id}"
+            queue = queue_dir = reserved = 0
+            for other in active:
+                remaining = [crossing for crossing in other.traffic.get("crossings", [])
+                             if crossing["zone"] == zone.zone_id and not crossing["done"]]
+                if remaining:
+                    reserved += 1
+                current = self._current(other)
+                if current is None or current["zone"] != zone.zone_id:
+                    continue
+                owns = leases.get(zone_key, {}).get("job") == other.job_id
+                if current.get("arrived") and not owns:
+                    queue += 1
+                    queue_dir += gate is not None and current.get("gate") == gate.gate_id
+            history = self._zone_hist.get(zone_key, {"entries": (), "passes": ()})
+            if history["passes"]:
+                avg_pass = sum(history["passes"]) / len(history["passes"])
+            elif gate is not None:
+                avg_pass = math.hypot(gate.exit.x - gate.wait.x, gate.exit.y - gate.wait.y) / policy.v_avg
+            else:
+                _, _, _, _, half_width, half_height = bounds(zone)
+                avg_pass = 2 * max(half_width, half_height) / policy.v_avg
+            target = gate.wait if gate is not None else Pose(x=bounds(zone)[0], y=bounds(zone)[1], theta=0)
+            eta = math.hypot(target.x - start.x, target.y - start.y) / policy.v_avg
+            lease = leases.get(zone_key)
+            direction = ("east" if heading[0] >= 0 else "west") if abs(heading[0]) >= abs(heading[1]) else (
+                "north" if heading[1] >= 0 else "south")
+            features = {
+                "map_id": map_id, "zone_id": zone.zone_id, "direction": direction,
+                "entries_1m": sum(entry >= now - 60 for entry in history["entries"]),
+                "entries_3m": sum(entry >= now - 180 for entry in history["entries"]),
+                "queue_len": queue, "queue_len_dir": queue_dir, "reserved_ahead": reserved,
+                "avg_pass_s": round(avg_pass, 3), "occupied": int(lease is not None),
+                "occ_elapsed_s": round(now - lease["at"], 3) if lease else 0.0,
+                "eta_to_wait_s": round(eta, 3), "order_density": round(recent / robot_count, 3),
+                "moving_robots": moving, "floor_cap": max(1, floor_cap),
+            }
+            distance_cost, wait = policy.distance_cost(features)
+            penalties[zone.zone_id] = distance_cost
+            forecast.append({"zone_id": zone.zone_id, "gate_id": gate.gate_id if gate else None,
+                             "queue": queue, "reserved_ahead": reserved,
+                             "avg_pass_s": round(avg_pass, 3),
+                             "expected_wait_s": round(wait.seconds, 3), "source": wait.source,
+                             "distance_cost_m": round(distance_cost, 3)})
+        return penalties, forecast
 
     def _planner(self, store, site, map_id, version, zones, state):
         cache_key = (site, map_id, version, state.width, state.length)
@@ -786,17 +1046,17 @@ class TrafficController:
         return planner
 
     @staticmethod
-    def _route(planner, start, goal, obstacles):
+    def _route(planner, start, goal, obstacles, zone_penalties=None):
         """맵 전역 장애물로 막힌 통로를 피해 gate 순서를 고른다. 피할 길이 없으면 장애물을 무시한 길로 대체한다
         (로봇이 그 앞에서 스스로 기다리거나 돌아간다)."""
         planner.set_obstacles(obstacles)
         try:
-            return planner.route(start, goal)
+            return planner.route(start, goal, zone_penalties)
         except TrafficError:
             if not obstacles:
                 raise
             planner.set_obstacles(())
-            return planner.route(start, goal)
+            return planner.route(start, goal, zone_penalties)
 
     def preview_gates(self, job, map_id, state, positions, *, with_obstacles):
         """지금 위치에서 positions 를 차례로 지나는 gate 순서 [(zone_id, gate_id)]. 재경로 필요 여부를 가릴 때 쓴다."""

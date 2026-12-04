@@ -3,20 +3,30 @@
 window.trafficView = (() => {
   let current = '', dirty = false, busy = false, snapshot = null, generation = 0, fetchedAt = 0;
   const input = $('#trafficLimit'), pauseBox = $('#trafficConflictPause');
+  const policyInput = $('#trafficRoutePolicy'), assignWaitBox = $('#trafficAssignWait');
   input.addEventListener('input', () => { dirty = true; });
   pauseBox.addEventListener('change', () => { dirty = true; });
+  policyInput.addEventListener('change', () => { dirty = true; });
+  assignWaitBox.addEventListener('change', () => { dirty = true; });
   async function refresh() {
     const token = ++generation;
     const key = app.site && app.map ? mapURL() : '';
     if (key !== current) { current = key; dirty = false; snapshot = null; input.value = ''; }
     $('#trafficForm').querySelector('button').disabled = !key || busy;
     input.disabled = !key || busy;
+    policyInput.disabled = !key || busy;
+    assignWaitBox.disabled = !key || busy;
     $('#trafficMapName').textContent = key ? `${app.site} / ${mapName(app.map)}` : '상단에서 현장과 맵을 선택하세요.';
     if (!key) { $('#trafficStatus').replaceChildren(); return; }
     const result = await request(`${key}/traffic`);
     if (token !== generation || key !== current || key !== mapURL()) return;
     snapshot = result; fetchedAt = Date.now();
-    if (!dirty) { input.value = result.max_moving_robots ?? ''; pauseBox.checked = !!result.conflict_pause; }
+    if (!dirty) {
+      input.value = result.max_moving_robots ?? '';
+      pauseBox.checked = !!result.conflict_pause;
+      policyInput.value = result.route_policy || 'distance';
+      assignWaitBox.checked = !!result.assign_wait;
+    }
     const box = $('#trafficStatus'); box.replaceChildren();
     // 교착(진짜 순환)과 정체(안 움직임)를 구분해 보인다. 자동 해소는 탑승 전 도착 층 예약 회수뿐이다.
     for (const d of result.deadlocks || []) box.append(el('p', `교착: ${d.robots.join(' ↔ ')} · ${d.resources.map(r => r.split(':').at(-1)).join(', ')} · 운영자 확인 필요`, 'bad'));
@@ -49,7 +59,8 @@ window.trafficView = (() => {
       if (value !== null && (!Number.isInteger(value) || value < 1)) throw new Error('1 이상의 정수 또는 빈칸을 입력하세요.');
       busy = true; ++generation;
       try {
-        await request(`${key}/traffic`, 'PUT', {max_moving_robots:value, conflict_pause:pauseBox.checked});
+        await request(`${key}/traffic`, 'PUT', {max_moving_robots:value, conflict_pause:pauseBox.checked,
+          route_policy:policyInput.value, assign_wait:assignWaitBox.checked});
         if (current === key) dirty = false;
         notify('층별 동시 이동 대수 제한을 저장했습니다.');
       } finally { busy = false; }
