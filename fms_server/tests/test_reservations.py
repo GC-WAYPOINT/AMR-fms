@@ -27,6 +27,19 @@ def reserve(table, resources, order='one', *, site='hq', version='v1', t0=100, *
                          order_id=order, job_id='J-'+order, slots=resources, t0=t0, **kwargs)
 
 
+def test_marked_corridor_extends_through_unmarked_chain_to_both_junction_exits():
+    g=Roadmap(map_id='hall',map_version='v1',nodes=[
+        Node(node_id=k,x=x,y=y) for k,x,y in
+        [('a',0,0),('b',3,0),('c',6,0),('d',9,0),('e',12,0),('f',15,0),('p',3,3),('q',12,3)]],
+        edges=[Edge(edge_id=a+b,from_node=a,to_node=b,length=3,width=1,
+                    single_occupancy=(a,b)==('c','d'))
+               for a,b in [('a','b'),('b','c'),('c','d'),('d','e'),('e','f'),('b','p'),('e','q')]])
+    resources=slots(g,path=('a','b','c','d','e','f'))
+    group=[s for s in resources if s.group_id]
+    assert {s.resource for s in group}=={'ab','bc','cd','de','ef'}
+    assert {s.sequence for s in group}=={0} and {s.path_end for s in group}=={5}
+
+
 def test_length_speed_turn_action_and_safety_margin():
     resources = slots(path=('a','b','c','d'), dwell={1:2.}, end_heading=math.pi)
     first = next(s for s in resources if s.resource == 'ab')

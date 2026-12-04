@@ -146,6 +146,10 @@ def path_slots(graph: Roadmap, path, *, speed, robot_length, safety_margin_sec=.
         adjacent.setdefault((edge.from_node, edge.to_node), []).append(edge)
         if edge.direction == 'BIDIRECTIONAL':
             adjacent.setdefault((edge.to_node, edge.from_node), []).append(edge)
+    neighbours = {key:set() for key in nodes}
+    for edge in graph.edges:
+        neighbours[edge.from_node].add(edge.to_node)
+        neighbours[edge.to_node].add(edge.from_node)
     edges = []
     for a, b in zip(path, path[1:]):
         candidates = adjacent.get((a, b), [])
@@ -200,7 +204,8 @@ def path_slots(graph: Roadmap, path, *, speed, robot_length, safety_margin_sec=.
                                       clock, finish, seq, 1, resource_key, ((node.x, node.y), (end.x, end.y))))
             clock, heading = finish, outgoing
 
-    # 통로 방문마다 전체 엣지와 양끝 진출입 연결선을 묶는다. 출구에 상대가 기다리는 것을 막는다.
+    # 표시된 통로 끝이 실제 분기점보다 안쪽일 수 있다. 양쪽의 첫 분기점과 그 바깥
+    # 연결선까지 확보해야 상대가 출구를 점유해 서로 막히는 상황을 피할 수 있다.
     raw_edges = [s for s in slots if s.kind == 'EDGE']
     covered, grouped, index = set(), [], 0
     while index < len(edges):
@@ -211,7 +216,17 @@ def path_slots(graph: Roadmap, path, *, speed, robot_length, safety_margin_sec=.
         keys, begin_index = {e.edge_id for e in component}, index
         while index+1 < len(edges) and edges[index+1].edge_id in keys:
             index += 1
-        first, last = max(0,begin_index-1), min(len(edges)-1,index+1)
+        first,last = begin_index,index
+        while first>0:
+            first-=1
+            if len(neighbours[path[first]]) != 2:
+                first=max(0,first-1)
+                break
+        while last<len(edges)-1:
+            last+=1
+            if len(neighbours[path[last+1]]) != 2:
+                last=min(len(edges)-1,last+1)
+                break
         related = raw_edges[first:last+1]
         covered.update(range(first,last+1))
         begin, finish = min(s.enter for s in related), max(s.exit for s in related)

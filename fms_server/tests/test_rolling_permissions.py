@@ -6,7 +6,7 @@ import pytest
 from common.schemas import Order
 from fms_server.task import JobStatus
 from fms_server.tests.test_traffic import env  # noqa: F401
-from fms_server.tests.test_reservation_strategy import BASE, enable, dispatch, finish
+from fms_server.tests.test_reservation_strategy import BASE, enable, dispatch, finish, advance_clock
 
 
 def latest(job):
@@ -64,11 +64,15 @@ def test_passed_resources_are_freed_during_work_but_corridor_waits_for_body_clea
     plan=table.plans()[0]
     assert job.status==JobStatus.WORKING and plan.cleared_slots
     assert corridor<=plan.held_indices
-    # 마지막 통로 연결점 r=(13,5)에 도착했지만 차체가 아직 경계에 걸쳐 있다.
+    # 분기점 바깥 연결선 r→b도 함께 보유한다. r 통과만으로는 이탈 증거가 아니다.
     report(e,job,3)
     report(e,job,3,position=(13,4.5))
     assert corridor<=table.plans()[0].held_indices
     report(e,job,3,position=(13,4.2))
+    assert corridor<=table.plans()[0].held_indices
+    report(e,job,4)
+    assert corridor<=table.plans()[0].held_indices
+    report(e,job,4,position=(13.8,3))
     plan=table.plans()[0]
     assert corridor<=set(plan.cleared_slots) and not corridor & plan.held_indices
     assert job.status==JobStatus.WORKING
@@ -173,3 +177,26 @@ def test_lookahead_validation_and_original_command_mapping(env):
     assert plan.lookahead_nodes==2 and all(s.entry_seq is not None and s.exit_seq is not None for s in plan.slots)
     assert any(s.kind=='NODE' and s.entry_seq<waits[0].sequence_id<=s.exit_seq for s in plan.slots)
     assert e['client'].put(BASE+'/traffic',json={'lookahead_nodes':3}).status_code==409
+
+
+def test_partial_corridor_marking_cannot_let_peer_wait_on_exit_junction(env,monkeypatch):
+    e=env
+    enable(e)
+    graph=e['client'].get(BASE+'/roadmap').json()
+    graph['nodes'].extend([{'node_id':'u','x':7,'y':5},{'node_id':'v','x':9,'y':5}])
+    graph['edges']=[edge for edge in graph['edges'] if edge['edge_id']!='xy']
+    graph['edges'].extend({'edge_id':a+b,'from_node':a,'to_node':b,'length':2,'width':1.5,
+                           'single_occupancy':(a,b)==('u','v')}
+                          for a,b in [('x','u'),('u','v'),('v','y')])
+    response=e['client'].put(BASE+'/roadmap',json=graph)
+    assert response.status_code==200,response.text
+    first,_=dispatch(e)
+    second,_=dispatch(e,'R2','west')
+    advance_clock(e,monkeypatch)
+    e['coord'].tick_traffic()
+    assert through(latest(second))==-1  # 상대가 출구 분기점 r까지 접근하는 것을 먼저 막는다.
+    plan=e['coord'].traffic.reservations.table.plans()[0]
+    assert {'al','rb'}<={s.resource for s in plan.slots if s.group_id}
+    finish(e,first)
+    finish(e,second)
+    assert first.status==second.status==JobStatus.SUCCESS
