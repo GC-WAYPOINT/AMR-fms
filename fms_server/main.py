@@ -53,6 +53,8 @@ from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
 from fms_server.api.inventory import router as inventory_router
 from fms_server.api.experiments import router as experiments_router
+from fms_server.api.training import router as training_router
+from fms_server.api.ai_management import router as ai_management_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
 from fms_server.api.users import router as users_router
@@ -64,6 +66,12 @@ from fms_server.scheduler import ScheduleStore, Scheduler
 from fms_server.events import EventLog
 from fms_server.appdb import AppDb
 from fms_server.robot_events import RobotEventRecorder
+from fms_server.training import TrainingRunStore
+from fms_server.dataset_catalog import DatasetCatalog
+from fms_server.model_registry import ModelRegistry
+from fms_server.ai_adapter import AIAdapter
+from fms_server.anomaly_monitor import AnomalyMonitor
+from fms_server.policy_tuning import PolicyTuner
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +95,11 @@ async def lifespan(app: FastAPI):
 async def _lifespan(app: FastAPI, appdb: AppDb):
     registry = SiteRegistry(settings.data_root)
     events = EventLog(settings.data_root, retention_days=settings.event_retention_days)
+    training = TrainingRunStore(appdb, events=events)
+    models = ModelRegistry(settings.ai_dir, events=events)
+    datasets = DatasetCatalog(settings.ai_dataset_dir)
+    ai = AIAdapter(timeout_ms=settings.ai_timeout_ms, events=events)
+    ai.reload(models)
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
     coordinator = SiteCoordinator(fleet, registry, mqtt, settings.public_url, robot_token=settings.robot_token)
@@ -96,6 +109,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     app.state.auth = auth
     broadcaster = FleetBroadcaster(fleet, registry)
     jobs = JobStore(settings.data_root)
+    policy_tuner = PolicyTuner(settings.data_root)
     elevator_ctl = ElevatorController(settings, events=events,
                                       lease_path=Path(settings.data_root) / "elevator_leases.json")
     door_ctl = DoorController(settings, events=events)
@@ -109,7 +123,8 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
 
     job_coordinator = JobCoordinator(fleet, registry, jobs, mqtt, elevators=elevator_store,
                                      elevator_ctl=elevator_ctl, site_coordinator=coordinator, events=events,
-                                     door_ctl=door_ctl, app_db=appdb)
+                                     door_ctl=door_ctl, app_db=appdb, ai=ai)
+    job_coordinator.assignment_policy = policy_tuner
     elevator_ctl.add_listener(job_coordinator.on_elevator_state)
     elevator_sim = (BuiltinElevatorSim(settings, elevator_store, lambda: app.state.sites)
                     if settings.elevator_sim else None)
@@ -125,16 +140,26 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
         ("battery", battery.tick), ("scheduler", scheduler.tick), ("robot-events", robot_events.tick)])
     app.state.battery, app.state.schedules, app.state.scheduler = battery, schedules, scheduler
     alerts = AlertManager(events, job_coordinator, battery=battery, elevators=elevator_store)
+    anomaly_monitor = AnomalyMonitor(
+        fleet, registry, ai, alerts, enabled=settings.ai_anomaly,
+    )
     webhooks = WebhookManager(events, settings.data_root)
     event_stream = EventStream(events)
     allocator.ticks.append(("alerts", alerts.tick))
+    allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))
     app.state.alerts, app.state.webhooks, app.state.event_stream = alerts, webhooks, event_stream
+    app.state.anomaly_monitor = anomaly_monitor
     app.state.presets = presets
     app.state.allocator = allocator
 
     app.state.settings = settings
     app.state.events = events
     app.state.db = appdb
+    app.state.training = training
+    app.state.models = models
+    app.state.datasets = datasets
+    app.state.policy_tuner = policy_tuner
+    app.state.ai = ai
     app.state.robot_events = robot_events
     app.state.sites = registry
     app.state.fleet = fleet
@@ -211,6 +236,8 @@ app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
 app.include_router(experiments_router, dependencies=_AUTH)
+app.include_router(training_router, dependencies=_AUTH)
+app.include_router(ai_management_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
 _REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

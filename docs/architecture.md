@@ -1,6 +1,6 @@
 # 개발 구조와 구현 규칙
 
-[프로젝트 시작 안내](../README.md) · [에이전트 작업 규칙](../CLAUDE.md) · [운영 제어와 관측](operations.md) · [충전과 대기 위치](charging.md) · [로드맵](roadmap.md)
+[프로젝트 시작 안내](../README.md) · [에이전트 작업 규칙](../CLAUDE.md) · [운영 제어와 관측](operations.md) · [충전과 대기 위치](charging.md) · [AI 학습·운영](ai.md) · [AI 데이터 정제](ai-dataset.md) · [로드맵](roadmap.md)
 
 구현의 세부 규칙을 모은 문서다. 설치·실행은 README, 서버 사용/API는 FMS README에서 관리한다.
 기존 설계의 검증 수치와 성능 값은 개발 당시의 관측 참고값이며 환경에 따라 달라진다.
@@ -57,11 +57,22 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - JSON 쪽 식별자는 외래키 없이 논리 참조다: `job_id` 는 `"{site_id}-J0001"` 문자열, location 은 현장 안의 이름이므로 `mission`·`container` 는 `site_id` 를 함께 가진다. 설계서 초안에서 바꾼 점은 `Data.sql` 머리말에 적었다.
 - 재시작 복원(NFR-06)은 `tests/test_appdb.py` 가 검사한다 (다시 열기, close 없이 종료, lifespan 재시작).
 
+## AI 데이터 정제
+
+- `ai/dataset.py`는 운행 폴더의 이벤트와 State를 특징 생성 전에 정제한다.
+- 무효 운행·워밍업·맵 밖 좌표·`header_id` 역행을 제외하고, 결측이나 형식 오류 행은 이유와 함께 별도로 보존한다.
+- 입력 계약과 호출 예시는 [AI 데이터 정제](ai-dataset.md)에서 관리한다.
+- `ai_adapter.py`는 모델 부재·예외·NaN·시간 초과 시 규칙값을 반환한다. 시간 초과 뒤 60초 동안 해당 종류의 차단기를 열고, 같은 대체 이유 이벤트는 분당 한 번만 기록한다.
+- `ai/checkpoint.py`와 `deploy/ai/`는 Spot VM 학습의 epoch 재개, 체크포인트 해시 검증, 결과 동기화와 정상 완료 후 자동 종료를 담당한다.
+- `training.py`는 공유 `AppDb`의 `ai_training_run` 테이블에 학습 시작·epoch 진행·선점 재개·완료를 기록한다. REST 경로는 `/api/v1/ai/training-runs`이며 스키마 원본은 `fms_server/sql/Data.sql`이다.
+- `model_registry.py`는 `models/{kind}/{name}/model_card.json`을 등록하고 채택 모델만 활성화하며 `active.json` 이력으로 롤백한다. `dataset_catalog.py`는 `datasets/{version}/manifest.json`의 운행·seed·샘플·특징 정보를 조회한다.
+- 학습·평가·ONNX 변환·운영 반영 절차는 [AI 학습·평가·운영 추론](ai.md)에서 관리한다.
+
 ## 운영 제어와 자동화
 
 - 새 주기 로직은 스레드를 만들지 않고 `allocator.py` 1초 루프의 tick 목록에 얹는다: 로봇 이벤트, 교통 안전(`task.tick_safety`), 배터리·대기 복귀(`battery.py`), 예약 실행(`scheduler.py`), 알림.
 - 현장 정지·대피 상태는 `site.json` 의 `ops` 에 있다 (`sites.py` `paused_for`/`evacuating`/`allocation_blocked`). `coordinator.py` 가 나중에 접속한 로봇에도 `PAUSE` 를 보낸다. 정지·대피는 교통 예약·승강기 임대를 풀지 않는다.
-- 배정은 `assign.py` 의 `rank_candidates` 로 후보 순서를 정하고 `dispatch` 가 가용성을 다시 검사한다. 순서만 바뀌었고 예약 규칙은 그대로다.
+- 배정은 `assign.py` 의 `rank_candidates` 로 후보 순서를 정하고 `dispatch` 가 가용성을 다시 검사한다. `route_cost.py` 의 맵별 정책이 켜지면 예상 대기를 거리 비용으로 환산해 후보·통로 순서에만 더하고, 예약·진입 허가 규칙은 그대로다.
 - 자동 충전·대기 복귀·칸 내 복구는 `JobStore.create_system` 으로 만드는 시스템 작업이다 (`Job.system`). 일반 작업과 같은 dispatch·교통·승강기 경로를 탄다. KPI·게시판·재시도에서는 구분한다.
 - 충전소·주차 지점 선택은 `charger_pool.py` 한 곳에 있다. `battery.py` 가 쓴다.
 - 승강기 임대는 `elevator_leases.json` 에 저장한다. `task._reconcile_elevator_leases` 가 시작할 때 주인 없는 임대를 놓되 "확인 필요"(칸 안 로봇) 표시는 남긴다.

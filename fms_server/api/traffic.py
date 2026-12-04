@@ -42,6 +42,8 @@ class TrafficSettings(BaseModel):
     traffic_control: Literal['ZONE', 'RESERVATION'] = 'ZONE'
     safety_margin_sec: float = Field(default=.5, ge=0, le=60)
     lookahead_nodes: int = Field(default=3, ge=1, le=5)
+    route_policy: Literal['distance', 'rule', 'ai'] | None = None   # AI 경로 비용 (FR-S-15)
+    assign_wait: bool | None = None
 
 
 def coordinator(request, site_id, map_id):
@@ -92,6 +94,9 @@ def set_traffic(site_id: str, map_id: str, body: TrafficSettings, request: Reque
             coord.traffic.set_options(site_id, map_id, **{k:getattr(body,k) for k in strategy})
         if body.conflict_pause is not None:
             coord.traffic.set_options(site_id, map_id, conflict_pause=body.conflict_pause)
+        extra = {k: getattr(body, k) for k in ('route_policy', 'assign_wait') if getattr(body, k) is not None}
+        if extra:   # 정원은 그대로 두고 선택 기능만 바꾼다 (FR-S-15)
+            coord.traffic.set_options(site_id, map_id, **extra)
         return coord.traffic.snapshot(site_id, map_id)
 
 

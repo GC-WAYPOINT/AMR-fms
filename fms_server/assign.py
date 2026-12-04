@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Callable, Optional
 
 FLOOR_PENALTY = 60.0       # 승강기 한 번 타는 비용을 주행 거리로 환산한 값 (m)
 BATTERY_WEIGHT = 0.2       # 배터리 1 % 부족당 가산 (m)
 UNREACHABLE = 1.0e6        # 거리 계산이 안 되는 후보는 뒤로 민다 (제외하지는 않는다 — 비교 격자가 거칠다)
+AI_COST = Callable[[object, object, dict], tuple[float, Optional[str]]]
 
 
 def _goal(job) -> Optional[dict]:
@@ -40,7 +41,15 @@ def eligible(job, record, assignment, policy=None) -> Optional[str]:
     return None
 
 
-def rank_candidates(job, records, registry, elevators=None, policy=None) -> tuple[list[str], Optional[str]]:
+def rank_candidates(
+    job,
+    records,
+    registry,
+    elevators=None,
+    policy=None,
+    ai_cost: Optional[AI_COST] = None,
+    weights=None,
+) -> tuple[list[str], Optional[str]]:
     """(가까운 순 robot_id 목록, 후보가 없을 때의 이유).
 
     같은 맵: 첫 목적지까지 `route.path_distances` 거리. 다른 층: 승강기 환승 수 × 벌점 + 승강장까지 거리.
@@ -49,6 +58,10 @@ def rank_candidates(job, records, registry, elevators=None, policy=None) -> tupl
     from fms_server.charger_pool import map_model
     from fms_server.route import RouteError, _find_hops, path_distances
 
+    weights = weights or {}
+    floor_penalty = float(weights.get("floor_penalty", FLOOR_PENALTY))
+    battery_weight = float(weights.get("battery_weight", BATTERY_WEIGHT))
+    wait_weight = float(weights.get("wait_weight", 1.0))
     goal = _goal(job)
     reason = None
     candidates = []
@@ -88,7 +101,7 @@ def rank_candidates(job, records, registry, elevators=None, policy=None) -> tupl
                 for r in group:
                     costs[r.robot_id] = UNREACHABLE * 2
                 continue
-            extra = FLOOR_PENALTY * len(hops)
+            extra = floor_penalty * len(hops)
             # 이 층에서 다음 층으로 가는 승강기 중 가장 가까운 승강장까지.
             landings = []
             for e in all_elevators:
@@ -104,13 +117,27 @@ def rank_candidates(job, records, registry, elevators=None, policy=None) -> tupl
                 per_landing = [d for d in per_landing if d is not None]
                 if per_landing:
                     distances = [min(d[i] for d in per_landing) for i in range(len(group))]
+        floors = 1 if map_id == goal["map_id"] else len(hops) + 1
+        assignment_by_robot = {record.robot_id: assignment for record, assignment in candidates}
         for i, r in enumerate(group):
             d = distances[i] if distances is not None else math.hypot(
                 r.state.pose.x - goal_xy[0], r.state.pose.y - goal_xy[1])
             if not math.isfinite(d):
                 d = UNREACHABLE
-            costs[r.robot_id] = d + extra + BATTERY_WEIGHT * (100.0 - r.state.battery.charge)
-    return sorted(costs, key=lambda rid: (costs[rid], rid)), None
+            base = d + extra + battery_weight * (100.0 - r.state.battery.charge)
+            if ai_cost is not None:
+                adjustment, problem = ai_cost(r, assignment_by_robot[r.robot_id], {
+                    "plan_dist_m": max(0.0, d + extra),
+                    "floors": floors,
+                })
+                if problem:
+                    reason = problem
+                    continue
+                if math.isfinite(adjustment):
+                    base += wait_weight * max(0.0, adjustment)
+            costs[r.robot_id] = base
+    ranked = sorted(costs, key=lambda rid: (costs[rid], rid))
+    return ranked, None if ranked else reason
 
 
 def _safe(fn, *args):

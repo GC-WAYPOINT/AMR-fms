@@ -1,0 +1,46 @@
+name: amr-demo
+
+services:
+  broker:
+    image: eclipse-mosquitto:2.0
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mqtt-data:/mosquitto/data
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -t '$$SYS/broker/version' -C 1 -W 3 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  fms:
+    image: ${FMS_IMAGE:?FMS_IMAGE가 필요합니다}
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      FMS_MQTT_HOST: broker
+      FMS_MQTT_PORT: "1883"
+      FMS_DATA_ROOT: /var/lib/amr-fms
+      FMS_PUBLIC_URL: ${FMS_PUBLIC_URL:?FMS_PUBLIC_URL이 필요합니다}
+      FMS_AI_DIR: /var/lib/amr-fms/models
+      FMS_AI_DATASET_DIR: /var/lib/amr-fms/datasets
+    ports:
+      - "8000:8000"
+    volumes:
+      - fms-data:/var/lib/amr-fms
+
+  robot-001:
+    image: ${ROBOT_IMAGE:?ROBOT_IMAGE가 필요합니다}
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+      fms:
+        condition: service_healthy
+    command: ["--id", "AMR-001", "--host", "broker", "--port", "1883", "--x", "0", "--y", "0", "--battery", "100", "--log-level", "INFO"]
+
+volumes:
+  fms-data:
+  mqtt-data:

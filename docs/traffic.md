@@ -201,7 +201,7 @@ FMS 는 1초마다 **wait-for 그래프**를 만든다: "로봇 A 가 B 가 가�
 | API | 용도 |
 |---|---|
 | `GET /api/v1/sites/{site}/maps/{map}/traffic` | 정원, 예약, 존 상태, 대기 작업 조회 |
-| `PUT /api/v1/sites/{site}/maps/{map}/traffic` | `{"max_moving_robots": 2}` 설정. `null`은 무제한. `{"conflict_pause": true}` 만 보내면 정원은 그대로 둔다 |
+| `PUT /api/v1/sites/{site}/maps/{map}/traffic` | `{"max_moving_robots": 2}` 설정. `null`은 무제한. `conflict_pause`, `route_policy`(`distance`/`rule`/`ai`), `assign_wait`만 보내면 정원은 그대로 둔다 |
 
 `FMS_DATA_ROOT/traffic.json`에 정원과 예약을 원자적으로 저장한다. 작업 파일의 `traffic`에는
 삽입 노드·원래 명령 대응·존 통과 순서를 저장한다. 단일 FMS 프로세스에서 코디네이터 락을 공유한다.

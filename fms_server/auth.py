@@ -37,7 +37,8 @@ _OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth
 _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
 _USER_ADMIN_PREFIX = "/api/v1/users"
 _ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX,
-                   "/api/v1/experiments")   # 실험 = 관리자 (FR-A-18)
+                   "/api/v1/experiments",                     # 실험 = 관리자 (FR-A-18)
+                   "/api/v1/ai/reload", "/api/v1/ai/models")
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
 _USER_ROLE_TO_API_ROLE = {"ADMIN": "admin", "OPERATOR": "operator", "TRAINER": "viewer"}
 
@@ -185,6 +186,8 @@ class AuthStore:
 
 
 def required_role(method: str, path: str) -> str:
+    if path.startswith("/api/v1/ai/predict/"):
+        return "viewer"
     if any(path.startswith(prefix) for prefix in _ADMIN_PREFIXES):
         return "admin"
     if method in ("GET", "HEAD", "OPTIONS"):

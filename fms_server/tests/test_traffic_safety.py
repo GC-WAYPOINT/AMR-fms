@@ -172,3 +172,17 @@ def test_conflict_option_api_keeps_limit(env):
     assert c.put("/api/v1/sites/hq/maps/f1/traffic", json={"max_moving_robots": 2}).status_code == 200
     r = c.put("/api/v1/sites/hq/maps/f1/traffic", json={"conflict_pause": True})
     assert r.status_code == 200 and r.json()["conflict_pause"] is True and r.json()["max_moving_robots"] == 2
+
+
+def test_route_policy_options_api_keeps_limit(env):
+    c = env["client"]
+    assert c.put("/api/v1/sites/hq/maps/f1/traffic", json={"max_moving_robots": 2}).status_code == 200
+    response = c.put("/api/v1/sites/hq/maps/f1/traffic", json={
+        "route_policy": "ai", "assign_wait": True,
+    })
+    assert response.status_code == 200
+    assert response.json()["max_moving_robots"] == 2
+    assert response.json()["route_policy"] == "ai"
+    assert response.json()["assign_wait"] is True
+    assert response.json()["forecast"] == []
+    assert c.put("/api/v1/sites/hq/maps/f1/traffic", json={"route_policy": "unknown"}).status_code == 422
