@@ -6,6 +6,11 @@
 직접 확인할 때는 [로드맵 로컬 확인 체크리스트](../docs/roadmap-validation.md)를 따른다.
 큰 맵의 보수적 격자 축소와 연결 복원 범위는 위 구현 문서에 명시한다.
 로드맵 저장·경로 조회는 INF-01의 공용 `fms.db`·`sql/Data.sql`·`AppDb`를 사용한다.
+비활성 로드맵은 작업 배정 시 메타데이터만 조회한다. 공유 연결과 시험·CLI 연결의 차이는
+[로드맵 경로 계획](../docs/roadmap-planning.md)에 설명한다.
+
+노드·엣지 시공간 예약(#57)과 연속 통행권(#58)의 설정·예약 조회 API는
+[시공간 예약](../docs/spatiotemporal-reservations.md)을 참고한다. 기본 교통 전략은 ZONE이다.
 
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [개발 구조](../docs/architecture.md)
 
@@ -340,5 +345,6 @@ sites/{site_id}/
 ```
 
 맵별 동시 이동 대수 제한과 점유 존의 한 대씩 통과는 [교통 제어](../docs/traffic.md)를 따른다.
-전체 경로의 중앙 예약은 제공하지 않으며, 교착은 감지·알림하되 자동 해소 범위가 좁다.
+기본 ZONE은 점유 존을 사용하며, 별도 RESERVATION 전략은 로드맵 시간창과 연속 통행권을 사용한다.
+교착은 감지·알림하되 자동 해소 범위가 좁다.
 전체 제약과 해결 기록은 [알려진 문제](../docs/known-issues.md)에 모아 둔다.

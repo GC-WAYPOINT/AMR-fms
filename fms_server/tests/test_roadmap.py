@@ -278,3 +278,64 @@ def test_shared_graph_and_business_writes_do_not_lose_rows(tmp_path, loop_map):
         assert store.load('map', 'v1') == graph
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('metadata, expected', [
+    ({}, False),
+    ({'use_for_jobs': False}, False),
+    ({'use_for_jobs': True}, True),
+    ({'use_for_jobs': 'false'}, False),
+    ({'use_for_jobs': 'true'}, True),
+])
+def test_routing_flag_preserves_default_and_boolean_parsing(tmp_path, metadata, expected):
+    import json
+    db = AppDb(tmp_path)
+    try:
+        with db.transaction() as connection:
+            connection.execute('INSERT INTO roadmap_metadata (map_id,map_version,payload) VALUES (?,?,?)',
+                               ('m', 'v1', json.dumps({'map_id': 'm', 'map_version': 'v1', **metadata})))
+        assert RoadmapStore(tmp_path, app_db=db).is_enabled_for_jobs('m', 'v1') is expected
+    finally:
+        db.close()
+
+
+def test_routing_flag_is_scoped_to_map_version(tmp_path):
+    db = AppDb(tmp_path)
+    try:
+        store = RoadmapStore(tmp_path, app_db=db)
+        graph = diamond().model_copy(update={'use_for_jobs': True})
+        store.save(graph)
+        assert store.is_enabled_for_jobs('m', 'v1')
+        assert not store.is_enabled_for_jobs('m', 'v2')
+        assert not store.is_enabled_for_jobs('other', 'v1')
+    finally:
+        db.close()
+
+
+def test_disabled_large_graph_routing_flag_reads_only_metadata(tmp_path):
+    db = AppDb(tmp_path)
+    try:
+        count = 2500
+        graph = Roadmap(map_id='large', map_version='v1',
+                        nodes=[Node(node_id=f'n{i}', x=i, y=0) for i in range(count)],
+                        edges=[Edge(edge_id=f'e{i}', from_node=f'n{i}', to_node=f'n{i+1}',
+                                    length=1, width=1) for i in range(count-1)])
+        store = RoadmapStore(tmp_path, app_db=db)
+        store.save(graph)
+        statements = []
+        with db.transaction() as connection:
+            connection.set_trace_callback(statements.append)
+        try:
+            assert not store.is_enabled_for_jobs('large', 'v1')
+        finally:
+            with db.transaction() as connection:
+                connection.set_trace_callback(None)
+        selects = [sql for sql in statements if sql.lstrip().upper().startswith('SELECT')]
+        assert len(selects) == 1
+        assert 'roadmap_metadata' in selects[0]
+        assert not any('roadmap_node' in sql or 'roadmap_edge' in sql for sql in statements)
+        assert not any('CREATE TABLE' in sql.upper() for sql in statements)
+        assert db.query('SELECT count(*) FROM roadmap_node')[0][0] == count
+        assert db.query('SELECT count(*) FROM roadmap_edge')[0][0] == count-1
+    finally:
+        db.close()

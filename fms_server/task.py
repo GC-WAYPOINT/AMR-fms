@@ -706,6 +706,8 @@ class JobCoordinator:
 
         resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
         if {r["map_id"] for r in resolved} != {assignment.map_id}:
+            if self.traffic.options(job.site_id,assignment.map_id)['traffic_control'] == 'RESERVATION':
+                raise JobError('현재 예약 전략은 단일 맵 작업을 지원합니다. 다층 작업은 ZONE을 사용하세요.')
             return self._dispatch_multi(job, target_robot, assignment.map_id, resolved)
 
         previous_robot = job.robot_id
@@ -1413,7 +1415,8 @@ class JobCoordinator:
 
     @_serialized
     def delete(self, job_id):
-        if any(v['job'] == job_id for v in self.traffic.data['leases'].values()):
+        if (any(v['job'] == job_id for v in self.traffic.data['leases'].values())
+                or any(p.job_id == job_id for p in self.traffic.reservations.table.plans())):
             raise JobError("교통 예약이 남은 작업은 삭제할 수 없습니다. 로봇의 정지·퇴장을 확인하세요.")
         self._store.delete(job_id)
 
@@ -1474,6 +1477,8 @@ class JobCoordinator:
         for job in self._store.list():
             if job.status != JobStatus.WORKING or job.plan or not job.robot_id or not job.traffic:
                 continue
+            if job.traffic.get('reservation'):
+                continue  # ZONE의 기존 재경로는 예약 사용권을 재작성하지 않는다. 예약 지연 처리는 #59 범위다.
             if job.traffic.get("rerouting") or job.reroutes >= settings.reroute_max:
                 continue
             record = self._fleet.get(job.robot_id)
