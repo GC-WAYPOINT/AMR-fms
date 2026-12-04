@@ -101,3 +101,4 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - #32는 생성 초안, 저장 API는 #33의 일부다. 수동 편집 완료 전에는 #33을 닫지 않는다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다.
 - API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
 - 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
+- 작업 배정의 활성화 확인은 `RoadmapStore.is_enabled_for_jobs()`로 메타데이터만 조회한다. 비활성/메타데이터 없음이면 전체 그래프·격자를 읽지 않는다. 서버는 공유 AppDb를 주입하며 미주입/경로 불일치의 독립 연결은 시험·CLI용이다.

@@ -47,8 +47,11 @@ def prepare(registry, job, order, map_id, state, edge_delays=None, app_db=None):
         return order, None
     store = registry.map_store(job.site_id)
     version = store.active_version(map_id)
+    roadmaps = RoadmapStore(root, app_db=app_db)
+    if not roadmaps.is_enabled_for_jobs(map_id, version):
+        return order, None
     try:
-        graph = RoadmapStore(root, app_db=app_db).load(map_id, version)
+        graph = roadmaps.load(map_id, version)
     except RoadmapNotFound:
         return order, None
     if not graph.use_for_jobs:

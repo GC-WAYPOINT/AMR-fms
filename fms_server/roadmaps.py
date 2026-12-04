@@ -20,6 +20,11 @@ class RoadmapNotFound(RoadmapError):
     pass
 
 
+class _RoutingMetadata(BaseModel):
+    """노드·엣지를 복원하지 않고 작업 적용 설정만 기존 bool 규칙으로 읽는다."""
+    use_for_jobs: bool = False
+
+
 class Node(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
     node_id: str = Field(min_length=1, max_length=128)
@@ -97,13 +102,17 @@ class RoadmapStore:
     """FR-A-08 저장 계층. Data.sql과 AppDb의 fms.db·트랜잭션을 사용한다."""
     def __init__(self, data_root: str | Path, app_db=None):
         self.path = Path(data_root) / 'fms.db'
-        # fixture가 registry를 바꾼 경우 이전 앱 DB에 쓰지 않는다.
+        # 서버는 lifespan이 연 동일 경로의 AppDb를 주입한다.
+        # 시험에서 registry를 교체한 경우에는 이전 데이터 루트의 DB를 재사용하지 않는다.
         self.app_db = (app_db if app_db is not None and
                        Path(app_db.path).resolve() == self.path.resolve() else None)
 
     @contextmanager
     def _connect(self):
-        # 서버에서는 lifespan의 단일 연결을 공유한다. 독립 시험/CLI도 같은 AppDb로 연다.
+        # 서버 경로는 주입된 AppDb의 단일 연결·락을 공유하며 새 DB를 열지 않는다.
+        # 미주입/경로 불일치 시의 독립 연결은 시험·CLI용이다. 이 경로는 호출마다
+        # AppDb를 열어 Data.sql 전체(IF NOT EXISTS)를 실행한 뒤 연결을 닫는다.
+        # 시험·CLI에서도 반복 조회한다면 같은 데이터 루트의 AppDb를 만들어 주입한다.
         owner = self.app_db or AppDb(self.path.parent)
         try:
             with owner.transaction() as db:
@@ -111,6 +120,13 @@ class RoadmapStore:
         finally:
             if self.app_db is None:
                 owner.close()
+
+    def is_enabled_for_jobs(self, map_id: str, version: str) -> bool:
+        """활성화 여부만 조회한다. 메타데이터가 없으면 기본값인 꺼짐이다."""
+        with self._connect() as db:
+            row = db.execute('SELECT payload FROM roadmap_metadata WHERE map_id=? AND map_version=?',
+                             (map_id, version)).fetchone()
+        return _RoutingMetadata.model_validate_json(row['payload']).use_for_jobs if row else False
 
     def save(self, graph: Roadmap):
         with self._connect() as db:
