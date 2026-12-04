@@ -1,8 +1,8 @@
-# 시공간 예약 (FR-S-06, #57)
+# 시공간 예약·연속 통행권 (FR-S-06/07, #57/#58)
 
 [FMS 사용법](../fms_server/README.md) · [로드맵](roadmap-planning.md) · [기존 점유 존](traffic.md)
 
-기준은 design-doc `설계서/설계서_v1.10.html`의 FR-S-06, FN-04, API-075, L-05다.
+기준은 design-doc `설계서/설계서_v1.10.html`의 FR-S-06/07, FN-04/06, API-075, L-05다.
 노드·엣지별 예상 사용 시간창을 메모리에 예약하며, 기존 ZONE을 기본값으로 유지한다.
 예약 테이블은 설계서 추적성 표의 `메모리, L-05`를 따른다. 공용 Data.sql·MQTT 계약은 변경하지 않는다.
 
@@ -19,23 +19,31 @@
 시간창은 예측이다. **시간이 지났다는 이유만으로 실제 사용권을 해제하지 않는다.**
 action duration이 없는 동작이나 실제 지연 때문에 예측보다 늦을 수 있다. 지연 창 재계산은 #59다.
 
-## 초기 전략의 실제 허가
+## 연속 통행권과 실제 해제
 
-#57은 출발 위치에서 기다리고 **전체 경로의 사용권을 확보한 뒤 출발**하는 보수적인 전략이다.
-다음 2~3노드만 확보하면서 진행하는 rolling 통행권은 #58에서 추가한다.
+#58은 다음 노드를 연속으로 확보하면서 허가를 확장한다. `lookahead_nodes`는 기본 3, 범위 1~5다.
+최초 오더는 최대 3노드만 허가하며 이후 확인된 `last_node_sequence_id + lookahead_nodes`까지
+확보한 연속 구간만 `released=true`로 바꾼다. 기존 gate 허가가 더 짧으면 그 경계를 따른다.
+노드별 허가가 실제로 늘었을 때만 `order_update_id`를 1 증가시키고 발행한다. 같은 보고나
+동일한 허가는 재발행하지 않는다. MQTT QoS 전송 처리는 기존 계층을 사용한다.
 
 - 같은 맵에서 다른 로봇이 사용권을 가진 물리 경로와 겹치면 예측 종료 시각과 관계없이 대기한다.
+- single_occupancy 통로 전체와 양끝 진출입 연결선을 함께 확보한다. 통로 방문이 반복되면 방문별로 묶는다.
 - 새 위치를 확인할 수 없거나 다른 로봇의 차체가 경로에 있으면 출발하지 않는다.
 - 기존 점유 존 gate·맵 이동 정원도 계속 적용한다. gate가 추가한 연결 구간도 보호 경로에 포함한다.
 - 실제 허가 의도를 기존 작업 JSON 스냅샷에 먼저 저장한 뒤 MQTT 오더를 발행한다.
 - 발행 성공 여부가 불명확하거나 취소·통신 두절·오류가 발생해도 사용권을 유지한다.
+- 작업 중 자원별 해제는 현재 오더의 갱신 수신 확인, 같은 맵/버전, 새 시각, 유효한 노드 ID·순번과
+  실제 차체 이탈 증거가 모두 있을 때만 한다. 통로 묶음은 전체가 이탈한 뒤 함께 해제한다.
 - 종료 작업의 새 State가 같은 맵/버전, 무오더, 정지 상태임을 확인한 뒤 사용권을 해제한다.
   그 자리에 남은 로봇의 차체는 다음 작업의 출발 검사에서 계속 고려한다.
 - 서버 재시작 때 미해제 사용권을 기존 작업 스냅샷에서 복원한다. 복원 오류이면 새 출발을 보류한다.
+- 복원한 허가는 축소하지 않으며 새 State 전에는 추가로 확장하지 않는다. #57의 이전 전체 경로
+  스냅샷도 기존 사용권을 유지한 채 복원한다. 지연 시간창 재계산(#59)은 구현 범위에 포함하지 않는다.
 
 RESERVATION은 예약 경계의 그래프 노드를 생략하지 않는다. 따라서 ZONE의 직선 중간점 축소보다
 중간 정지가 많을 수 있다. 현재 단일 맵의 이동·대기·적재·하차 작업을 지원한다. 다층 이동과 고정
-직선 도킹·주차 동작은 ZONE을 사용한다. 이 제한과 단일 사용권을 단계적으로 개선하는 작업은 별도다.
+직선 도킹·주차 동작은 ZONE을 사용한다. 이 제한을 개선하는 작업은 별도다.
 공식 로봇의 노드 사이 경로 계획·동적 장애물 회피는 그대로이며, 모든 환경의 충돌 안전을 입증한 시험은 아니다.
 
 ## 설정과 API
@@ -44,11 +52,11 @@ RESERVATION은 예약 경계의 그래프 노드를 생략하지 않는다. 따�
 해당 정책 기능과 연결할 후속 접점이며, 이 작업에서 정책 테이블이나 다른 담당자의 정책 API는 수정하지 않는다.
 
 먼저 로드맵을 생성·저장하고 `use_for_jobs=true`로 전환한다. 모든 작업과 실제 사용권을 종료한 뒤
-기존 교통 설정 API로 전환한다. 인증이 켜져 있으면 전략/안전 여유 설정은 admin만 가능하다.
+기존 교통 설정 API로 전환한다. 인증이 켜져 있으면 전략/안전 여유/선행 노드 설정은 admin만 가능하다.
 
 ```text
 PUT /api/v1/sites/{site_id}/maps/{map_id}/traffic
-{"traffic_control":"RESERVATION","safety_margin_sec":0.5}
+{"traffic_control":"RESERVATION","safety_margin_sec":0.5,"lookahead_nodes":3}
 
 PUT /api/v1/sites/{site_id}/maps/{map_id}/traffic
 {"traffic_control":"ZONE"}
@@ -67,8 +75,9 @@ RESERVATION 상태에서 로드맵 적용을 끄거나 비활성 그래프로 �
 전역 경로는 409를 반환하므로 현장 범위 경로를 사용한다.
 
 응답의 items에는 resource, kind(NODE/EDGE), robot_id, job_id, map_version, enter/exit와 예상 시각이 있다.
-`admitted`는 전체 경로 사용권 확보 여부다. 현재 `released`는 기존 gate까지 포함한 오더 전체가 허가된
-경우 true다. 부분 gate 허가는 기존 오더의 노드별 released를 확인한다. `overdue`인 미해제 자원도 숨기지 않는다.
+`admitted`는 해당 자원의 사용권 확보 의도다. `released`는 해당 자원의 진입 노드까지 기존 gate를
+포함한 오더 허가가 저장됐는지를 뜻한다. `entry_seq`/`exit_seq`는 오더 내 자원 경계이며 `grant_end`는
+저장된 허가 끝 순번이다. 차체 이탈이 확인된 자원은 제외하고 `overdue`인 미해제 자원은 숨기지 않는다.
 오더의 기존 reserved_window는 대응하는 노드의 참고 창이며 로봇의 시간 기반 제어 명령이 아니다.
 
 ## 관측 기록과 검증
@@ -78,7 +87,7 @@ RESERVATION 상태에서 로드맵 적용을 끄거나 비활성 그래프로 �
 실험 러너는 이를 실행별 L-05 파일로 수집할 수 있다. 새 스레드는 만들지 않는다.
 
 ```bash
-.venv/bin/python -m pytest -q fms_server/tests/test_reservations.py fms_server/tests/test_reservation_strategy.py
+.venv/bin/python -m pytest -q fms_server/tests/test_reservations.py fms_server/tests/test_reservation_strategy.py fms_server/tests/test_rolling_permissions.py
 .venv/bin/python -m pytest -q fms_server/tests
 ```
 
@@ -87,11 +96,11 @@ RESERVATION 상태에서 로드맵 적용을 끄거나 비활성 그래프로 �
 발행·취소·오래된 보고·다른 맵 보고의 사용권 유지, 재시작 복원, gate 우회 구간, API 권한을 확인한다.
 실주행은 공식 AMR-simulator 원본과 공식 맵에서 별도로 확인하고 사용 버전·작업 ID·결과를 기록한다.
 
-최종 구현 코드 `7eb2942`에서 전체 pytest **468 passed (기존 437 + 신규 31)**, 실패·skip 0,
+#57의 초기 전체 경로 허가 코드 `7eb2942`에서 전체 pytest **468 passed (기존 437 + 신규 31)**, 실패·skip 0,
 1229.24초였다. 시험 전후 소스 해시가 같았으며 이후 변경은 검증 문서뿐이다.
 기존 Starlette/httpx 사용 중단 예고 경고 1건이 남아 있다.
 
-### 공식 hall 실주행 (2026-12-04)
+### #57 초기 전체 경로 허가의 공식 hall 실주행 (2026-12-04)
 
 FMS `7eb2942`, 공식 AMR-simulator `e1aec86` 원본으로 확인했다. 시뮬레이터 소스는 변경하지 않았다.
 공식 `maps/hall`을 격리 현장 fr-s06-check에 등록했으며 맵 버전은 `dec320e691fd`다.

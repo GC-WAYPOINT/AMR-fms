@@ -85,7 +85,7 @@ def prepare(registry, job, order, map_id, state, edge_delays=None, app_db=None, 
                                 length=math.hypot(target.x-pose.x, target.y-pose.y), width=state.width))
         return key
 
-    nodes, sources, paths = [], {}, []
+    nodes, sources, paths, path_orders = [], {}, [], []
     previous = state.pose
     for original in order.nodes:
         action = original.action
@@ -100,6 +100,7 @@ def prepare(registry, job, order, map_id, state, edge_delays=None, app_db=None, 
         end_id = attach(target, f'goal-{original.sequence_id}')
         path = Planner(graph).plan(map_id, start_id, end_id, robot_width=state.width, edge_delays=edge_delays)
         paths.append(path)
+        path_ids = [None]*len(path)
         # 전체 A* 경로는 paths에 남기고, 전송할 이동 경유점만 줄인다.
         points = [previous, *(poses[n] for n in path[1:-1]), target]
         indices = range(1, len(points)-1) if full_path else _waypoint_indices(points, model, free)[1:-1]
@@ -113,8 +114,12 @@ def prepare(registry, job, order, map_id, state, edge_delays=None, app_db=None, 
             seq = len(nodes)
             nodes.append(OrderNode(node_id=f'{order.order_id}-roadmap-{seq}', sequence_id=seq, released=True,
                                    position=Pose(x=n.x, y=n.y, theta=heading)))
+            if full_path and index+1 < len(path)-1:
+                path_ids[index+1] = nodes[-1].node_id
         seq = len(nodes)
         nodes.append(original.model_copy(update={'sequence_id': seq}, deep=True))
+        path_ids[-1] = nodes[-1].node_id
+        path_orders.append(path_ids)
         sources[seq] = original.sequence_id
         previous = target if target is not goal else goal
         if action and action.action_type == ActionType.STRAIGHT:
@@ -123,4 +128,5 @@ def prepare(registry, job, order, map_id, state, edge_delays=None, app_db=None, 
     result = {'sources': sources, 'paths': paths, 'version': version}
     if full_path:
         result['graph'] = graph  # 내부 예약 계산용. 작업 JSON에는 그래프 전체를 복사하지 않는다.
+        result['path_order_nodes'] = path_orders
     return order.model_copy(update={'nodes': nodes}), result

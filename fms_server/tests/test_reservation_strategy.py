@@ -11,7 +11,7 @@ from fms_server.tests.test_traffic import env  # noqa: F401
 BASE = '/api/v1/sites/hq/maps/f1'
 
 
-def enable(e):
+def enable(e, lookahead=3):
     points = {'a':(3,3),'l':(3,5),'x':(5,5),'y':(11,5),'r':(13,5),
               'b':(13,3),'c':(13,7),'d':(3,7)}
     pairs = [('a','l'),('l','x'),('x','y'),('y','r'),('r','b'),('c','r'),('l','d')]
@@ -23,7 +23,7 @@ def enable(e):
                  locations={'east':'b','west':'d'})
     response = e['client'].put(BASE+'/roadmap',json=graph)
     assert response.status_code == 200, response.text
-    response = e['client'].put(BASE+'/traffic',json={'traffic_control':'RESERVATION'})
+    response = e['client'].put(BASE+'/traffic',json={'traffic_control':'RESERVATION','lookahead_nodes':lookahead})
     assert response.status_code == 200, response.text
 
 
@@ -40,7 +40,10 @@ def advance_clock(e, monkeypatch):
 
 def finish(e, job):
     order = Order.model_validate(job.order_snapshot)
-    for index,node in enumerate(order.nodes):
+    for index in range(len(order.nodes)):
+        order = Order.model_validate(job.order_snapshot)
+        node = order.nodes[index]
+        assert node.released, '미허가 노드를 통과한 가짜 보고를 만들지 않습니다.'
         e['report'](job.robot_id,node.position.x,node.position.y,order=order,node=index)
     last = order.nodes[-1].position
     e['report'](job.robot_id,last.x,last.y)
@@ -55,7 +58,7 @@ def test_api_default_selection_read_only_snapshot_and_preserved_floor_limit(env)
     enable(e)
     assert e['client'].get(BASE+'/traffic').json()['max_moving_robots'] == 2
     job, order = dispatch(e)
-    assert all(n.released for n in order.nodes)
+    assert [n.released for n in order.nodes] == [i<3 for i in range(len(order.nodes))]
     assert len(order.nodes) > 3  # 예약 자원 경계는 직선 중간점 축소로 없애지 않는다.
     assert all(n.reserved_window is not None for n in order.nodes)
     before = e['coord'].traffic.reservations.table.plans()
@@ -90,7 +93,7 @@ def test_waiting_robot_is_not_released_by_clock_expiry_and_can_depart_after_real
     finish(e,first)
     assert first.status == JobStatus.SUCCESS
     latest = Order.model_validate(second.order_snapshot)
-    assert all(n.released for n in latest.nodes)
+    assert [n.released for n in latest.nodes] == [i<3 for i in range(len(latest.nodes))]
     assert latest.order_update_id > waiting.order_update_id
     finish(e,second)
     assert second.status == JobStatus.SUCCESS and second.done_commands == 1
@@ -194,7 +197,9 @@ def test_reservation_strategy_preserves_existing_gate_permissions_and_covers_the
     assert any(not n.released for n in order.nodes)
     assert any(s.resource.startswith('gate-segment:') for s in e['coord'].traffic.reservations.table.plans()[0].slots)
     items = e['client'].get(BASE+'/traffic/reservations').json()['items']
-    assert items and all(i['admitted'] and not i['released'] for i in items)
+    assert items and any(i['admitted'] for i in items) and any(not i['released'] for i in items)
+    through = max(n.sequence_id for n in order.nodes if n.released)
+    assert all(not i['released'] or i['entry_seq']<=through for i in items)
 
 
 def test_strategy_selection_requires_admin_and_snapshot_can_be_read_by_operator(env):
@@ -243,4 +248,4 @@ def test_restart_between_permission_save_and_assigned_save_keeps_same_order(env)
     assert job.order_id == order.order_id
     e['coord'].tick_traffic()
     assert job.order_id == order.order_id
-    assert all(n['released'] for n in job.order_snapshot['nodes'])
+    assert [n['released'] for n in job.order_snapshot['nodes']] == [n.released for n in order.nodes]

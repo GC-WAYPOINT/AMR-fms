@@ -635,7 +635,7 @@ class TrafficController:
 
     def options(self, site, map_id):
         """맵별 선택 기능. conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔)."""
-        return dict({"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5},
+        return dict({"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5,"lookahead_nodes":3},
                     **self.data["options"].get(self.key(site, map_id), {}))
 
     def set_options(self, site, map_id, **options):
@@ -676,6 +676,7 @@ class TrafficController:
                 "conflict_pause": self.options(site, map_id)["conflict_pause"],
                 "traffic_control": self.options(site, map_id)["traffic_control"],
                 "safety_margin_sec": self.options(site, map_id)["safety_margin_sec"],
+                "lookahead_nodes": self.options(site,map_id)["lookahead_nodes"],
                 "deadlocks": [d for d in analysis["deadlocks"] if set(d["robots"]) & on_map],
                 "stalls": [s for s in analysis["stalls"] if s["robot_id"] in on_map],
                 "conflicts": [c for c in analysis["conflicts"] if set(c["robots"]) & on_map],
@@ -1212,7 +1213,7 @@ class TrafficController:
             self.set_waiting(job, "맵·위치 확인 대기", phase="map")
             return None
         order = Order.model_validate(job.order_snapshot)
-        if not self.reservations.allow(job):
+        if not self.reservations.ready(job):
             return None
         if self.limit(job.site_id, t["map_id"]) is not None and self._yield_floor_at_automatic_zone(job, order, s):
             return None
@@ -1328,11 +1329,14 @@ class TrafficController:
             break
         else:
             self.set_waiting(job, None)
+        through = self.reservations.limit(job,order,s,through)
         changed = False
         for n in order.nodes:
             if n.sequence_id <= through and not n.released:
                 n.released, changed = True, True
         if not changed:
+            if t.get('reservation'):
+                return None  # 같은 허가를 State마다 재발행하지 않는다. MQTT QoS 전송은 기존 계층이 담당한다.
             if s.order_id == order.order_id and s.order_update_id < order.order_update_id:
                 # 기존 오더의 미수신 갱신만 재전송한다. 신규 오더·다른 로봇 재배정은 하지 않는다.
                 return order

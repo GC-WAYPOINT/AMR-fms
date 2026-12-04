@@ -41,6 +41,7 @@ class TrafficSettings(BaseModel):
     conflict_pause: bool | None = None   # 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (실험, 기본 끔)
     traffic_control: Literal['ZONE', 'RESERVATION'] = 'ZONE'
     safety_margin_sec: float = Field(default=.5, ge=0, le=60)
+    lookahead_nodes: int = Field(default=3, ge=1, le=5)
 
 
 def coordinator(request, site_id, map_id):
@@ -63,7 +64,7 @@ def set_traffic(site_id: str, map_id: str, body: TrafficSettings, request: Reque
     coord = coordinator(request, site_id, map_id)
     with coord.lock:
         fields = body.model_fields_set
-        strategy = fields & {'traffic_control', 'safety_margin_sec'}
+        strategy = fields & {'traffic_control', 'safety_margin_sec', 'lookahead_nodes'}
         if strategy:
             if getattr(request.app.state.settings, 'auth', False) and request.state.api_key['role'] != 'admin':
                 raise HTTPException(403, '예약 전략 설정은 admin 권한이 필요합니다.')
