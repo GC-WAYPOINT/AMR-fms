@@ -1,17 +1,80 @@
+import { useCallback, useEffect, useState } from 'react'
+import LoginPage from './LoginPage.jsx'
+import { clearSession, getStoredUser, storeSession } from './api.js'
 import './App.css'
 
+function currentRoute() {
+  return window.location.hash.slice(1).split('?')[0] || '/'
+}
+
+function navigate(route) {
+  window.location.hash = route
+}
+
 function App() {
+  const [route, setRoute] = useState(currentRoute)
+  const [user, setUser] = useState(getStoredUser)
+
+  useEffect(() => {
+    const updateRoute = () => setRoute(currentRoute())
+    window.addEventListener('hashchange', updateRoute)
+    if (!user && route !== '/login') navigate('/login')
+    return () => window.removeEventListener('hashchange', updateRoute)
+  }, [route, user])
+
+  const onLogin = useCallback((session) => {
+    storeSession(session)
+    setUser(session.user)
+    navigate('/')
+  }, [])
+
+  const onLogout = useCallback(() => {
+    clearSession()
+    setUser(null)
+    navigate('/login')
+  }, [])
+
+  if (route === '/login') return <LoginPage onLogin={onLogin} />
+
   return (
-    <main className="screen">
-      <p className="eyebrow">AMR · FMS</p>
-      <h1>신규 화면 기본 구성</h1>
-      <p className="description">
-        React 기반 신규 화면의 진입점입니다. 기능 화면은 후속 작업에서 추가합니다.
-      </p>
-      <a className="back-link" href="/">
-        기존 관제 화면으로 돌아가기
-      </a>
-    </main>
+    <Shell user={user} onLogout={onLogout}>
+      <HomePage user={user} />
+    </Shell>
+  )
+}
+
+function Shell({ user, onLogout, children }) {
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="#/">
+          <span className="brand-mark">F</span>
+          <span>WAYPOINT <strong>FMS</strong></span>
+        </a>
+        <nav className="main-nav" aria-label="주 메뉴">
+          <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
+        </nav>
+        <div className="account-menu">
+          <span className="account-name">{user?.name || user?.login_id}</span>
+          <span className="role-pill">{user?.role}</span>
+          <button className="button button-quiet" onClick={onLogout}>로그아웃</button>
+        </div>
+      </header>
+      <main className="page-content">{children}</main>
+    </div>
+  )
+}
+
+function HomePage({ user }) {
+  return (
+    <section className="welcome-panel">
+      <div>
+        <p className="eyebrow">WORKSPACE</p>
+        <h1>안녕하세요, {user?.name || user?.login_id}님</h1>
+        <p>로그인되었습니다. 관제와 맵 편집은 기존 화면에서 계속 이용할 수 있습니다.</p>
+        <a className="button button-primary" href="/">기존 관제 화면 열기</a>
+      </div>
+    </section>
   )
 }
 

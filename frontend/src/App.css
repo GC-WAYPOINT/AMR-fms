@@ -1,31 +1,238 @@
-.screen {
-  width: min(100% - 2rem, 42rem);
-  margin: auto;
-  padding: 3rem 0;
+.app-shell {
+  min-height: 100vh;
+}
+
+.topbar {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  min-height: 72px;
+  align-items: center;
+  gap: 2.5rem;
+  padding: 0 clamp(1.25rem, 5vw, 4.5rem);
+  border-bottom: 1px solid var(--line);
+  background: rgb(255 255 255 / 94%);
+  backdrop-filter: blur(12px);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--ink);
+  font-size: 0.91rem;
+  font-weight: 750;
+  letter-spacing: 0.035em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.brand strong {
+  color: var(--blue);
+}
+
+.brand-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--blue);
+  color: white;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.main-nav {
+  display: flex;
+  height: 72px;
+  align-items: stretch;
+  gap: 1.8rem;
+}
+
+.main-nav a {
+  display: flex;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.main-nav a[aria-current="page"] {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.account-menu {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin-left: auto;
+}
+
+.account-name {
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: #eaf1fa;
+  color: #355b8a;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 0.3rem 0.6rem;
+  white-space: nowrap;
+}
+
+.button {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 650;
+  text-decoration: none;
+  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.button:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+.button-primary {
+  background: var(--blue);
+  color: white;
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--blue-dark);
+}
+
+.button-secondary {
+  border-color: var(--line);
+  background: white;
+  color: var(--ink);
+}
+
+.button-secondary:hover:not(:disabled),
+.button-quiet:hover:not(:disabled) {
+  background: #f1f4f8;
+}
+
+.button-quiet {
+  min-height: 34px;
+  padding: 0.4rem 0.55rem;
+  background: transparent;
+  color: var(--muted);
 }
 
 .eyebrow {
-  color: #536273;
-  font-size: 0.8rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  margin: 0 0 0.55rem;
+  color: var(--blue);
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.13em;
 }
 
-h1 {
+.page-content {
+  width: min(1120px, calc(100% - 3rem));
+  margin: 0 auto;
+  padding: clamp(2rem, 5vw, 4rem) 0;
+}
+
+.welcome-panel {
+  display: grid;
+  min-height: 300px;
+  align-items: center;
+  padding: clamp(2rem, 5vw, 4.2rem);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: linear-gradient(120deg, #fff 60%, #eff6fd);
+  box-shadow: var(--shadow);
+}
+
+.welcome-panel h1 {
   margin: 0;
-  color: #17212b;
-  font-size: clamp(2rem, 6vw, 3rem);
+  color: var(--ink);
+  font-size: clamp(1.8rem, 4vw, 2.55rem);
+  letter-spacing: -0.045em;
 }
 
-.description {
-  color: #536273;
-  line-height: 1.6;
+.welcome-panel p:not(.eyebrow) {
+  margin: 0.85rem 0 1.5rem;
+  color: var(--muted);
+  line-height: 1.7;
 }
 
-.back-link {
-  display: inline-block;
-  margin-top: 1rem;
-  color: #075985;
-  font-weight: 600;
-  text-underline-offset: 0.2em;
+.feedback {
+  margin: 0;
+  padding: 0.8rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.feedback.error {
+  border-color: #f2cece;
+  background: #fff4f3;
+  color: #a53b3b;
+}
+
+.feedback.success {
+  border-color: #cce8d7;
+  background: #f1fbf4;
+  color: #286d45;
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    min-height: 64px;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .main-nav {
+    order: 3;
+    width: 100%;
+    height: 36px;
+    gap: 1.25rem;
+  }
+
+  .account-menu {
+    gap: 0.35rem;
+  }
+
+  .account-name {
+    display: none;
+  }
+
+  .page-content {
+    width: min(100% - 1.5rem, 1120px);
+    padding: 1.5rem 0;
+  }
+
+  .welcome-panel {
+    min-height: 250px;
+    padding: 1.5rem;
+  }
 }
