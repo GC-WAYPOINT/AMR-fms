@@ -16,7 +16,8 @@
 --   관리자 시드 INSERT 제거 : 해시 자리 표시자('$2b$12$<설치 시 생성>')로는 로그인할 수 없다. 계정 생성은 사용자 관리 기능에서 한다.
 --   시각 컬럼(*_at, locked_until) DATETIME → REAL : UTC 기준 Unix epoch 초(소수 = 밀리초 이하). events.db 의 ts 와 같은 단위라
 --                            이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 기본값은 (julianday('now') - 2440587.5) * 86400.0
---                            (unixepoch('subsec') 과 같은 값, sqlite 3.42 미만에서도 동작). 화면 표시 때만 현지 시각으로 바꾼다.
+--                            (unixepoch('subsec') 과 같은 값, sqlite 3.42 미만에서도 동작).
+--                            REST 응답의 *_at 은 기존 API(jobs·locations)처럼 ISO 8601 UTC 문자열로 바꿔 내보낸다 (appdb.iso).
 --   updated_at             : 행을 UPDATE 하면 트리거(trg_<테이블>_updated_at)가 현재 시각으로 바꾼다.
 --                            쓰는 쪽이 updated_at 을 직접 넣으면 그 값을 그대로 둔다.
 --

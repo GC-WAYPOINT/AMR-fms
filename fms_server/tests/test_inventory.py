@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -172,6 +174,8 @@ def test_api_items_and_containers(client):
     c = client
     r = c.post("/api/v1/items", json={"item_code": "BOLT-M8", "name": "볼트 M8"})
     assert r.status_code == 201 and r.json()["item_code"] == "BOLT-M8"
+    created = datetime.fromisoformat(r.json()["created_at"])   # 기존 REST 처럼 ISO 8601 UTC
+    assert created.utcoffset() == timedelta(0) and abs(created.timestamp() - time.time()) < 60
     assert c.post("/api/v1/items", json={"item_code": "BOLT-M8", "name": "x"}).status_code == 409
     assert c.post("/api/v1/items", json={"item_code": "", "name": "x"}).status_code == 422
 
@@ -190,10 +194,18 @@ def test_api_items_and_containers(client):
     assert ok.status_code == 201 and ok.json() == {"count": 2}
     page = c.get("/api/v1/sites/hq/containers", params={"status": "STORED"}).json()
     assert page["total"] == 1 and page["items"][0]["container_id"] == "BOX-1"
+    first = page["items"][0]
+    assert datetime.fromisoformat(first["updated_at"]).utcoffset() == timedelta(0)
+    assert first["created_at"] == first["updated_at"]
     stock = c.get("/api/v1/items", params={"with_stock": "true", "site_id": "hq"}).json()["items"]
     assert stock[0]["stored"] == 5
 
     assert c.get("/api/v1/sites/nope/containers").status_code == 404
+    assert c.get("/api/v1/items", params={"with_stock": "true", "site_id": "nope"}).status_code == 404
+    for qty in (True, "3", 1.0):   # 정수로 바꿔 받지 않는다
+        r = c.post("/api/v1/sites/hq/containers", json={"containers": [
+            {"container_id": "BOX-Q", "item_code": "BOLT-M8", "qty": qty, "location": "S3"}]})
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "qty", (qty, r.text)
     assert c.post("/api/v1/sites/nope/containers", json={"containers": []}).status_code == 404
     assert c.post("/api/v1/sites/hq/containers", json={"containers": []}).status_code == 422
     assert c.get("/api/v1/sites/hq/containers", params={"size": 0}).status_code == 422

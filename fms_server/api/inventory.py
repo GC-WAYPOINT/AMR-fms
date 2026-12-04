@@ -6,6 +6,7 @@
     POST /api/v1/sites/{site_id}/containers          {containers: [{container_id, item_code?, qty, location}]}
                                                      201 {count}. 틀린 행이 있으면 전체 취소, 422 {errors: [{row, container_id, reason}]}
 
+시각(`created_at`·`updated_at`)은 기존 REST 처럼 ISO 8601 UTC 문자열로 응답한다 (DB 는 epoch 초).
 자재 코드는 전역, 컨테이너는 현장 데이터라 설계서의 `/containers` 를 현장 경로 아래에 둔다.
 """
 from __future__ import annotations
@@ -13,8 +14,9 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
+from fms_server.appdb import iso
 from fms_server.inventory import ContainerRow, InventoryConflict, InventoryError, InventoryRowsError, InventoryStore
 from fms_server.sites import SiteError, SiteNotFound
 
@@ -29,7 +31,7 @@ class CreateItemRequest(BaseModel):
 class ContainerIn(BaseModel):
     container_id: str
     item_code: Optional[str] = None
-    qty: int = 0
+    qty: StrictInt = 0   # true·"3" 같은 값을 정수로 바꿔 받지 않는다
     location: str
 
 
@@ -49,6 +51,14 @@ def _raise(exc: InventoryError):
     raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
+def _out(row: dict) -> dict:
+    """DB 의 epoch 시각을 기존 REST 규약대로 ISO 8601 UTC 문자열로 바꾼다."""
+    for key in ("created_at", "updated_at"):
+        if key in row:
+            row[key] = iso(row[key])
+    return row
+
+
 def _location_types(request: Request, site_id: str) -> dict[str, str]:
     try:
         store = request.app.state.sites.location_store(site_id)
@@ -61,13 +71,16 @@ def _location_types(request: Request, site_id: str) -> dict[str, str]:
 
 @router.get("/items")
 def list_items(request: Request, with_stock: bool = False, site_id: Optional[str] = None):
-    return {"items": _inventory(request).list_items(with_stock=with_stock, site_id=site_id)}
+    if site_id is not None:
+        _location_types(request, site_id)   # 없는 현장이면 404 (수량 0 으로 오해하지 않게)
+    items = _inventory(request).list_items(with_stock=with_stock, site_id=site_id)
+    return {"items": [_out(i) for i in items]}
 
 
 @router.post("/items", status_code=201)
 def create_item(request: Request, body: CreateItemRequest):
     try:
-        return _inventory(request).create_item(body.item_code, body.name)
+        return _out(_inventory(request).create_item(body.item_code, body.name))
     except InventoryError as exc:
         _raise(exc)
 
@@ -79,11 +92,13 @@ def list_containers(request: Request, site_id: str, page: int = 1, size: int = 2
                     locked: Optional[bool] = None):
     _location_types(request, site_id)   # 없는 현장이면 404
     try:
-        return _inventory(request).list_containers(
+        page_ = _inventory(request).list_containers(
             site_id, page=page, size=size, item_code=item_code, location_id=location_id,
             robot_id=robot_id, status=status, locked=locked)
     except InventoryError as exc:
         _raise(exc)
+    page_["items"] = [_out(r) for r in page_["items"]]
+    return page_
 
 
 @router.post("/sites/{site_id}/containers", status_code=201)

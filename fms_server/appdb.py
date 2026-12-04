@@ -9,7 +9,8 @@
 - 스키마: 열 때마다 `Data.sql` 을 실행한다 (`IF NOT EXISTS` 라 기존 데이터는 그대로).
   버전은 `PRAGMA user_version` 에 적고, 이 코드보다 새 버전 파일이면 열지 않는다.
 - 시각: 모든 시각 컬럼은 UTC Unix epoch 초(REAL)다. `events.db` 의 `ts` 와 같은 단위다 (`now()`).
-  `updated_at` 은 UPDATE 때 트리거가 갱신한다.
+  `updated_at` 은 UPDATE 때 트리거가 갱신한다. REST 응답의 `*_at` 은 기존 API 처럼 ISO 8601 UTC 문자열로
+  내보낸다 (`iso()`). DB 는 epoch, API 는 ISO 다.
 - 쓰기는 `transaction()` 안에서 한다. 예외가 나면 전부 되돌린다.
 
 JSON 쪽 식별자(job_id, location 이름, map_id, robot_id)는 다른 저장소라 외래키를 걸지 않는다 (논리 참조).
@@ -22,8 +23,9 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Iterator, Optional, Sequence
 
 log = logging.getLogger("fms.appdb")
 
@@ -41,6 +43,11 @@ _TIME_COLUMN = re.compile(r"(_at|locked_until)$")
 def now() -> float:
     """업무 DB 에 넣을 현재 시각 (UTC epoch 초). DEFAULT 와 같은 기준이다."""
     return time.time()
+
+
+def iso(epoch: Optional[float]) -> Optional[str]:
+    """DB 의 epoch 초를 REST 응답용 ISO 8601 UTC 문자열로 (jobs·locations 의 `*_at` 과 같은 형식)."""
+    return None if epoch is None else datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
 class AppDbError(RuntimeError):
