@@ -72,9 +72,19 @@ log = logging.getLogger("fms.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 새 데이터(사용자·미션·재고 …)용 fms.db. 아래 초기화가 중간에 실패해도 닫히도록 바깥에서 연다.
+    appdb = AppDb(settings.data_root)
+    try:
+        async with _lifespan(app, appdb):
+            yield
+    finally:
+        appdb.close()
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI, appdb: AppDb):
     registry = SiteRegistry(settings.data_root)
     events = EventLog(settings.data_root, retention_days=settings.event_retention_days)
-    appdb = AppDb(settings.data_root)   # 새 데이터(사용자·미션·재고 …)용 fms.db
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
     coordinator = SiteCoordinator(fleet, registry, mqtt, settings.public_url, robot_token=settings.robot_token)
@@ -172,7 +182,6 @@ async def lifespan(app: FastAPI):
         robot_events.stop()
         events.record("server.stop")
         events.stop()
-        appdb.close()
         log.info("FMS 서버 종료")
 
 
