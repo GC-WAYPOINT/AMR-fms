@@ -51,6 +51,7 @@ from fms_server.task import JobCoordinator, JobStore
 from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
+from fms_server.api.inventory import router as inventory_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
 from fms_server.alerts import AlertManager
@@ -71,9 +72,19 @@ log = logging.getLogger("fms.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 새 데이터(사용자·미션·재고 …)용 fms.db. 아래 초기화가 중간에 실패해도 닫히도록 바깥에서 연다.
+    appdb = AppDb(settings.data_root)
+    try:
+        async with _lifespan(app, appdb):
+            yield
+    finally:
+        appdb.close()
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI, appdb: AppDb):
     registry = SiteRegistry(settings.data_root)
     events = EventLog(settings.data_root, retention_days=settings.event_retention_days)
-    appdb = AppDb(settings.data_root)   # 새 데이터(사용자·미션·재고 …)용 fms.db
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
     coordinator = SiteCoordinator(fleet, registry, mqtt, settings.public_url, robot_token=settings.robot_token)
@@ -171,7 +182,6 @@ async def lifespan(app: FastAPI):
         robot_events.stop()
         events.record("server.stop")
         events.stop()
-        appdb.close()
         log.info("FMS 서버 종료")
 
 
@@ -196,6 +206,7 @@ app.include_router(ops_router, dependencies=_AUTH)
 app.include_router(observe_router, dependencies=_AUTH)
 app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
+app.include_router(inventory_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
 app.mount("/static", StaticFiles(directory=_ADMIN_HTML.parent), name="static")

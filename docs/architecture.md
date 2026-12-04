@@ -48,8 +48,10 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 
 - 팀 결정(MySQL 미사용)에 따라 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 `appdb.py` 의 `AppDb` 가 여는 `{FMS_DATA_ROOT}/fms.db`(sqlite3, WAL)에 둔다. 기존 JSON 파일과 `events.db` 는 그대로다.
 - 스키마 원본은 `fms_server/sql/Data.sql`(산출물 Data.sql, 21개 테이블)이다. 서버가 시작할 때마다 이 파일을 실행한다 (`IF NOT EXISTS`). 버전은 `PRAGMA user_version` 에 적고, 서버보다 새 버전 파일이면 시작하지 않는다.
+- 시각 컬럼(`*_at`, `locked_until`)은 모두 UTC Unix epoch 초(REAL)다. `events.db` 의 `ts` 와 같은 단위라 이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 코드에서 넣을 때는 `appdb.now()` 를 쓴다. REST 응답의 `*_at` 은 기존 API(jobs·locations)처럼 ISO 8601 UTC 문자열로 바꿔 내보낸다 (`appdb.iso()`). DB 는 epoch, API 는 ISO 다. `updated_at` 은 UPDATE 때 트리거가 갱신한다 (직접 넣은 값은 그대로 둔다).
+- 스키마를 바꿔 기존 파일 변환이 필요하면 `SCHEMA_VERSION` 을 올리고 `_open` 에 변환 단계를 더한다. v1(#119, 시각 TEXT) → v2 는 `_migrate_v1` 이 데이터를 보존하며 바꾼다.
 - 보존 기간으로 지우는 `events.db` 와 섞지 않으려고 파일을 나눴다. 연결은 하나를 RLock 으로 나눠 쓴다 (단일 프로세스·worker 1개 전제). `foreign_keys` 는 연결마다 켠다.
-- lifespan 이 열어 `app.state.db` 에 싣고 종료 때 닫는다. 쓰기는 `with db.transaction() as c:` 로 하고 예외가 나면 전부 되돌린다. 읽기는 `db.query(sql, params)`.
+- lifespan 이 열어 `app.state.db` 에 싣고 종료 때 닫는다 (초기화가 중간에 실패해도 닫힌다). 쓰기는 `with db.transaction() as c:` 로 하고 예외가 나면 전부 되돌린다. 읽기는 `db.query(sql, params)`.
 - 로드맵 API와 작업 경로 계획도 같은 `AppDb`를 주입받는다. `roadmap_node`·`roadmap_edge`는 #119의 컬럼을 유지하고, FR-A-08의 보조 설정을 `roadmap_metadata`에 저장한다.
 - JSON 쪽 식별자는 외래키 없이 논리 참조다: `job_id` 는 `"{site_id}-J0001"` 문자열, location 은 현장 안의 이름이므로 `mission`·`container` 는 `site_id` 를 함께 가진다. 설계서 초안에서 바꾼 점은 `Data.sql` 머리말에 적었다.
 - 재시작 복원(NFR-06)은 `tests/test_appdb.py` 가 검사한다 (다시 열기, close 없이 종료, lifespan 재시작).
