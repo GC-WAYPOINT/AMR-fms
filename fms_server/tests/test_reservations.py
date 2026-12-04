@@ -167,3 +167,40 @@ def test_invalid_recovered_window_is_rejected_and_overdue_pending_is_visible():
         Reservation.restore(data)
     items = table.items('hq','hall',now=10000)
     assert items and all(i['overdue'] and not i['released'] for i in items)
+
+
+def test_repeated_corridor_visits_have_separate_entry_and_exit_groups():
+    g=graph(single=True)
+    resources=slots(g,path=('a','b','c','d','c','b','a'))
+    groups={s.group_id for s in resources if s.group_id}
+    assert len(groups)==2
+    # 각 방문은 통로 전체와 그 방문의 출구 연결선을 포함한다.
+    for group in groups:
+        members=[s for s in resources if s.group_id==group]
+        assert {s.resource for s in members}>={'ab','bc','cd'}
+        assert len({(s.sequence,s.path_end) for s in members})==1
+
+
+def test_permission_state_is_monotone_and_passed_resources_are_removed_from_live_snapshot():
+    from dataclasses import replace
+    resources=tuple(replace(s,entry_seq=max(0,s.sequence-1),exit_seq=s.sequence) for s in slots())
+    table=ReservationTable()
+    plan=reserve(table,resources,lookahead_nodes=3)
+    plan=table.grant(plan.order_id,1,{0,1})
+    with pytest.raises(ReservationError):
+        table.grant(plan.order_id,0,{0})
+    plan=table.progress(plan.order_id,0,101.,{0})
+    assert 0 in plan.cleared_slots and 0 not in plan.held_indices
+    assert all(row['slot_index']!=0 for row in table.items('hq','hall',now=102.))
+    assert Reservation.restore(json.loads(json.dumps(plan.snapshot())))==plan
+    with pytest.raises(ReservationError):
+        table.grant(plan.order_id,2,{0})
+
+
+def test_partial_permissions_cannot_be_restored_without_order_resource_mapping():
+    table=ReservationTable()
+    plan=reserve(table,slots())
+    data=plan.snapshot()
+    data['lookahead_nodes']=3
+    with pytest.raises(ReservationError):
+        Reservation.restore(data)

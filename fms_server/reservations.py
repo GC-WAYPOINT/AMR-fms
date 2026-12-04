@@ -1,4 +1,4 @@
-"""FR-S-06: 메모리 자원 시간표. 시간창 만료는 실제 점유 해제의 증거가 아니다.
+"""FR-S-06/07: 메모리 자원 시간표와 통행권 상태. 시각 만료는 해제 증거가 아니다.
 
 계획 계산/원자적 저장만 담당한다. 실제 허가·해제는 reservation_strategy가 새 State로 판단한다.
 단위는 epoch 초이며 시간창은 [enter, exit)이다. SQL이나 별도 주기 스레드는 만들지 않는다.
@@ -36,6 +36,10 @@ class ResourceSlot:
     # 같은 두 끝점을 갖는 반대 방향 엣지와 단일 점유 통로 전체도 같은 자원으로 판정한다.
     conflict_key: str
     geometry: tuple[tuple[float, float], ...]
+    path_end: int | None = None
+    group_id: str | None = None
+    entry_seq: int | None = None
+    exit_seq: int | None = None
 
     def __post_init__(self):
         numbers = (self.enter,self.exit,self.expected_enter,self.expected_exit)
@@ -45,6 +49,11 @@ class ResourceSlot:
                 or not isinstance(self.sequence,int) or isinstance(self.sequence,bool) or self.sequence < 0
                 or not isinstance(self.capacity,int) or isinstance(self.capacity,bool) or self.capacity < 1
                 or len(self.geometry) not in (1,2)
+                or any(v is not None and (not isinstance(v,int) or isinstance(v,bool) or v < -1)
+                       for v in (self.path_end,self.entry_seq,self.exit_seq))
+                or self.path_end is not None and self.path_end < self.sequence
+                or self.entry_seq is not None and self.exit_seq is not None and self.exit_seq < self.entry_seq
+                or self.group_id is not None and (not isinstance(self.group_id,str) or not self.group_id)
                 or any(len(p) != 2 or not all(math.isfinite(x) for x in p) for p in self.geometry)):
             raise ReservationError('예약 자원·시간창·기하 정보가 올바르지 않습니다.')
 
@@ -62,6 +71,12 @@ class Reservation:
     slots: tuple[ResourceSlot, ...]
     released: bool = False
     robot_radius: float = .55
+    lookahead_nodes: int = 0  # 0은 이전 전체 경로 사용권의 복원용이다. 새 작업은 기본 3이다.
+    grant_end: int = -1
+    held_slots: tuple[int, ...] = ()
+    cleared_slots: tuple[int, ...] = ()
+    last_progress: int = -1
+    progress_timestamp: float = 0.
 
     def __post_init__(self):
         positive(self.requested_at,'requested_at',zero=True)
@@ -72,6 +87,24 @@ class Reservation:
                 or self.start_at < self.requested_at or not self.slots
                 or not isinstance(self.released,bool)):
             raise ReservationError('예약 식별자·시각·허가 값이 올바르지 않습니다.')
+        if (not isinstance(self.lookahead_nodes,int) or isinstance(self.lookahead_nodes,bool)
+                or not 0 <= self.lookahead_nodes <= 5
+                or any(not isinstance(v,int) or isinstance(v,bool) or v < -1 for v in (self.grant_end,self.last_progress))
+                or self.last_progress > self.grant_end
+                or any(not isinstance(i,int) or isinstance(i,bool) or not 0 <= i < len(self.slots)
+                       for i in (*self.held_slots,*self.cleared_slots))
+                or set(self.held_slots) & set(self.cleared_slots)):
+            raise ReservationError('통행권 경계·자원 번호가 올바르지 않습니다.')
+        if self.lookahead_nodes and (any(s.entry_seq is None or s.exit_seq is None for s in self.slots)
+                                     or self.grant_end>=0 and not self.released):
+            raise ReservationError('새 통행권에는 오더 자원 경계와 허가 의도가 필요합니다.')
+        positive(self.progress_timestamp,'progress_timestamp',zero=True)
+
+    @property
+    def held_indices(self):
+        if not self.lookahead_nodes:
+            return frozenset(range(len(self.slots))) if self.released else frozenset()
+        return frozenset(self.held_slots)
 
     @property
     def delay(self):
@@ -85,6 +118,9 @@ class Reservation:
         values = dict(data)
         values['slots'] = tuple(ResourceSlot(**{**s, 'geometry': tuple(tuple(p) for p in s['geometry'])})
                                for s in values['slots'])
+        for key in ('held_slots','cleared_slots'):
+            if key in values:
+                values[key] = tuple(values[key])
         return cls(**values)
 
 
@@ -164,24 +200,36 @@ def path_slots(graph: Roadmap, path, *, speed, robot_length, safety_margin_sec=.
                                       clock, finish, seq, 1, resource_key, ((node.x, node.y), (end.x, end.y))))
             clock, heading = finish, outgoing
 
-    # 경로상 통로의 첫 진입~마지막 이탈 동안 통로 전체 엣지를 예약한다.
-    visited = set()
-    for edge in edges:
-        component = corridors.get(edge.edge_id)
-        if component is None or edge.edge_id in visited:
+    # 통로 방문마다 전체 엣지와 양끝 진출입 연결선을 묶는다. 출구에 상대가 기다리는 것을 막는다.
+    raw_edges = [s for s in slots if s.kind == 'EDGE']
+    covered, grouped, index = set(), [], 0
+    while index < len(edges):
+        component = corridors.get(edges[index].edge_id)
+        if component is None:
+            index += 1
             continue
-        keys = {e.edge_id for e in component}
-        visited.update(keys)
-        related = [s for s in slots if s.kind == 'EDGE' and s.resource in keys]
+        keys, begin_index = {e.edge_id for e in component}, index
+        while index+1 < len(edges) and edges[index+1].edge_id in keys:
+            index += 1
+        first, last = max(0,begin_index-1), min(len(edges)-1,index+1)
+        related = raw_edges[first:last+1]
+        covered.update(range(first,last+1))
         begin, finish = min(s.enter for s in related), max(s.exit for s in related)
         expected_begin = min(s.expected_enter for s in related)
         expected_finish = max(s.expected_exit for s in related)
-        slots = [s for s in slots if not (s.kind == 'EDGE' and s.resource in keys)]
+        group = 'corridor:'+','.join(sorted(keys))+f'@{begin_index}:{index}'
         for e in component:
             a, b = nodes[e.from_node], nodes[e.to_node]
-            slots.append(ResourceSlot('EDGE', e.edge_id, begin, finish, expected_begin, expected_finish,
-                                      min(s.sequence for s in related), 1,
-                                      'edge:'+repr(tuple(sorted((e.from_node, e.to_node)))), ((a.x,a.y),(b.x,b.y))))
+            grouped.append(ResourceSlot('EDGE', e.edge_id, begin, finish, expected_begin, expected_finish,
+                                        first, 1, 'edge:'+repr(tuple(sorted((e.from_node,e.to_node)))),
+                                        ((a.x,a.y),(b.x,b.y)), path_end=last+1, group_id=group))
+        for s in related:
+            if s.resource not in keys:
+                grouped.append(replace(s,enter=begin,exit=finish,expected_enter=expected_begin,
+                                       expected_exit=expected_finish,sequence=first,path_end=last+1,group_id=group))
+        index += 1
+    slots = [s for s in slots if s.kind != 'EDGE' or s.sequence not in covered]
+    slots.extend(grouped)
     return tuple(slots)
 
 
@@ -204,7 +252,8 @@ class ReservationTable:
                 return min(s.exit for s in active) - candidate.enter
         return None
 
-    def reserve(self, *, site_id, map_id, map_version, robot_id, order_id, job_id, slots, t0, max_wait=3600., robot_radius=.55):
+    def reserve(self, *, site_id, map_id, map_version, robot_id, order_id, job_id, slots, t0, max_wait=3600., robot_radius=.55,
+                lookahead_nodes=0):
         positive(t0, 't0', zero=True)
         positive(max_wait, 'max_wait', zero=True)
         positive(robot_radius, 'robot_radius')
@@ -219,7 +268,8 @@ class ReservationTable:
                     continue
                 # 같은 로봇이 한 자원을 여러 차례 쓰는 겹친 안전 여유는 중복 용량으로 세지 않는다.
                 merged = []
-                for s in sorted(plan.slots, key=lambda s: (s.conflict_key, s.enter)):
+                live = (s for i,s in enumerate(plan.slots) if i not in plan.cleared_slots)
+                for s in sorted(live, key=lambda s: (s.conflict_key, s.enter)):
                     if merged and merged[-1].conflict_key == s.conflict_key and merged[-1].exit >= s.enter:
                         merged[-1] = replace(merged[-1], exit=max(merged[-1].exit, s.exit))
                     else:
@@ -239,7 +289,7 @@ class ReservationTable:
             shifted = tuple(replace(s, enter=s.enter+shift, exit=s.exit+shift,
                                     expected_enter=s.expected_enter+shift, expected_exit=s.expected_exit+shift) for s in slots)
             plan = Reservation(site_id, map_id, map_version, robot_id, order_id, job_id, t0, shift, shifted,
-                               robot_radius=robot_radius)
+                               robot_radius=robot_radius,lookahead_nodes=lookahead_nodes)
             self._plans[order_id] = plan
             return plan
 
@@ -251,6 +301,29 @@ class ReservationTable:
         with self._lock:
             self._plans[order_id] = replace(self._plans[order_id], released=True)
             return self._plans[order_id]
+
+    def grant(self, order_id, through, indices):
+        """이미 보장한 통행권을 줄이지 않고 새 자원을 함께 확보한다."""
+        with self._lock:
+            plan = self._plans[order_id]
+            if through < 0 or through < plan.grant_end or set(indices) & set(plan.cleared_slots):
+                raise ReservationError('통행권을 축소하거나 해제한 자원을 다시 잡을 수 없습니다.')
+            plan = replace(plan,released=True,grant_end=through,
+                           held_slots=tuple(sorted(set(plan.held_slots) | set(indices))))
+            self._plans[order_id] = plan
+            return plan
+
+    def progress(self, order_id, sequence, timestamp, cleared=()):
+        """호출자가 확인한 새 State의 진행·차체 이탈 증거만 저장한다."""
+        with self._lock:
+            plan = self._plans[order_id]
+            if sequence < plan.last_progress or timestamp <= plan.progress_timestamp or not set(cleared) <= plan.held_indices:
+                raise ReservationError('진행 보고가 오래됐거나 해제 증거가 올바르지 않습니다.')
+            plan = replace(plan,last_progress=sequence,progress_timestamp=timestamp,
+                           held_slots=tuple(i for i in plan.held_slots if i not in cleared),
+                           cleared_slots=tuple(sorted(set(plan.cleared_slots) | set(cleared))))
+            self._plans[order_id] = plan
+            return plan
 
     def release_all(self, order_id):
         """실제 퇴장·정지 증거 확인 후에만 호출한다. 시각 경과로 부르지 않는다."""
@@ -266,7 +339,9 @@ class ReservationTable:
         positive(horizon_s, 'horizon_s')
         return [dict(resource=s.resource, kind=s.kind, robot_id=p.robot_id, job_id=p.job_id,
                      order_id=p.order_id, map_version=p.map_version, enter=s.enter, exit=s.exit,
-                     expected_enter=s.expected_enter, expected_exit=s.expected_exit, released=p.released,
-                     overdue=s.exit < now)
+                     expected_enter=s.expected_enter, expected_exit=s.expected_exit, released=i in p.held_indices,
+                     overdue=s.exit < now,slot_index=i,entry_seq=s.entry_seq,exit_seq=s.exit_seq,
+                     grant_end=p.grant_end,lookahead_nodes=p.lookahead_nodes)
                 for p in self.plans() if p.site_id == site_id and p.map_id == map_id
-                for s in p.slots if s.enter <= now+horizon_s and (s.exit >= now or p.start_at <= now)]
+                for i,s in enumerate(p.slots) if i not in p.cleared_slots
+                and s.enter <= now+horizon_s and (s.exit >= now or p.start_at <= now)]
