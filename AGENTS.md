@@ -70,7 +70,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `task.py`(작업 상태·Order·다층 stage), `route.py`(층간 계획), `allocator.py`(1초 배정), `traffic.py`(맵별 정원·점유 존 예약, `traffic.json`).
 - `mapkit/`: `store.py` 버전 저장, `ingest.py` 검증, `bake.py` 주행금지 굽기, `chargers.py`.
 - `events.py`(이벤트 로그 `events.db`) 위에 `robot_events.py`·`kpi.py`·`alerts.py`·`webhooks.py`. `auth.py`(API 키, 기본 꺼짐).
-- `appdb.py`(업무 DB `fms.db`, `app.state.db`): 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 여기에 만든다. 스키마 원본은 `sql/Data.sql` ([docs/architecture.md](docs/architecture.md#업무-db-fmsdb)). 재고(자재·컨테이너)는 `inventory.py`.
+- `appdb.py`(업무 DB `fms.db`, `app.state.db`): 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 여기에 만든다. 스키마 원본은 `sql/Data.sql` ([docs/architecture.md](docs/architecture.md#업무-db-fmsdb)). 재고(자재·컨테이너·잠금)는 `inventory.py`, 미션 분해는 `missions.py` ([docs/architecture.md](docs/architecture.md#미션-분해-missionspy)).
 - `assign.py`(로봇 비용 순위), `battery.py`·`charger_pool.py`(자동 충전·대기 복귀, 기본 꺼짐), `scheduler.py`(예약 실행), `api/ops.py`(현장 정지·대피). 사용법은 [docs/operations.md](docs/operations.md)·[docs/charging.md](docs/charging.md).
 - 웹 UI 는 `static/` 의 순수 HTML/JS (빌드·CDN 없음). `tests/zone-geometry.test.js` 는 node 로 돈다.
 - 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고.

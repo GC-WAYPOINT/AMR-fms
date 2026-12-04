@@ -9,6 +9,8 @@
 - 일괄 등록: CSV(`container_id, item_code, qty, location`)와 같은 행 목록을 받아 행마다 검사하고,
   하나라도 틀리면 아무것도 넣지 않는다 (`InventoryRowsError.errors` 에 행 번호·원인).
   등록한 컨테이너마다 `inventory_log` 에 REGISTER 를 남긴다.
+- 잠금 (FN-21, 미션 분해 FR-S-18): 컨테이너는 `container.reserved_mission_id`, 빈 슬롯은 `slot_lock` 행.
+  조건부 UPDATE·INSERT 한 트랜잭션으로 잡고, 하나라도 이미 잡혀 있으면 전부 되돌리고 False.
 
 보관 슬롯 판별에 쓰는 location 은 JSON 저장소(`locations.json`)에 있다. 락 순서
 (`… -> LocationStore._lock -> AppDb.lock`)를 지키려고 호출자가 location 목록을 먼저 읽어 넘기고,
@@ -173,6 +175,8 @@ class InventoryStore:
                 f"SELECT container_id FROM container WHERE container_id IN ({marks})", ids)}
             occupied = {r[0] for r in conn.execute(
                 "SELECT location_id FROM container WHERE site_id = ? AND location_id IS NOT NULL", (site_id,))}
+            slot_locked = {r[0] for r in conn.execute(
+                "SELECT location_id FROM slot_lock WHERE site_id = ?", (site_id,))}
             errors: list[dict] = []
             seen_ids: set[str] = set()
             seen_slots: set[str] = set()
@@ -207,6 +211,8 @@ class InventoryStore:
                     reasons.append(f"{loc} 은 보관 슬롯(storage)이 아니다 (용도 {locations[loc]})")
                 elif loc in occupied:
                     reasons.append(f"이미 컨테이너가 있는 슬롯: {loc}")
+                elif loc in slot_locked:
+                    reasons.append(f"미션이 잠근 슬롯: {loc}")
                 elif loc in seen_slots:
                     reasons.append(f"같은 요청에 슬롯 {loc} 이 두 번 있다")
                 seen_slots.add(loc)
@@ -223,3 +229,41 @@ class InventoryStore:
                 "INSERT INTO inventory_log (container_id, event, to_place, user_id) VALUES (?, 'REGISTER', ?, ?)",
                 [(v[0], v[5], user_id) for v in values])
         return len(values)
+
+    # -- 잠금 (FN-21) -----------------------------------------------------------
+
+    def lock(self, mission_id: int, site_id: str, containers: Iterable[str] = (),
+             slots: Iterable[str] = ()) -> bool:
+        """컨테이너·빈 슬롯을 미션에 잠근다. 하나라도 이미 잡혀 있으면 아무것도 잠그지 않고 False.
+
+        조건부 갱신(`reserved_mission_id IS NULL`)과 slot_lock 의 PRIMARY KEY 로 원자적으로 잡는다.
+        """
+        try:
+            with self._db.transaction() as conn:
+                for cid in containers:
+                    cur = conn.execute(
+                        "UPDATE container SET reserved_mission_id = ?"
+                        " WHERE container_id = ? AND site_id = ? AND reserved_mission_id IS NULL",
+                        (mission_id, cid, site_id))
+                    if cur.rowcount != 1:
+                        raise _LockTaken(cid)
+                for slot in slots:
+                    cur = conn.execute(
+                        "INSERT OR IGNORE INTO slot_lock (site_id, location_id, mission_id) VALUES (?, ?, ?)",
+                        (site_id, slot, mission_id))
+                    if cur.rowcount != 1:
+                        raise _LockTaken(slot)
+        except _LockTaken:
+            return False
+        return True
+
+    def unlock(self, mission_id: int) -> None:
+        """미션이 잡은 컨테이너·슬롯을 모두 푼다."""
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE container SET reserved_mission_id = NULL WHERE reserved_mission_id = ?", (mission_id,))
+            conn.execute("DELETE FROM slot_lock WHERE mission_id = ?", (mission_id,))
+
+
+class _LockTaken(Exception):
+    """잠그려는 대상을 다른 미션이 먼저 잡았다 (트랜잭션을 되돌리는 용도)."""
+

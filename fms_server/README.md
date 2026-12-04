@@ -341,7 +341,8 @@ sites/{site_id}/
 | `elevators.py`, `elevator_ctl.py`, `elevator_sim.py` | 승강기 연결·제어(임대 영속화·대기열)·시뮬레이션 |
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
 | `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
-| `inventory.py` | 자재·컨테이너 등록과 초기 배치 ([재고](#재고-자재컨테이너)) |
+| `inventory.py` | 자재·컨테이너 등록과 초기 배치, 미션 잠금 ([재고](#재고-자재컨테이너)) |
+| `missions.py` | 미션 분해: 템플릿·컨테이너/슬롯 선택·잠금·작업 생성 ([설명](../docs/architecture.md#미션-분해-missionspy)) |
 | `auth.py` | API 키와 역할 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |
 | `api/`, `static/` | REST/WebSocket과 웹 UI |

@@ -13,6 +13,7 @@
 --   station_location_id·location_id INTEGER → TEXT : location 은 정수 id 가 없고 현장 안에서 유일한 이름이 키다 (locations.json).
 --   mission·container 에 site_id 추가 : location 이름은 현장마다 따로라 현장 없이는 가리킬 수 없다.
 --   CREATE ... IF NOT EXISTS : 재시작 때마다 실행한다.
+--   slot_lock·mission_job 추가 : location(JSON)의 reserved_mission_id, job(JSON)의 mission_id 를 대신한다 (FR-S-18).
 --   관리자 시드 INSERT 제거 : 해시 자리 표시자('$2b$12$<설치 시 생성>')로는 로그인할 수 없다. 계정 생성은 사용자 관리 기능에서 한다.
 --   시각 컬럼(*_at, locked_until) DATETIME → REAL : UTC 기준 Unix epoch 초(소수 = 밀리초 이하). events.db 의 ts 와 같은 단위라
 --                            이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 기본값은 (julianday('now') - 2440587.5) * 86400.0
@@ -214,6 +215,29 @@ CREATE TABLE IF NOT EXISTS job_dependency (
   PRIMARY KEY (job_id, pre_job_id),
   CONSTRAINT chk_dep_self CHECK (job_id <> pre_job_id)
 );
+
+-- 미션이 잡은 빈 슬롯 (FR-S-18). 설계서는 location.reserved_mission_id 이나 location 은 JSON 저장소라 여기에 둔다.
+-- PRIMARY KEY 가 잠금이다: 이미 있는 행에 INSERT 하면 실패하므로 두 미션이 같은 슬롯을 잡지 못한다.
+CREATE TABLE IF NOT EXISTS slot_lock (
+  site_id                TEXT NOT NULL,
+  location_id            TEXT NOT NULL,
+  mission_id             INTEGER NOT NULL,
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  PRIMARY KEY (site_id, location_id),
+  CONSTRAINT fk_slot_lock_mission_id FOREIGN KEY (mission_id) REFERENCES mission(mission_id)
+);
+CREATE INDEX IF NOT EXISTS idx_slot_lock_mission ON slot_lock (mission_id);
+
+-- 미션 → 작업 (FR-S-18). 설계서는 job.mission_id 이나 작업은 JSON 저장소(jobs.json)라 여기에 둔다. seq 는 템플릿 순서.
+CREATE TABLE IF NOT EXISTS mission_job (
+  mission_id             INTEGER NOT NULL,
+  job_id                 TEXT NOT NULL,
+  seq                    INTEGER NOT NULL,
+  container_id           TEXT NULL,
+  PRIMARY KEY (job_id),
+  CONSTRAINT fk_mission_job_mission_id FOREIGN KEY (mission_id) REFERENCES mission(mission_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mission_job_mission ON mission_job (mission_id, seq);
 
 -- 논리 참조: (job_id) → job(job_id) — sites/{site_id}/jobs.json
 CREATE TABLE IF NOT EXISTS inventory_log (

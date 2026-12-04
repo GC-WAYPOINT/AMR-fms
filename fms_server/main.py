@@ -61,6 +61,7 @@ from fms_server.battery import BatteryManager
 from fms_server.scheduler import ScheduleStore, Scheduler
 from fms_server.events import EventLog
 from fms_server.appdb import AppDb
+from fms_server.missions import MissionPlanner
 from fms_server.robot_events import RobotEventRecorder
 
 logging.basicConfig(
@@ -126,6 +127,9 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     webhooks = WebhookManager(events, settings.data_root)
     event_stream = EventStream(events)
     allocator.ticks.append(("alerts", alerts.tick))
+    missions = MissionPlanner(appdb, registry, jobs, fleet, job_coordinator.lock)   # 미션 분해 (FR-S-18)
+    allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
+    app.state.missions = missions
     app.state.alerts, app.state.webhooks, app.state.event_stream = alerts, webhooks, event_stream
     app.state.presets = presets
     app.state.allocator = allocator
