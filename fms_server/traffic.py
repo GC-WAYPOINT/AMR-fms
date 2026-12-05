@@ -1641,6 +1641,22 @@ class TrafficController:
                 key = t["map"]
                 if t.get('blocked_by'):
                     add(job,t['blocked_by'],f"path:{key}:{t['blocked_by']}")
+                # 아직 출발하지 않은 예약도 다른 계획의 시간창 때문에 현재 시각에
+                # 진입하지 못하면 의존 관계다. 실제 사용권만 보면 지연 전파 순환을 놓친다.
+                plan=self.reservations._plan(job)
+                if plan is not None and not plan.released and plan.start_at>time.time():
+                    shift=time.time()-plan.start_at
+                    peers=[p for p in self.reservations.table.plans() if p.order_id!=plan.order_id
+                           and (p.site_id,p.map_id,p.map_version)==(plan.site_id,plan.map_id,plan.map_version)]
+                    existing=[s for p in peers for s in self.reservations.table._merged(
+                        s for i,s in enumerate(p.slots) if i not in p.cleared_slots)]
+                    for index,slot in enumerate(plan.slots):
+                        if index in plan.cleared_slots or self.reservations.table._capacity_blocked(slot,existing,shift) is None:
+                            continue
+                        for p in peers:
+                            if any(s.conflict_key==slot.conflict_key and s.enter<slot.exit+shift
+                                   and slot.enter+shift<s.exit for i,s in enumerate(p.slots) if i not in p.cleared_slots):
+                                add(job,p.robot_id,'reservation:'+slot.conflict_key)
                 current = next((c for c in t.get("crossings", []) if not c["done"]), None)
                 if waiting == "층별 동시 이동 대수 제한":
                     for resource, lease in leases.items():

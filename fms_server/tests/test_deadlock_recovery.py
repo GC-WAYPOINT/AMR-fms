@@ -52,3 +52,13 @@ def test_no_safe_route_does_not_cancel_or_revoke(env,monkeypatch):
     manager.tick({'deadlocks':[{'robots':['R1','R2']}]},time.time())
     assert not manager.contexts() and not e['mqtt'].instants
     assert e['coord'].traffic.data['leases']==before
+
+
+def test_calendar_predecessor_is_an_edge_without_physical_blocker(env):
+    from fms_server.tests.test_reservation_strategy import enable,dispatch
+    e=env;enable(e)
+    first,_=dispatch(e)
+    waiting,_=dispatch(e,'R2','west')
+    waiting.traffic.pop('blocked_by',None)
+    edges=e['coord'].traffic.wait_graph()
+    assert any(x['from']=='R2' and x['to']=='R1' and x['resource'].startswith('reservation:') for x in edges)
