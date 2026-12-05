@@ -1606,13 +1606,13 @@ class JobCoordinator:
                     self._store.save(job)
                 continue
             strategy, alloc = self._allocation(job.site_id)
-            if strategy != "GREEDY":
-                full = self._inbound_full(job, int(alloc.get("default_max_inbound") or 0))
-                if full:
-                    if job.error != full:
-                        job.error = full
-                        self._store.save(job)
-                    continue
+            # 동시 접근 상한 (FR-S-24 · FR-S-04): 전략과 상관없이. location.max_inbound 가 있으면 그것, 스테이션은 현장 기본
+            full = self._inbound_full(job, int(alloc.get("default_max_inbound") or 0))
+            if full:
+                if job.error != full:
+                    job.error = full
+                    self._store.save(job)
+                continue
             records = []
             for record in self._fleet.available_robots():
                 if job.robot_id and record.robot_id != job.robot_id:
@@ -1701,9 +1701,10 @@ class JobCoordinator:
                    and any(getattr(c, "target", None) == target for c in j.commands))
 
     def _inbound_full(self, job: Job, limit: int) -> Optional[str]:
-        """작업이 가는 스테이션 중 진행 중 작업이 상한 이상인 곳이 있으면 이유 (설계서 FR-S-04 후보 제외)."""
-        if limit <= 0:
-            return None
+        """작업이 가는 location 중 진행 중 작업이 상한 이상인 곳이 있으면 이유 (설계서 FR-S-04 후보 제외 · FR-S-24).
+
+        상한: location.max_inbound 가 있으면 그것(용도 무관), 없으면 스테이션만 현장 기본 limit (0 이하면 제한 없음).
+        """
         from common.map_annotations import LocationType
         try:
             locations = self._registry.location_store(job.site_id)
@@ -1713,13 +1714,15 @@ class JobCoordinator:
             if not target:
                 continue
             try:
-                if locations.get(target).type != LocationType.STATION.value:
-                    continue
+                loc = locations.get(target)
             except LocationNotFound:
                 continue
+            cap = loc.max_inbound or (limit if loc.type == LocationType.STATION.value else 0)
+            if cap <= 0:
+                continue
             count = self._inbound(job.site_id, target, job.job_id)
-            if count >= limit:
-                return f"스테이션 {target} 동시 접근 상한 ({count}/{limit})"
+            if count >= cap:
+                return f"{target} 동시 접근 상한 ({count}/{cap})"
         return None
 
     def _positions(self) -> list:

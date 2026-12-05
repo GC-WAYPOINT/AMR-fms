@@ -303,7 +303,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `.../maps/{map}/export` | GET | 재업로드용 전체 zip, version 쿼리 지원 |
 | `.../maps/{map}/activate` | POST | 맵 버전 활성화 |
 | `/sites/{site}/robots` / `.../robots/{id}` | GET·POST / PUT·DELETE | 로봇 등록·재배정 |
-| `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경 |
+| `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경. PUT 에 `wait_point`·`max_inbound` (대기 지점·동시 접근 상한, [교통 제어](../docs/traffic.md#location-대기-지점동시-접근-제한-fr-s-24)) |
 | `.../maps/{map}/locations`, `/docking-stations` | POST | 맵에서 직접 추가, base_version 검사 |
 | `.../maps/{map}/zones` / `.../zones/{id}` | POST / PUT·DELETE | 사각형 구역, base_version 검사 |
 | `/sites/{site}/pickup-stations` | GET | 픽업스테이션 목록과 연결 상태(ok/broken) |
