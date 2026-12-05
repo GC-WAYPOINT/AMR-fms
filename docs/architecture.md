@@ -86,8 +86,13 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - 새 주기 로직은 스레드를 만들지 않고 `allocator.py` 1초 루프의 tick 목록에 얹는다: 로봇 이벤트, 교통 안전(`task.tick_safety`), 배터리·대기 복귀(`battery.py`), 예약 실행(`scheduler.py`), 알림.
 - 현장 정지·대피 상태는 `site.json` 의 `ops` 에 있다 (`sites.py` `paused_for`/`evacuating`/`allocation_blocked`). `coordinator.py` 가 나중에 접속한 로봇에도 `PAUSE` 를 보낸다. 정지·대피는 교통 예약·승강기 임대를 풀지 않는다.
 - 배정은 `assign.py` 의 `rank_candidates` 로 후보 순서를 정하고 `dispatch` 가 가용성을 다시 검사한다. `route_cost.py` 의 맵별 정책이 켜지면 예상 대기를 거리 비용으로 환산해 후보·통로 순서에만 더하고, 예약·진입 허가 규칙은 그대로다.
+- 할당 전략 (FR-S-04): 현장 `strategy_config.allocator` (`StrategyConfig.allocation`, 행이 없으면 GREEDY). 변경 API 는 FR-A-12 (#37) 범위라 아직 없다.
+  - GREEDY (기본): 위 `rank_candidates` 순서 그대로 (거리 + 승강기 + 배터리).
+  - COST: `assign.cost_rank` 가 같은 후보를 5항 가중합으로 다시 줄 세운다. 이동 시간 = (거리 + 승강기 환산) / 0.5 m/s, 대기 = 같은 목적지로 먼저 가는 진행 중 작업 수 × 30 초 + AI 대기 가산, 배터리 = 100 − 충전량, 혼잡 = 목적지 3 m 안 다른 로봇 수 × 10 초, 납기 = 도착 예상이 마감을 넘는 초. 가중치는 `w_travel`·`w_wait`·`w_battery`·`w_congestion`·`w_due` (기본 1.0·0.5·0.8·0.6·1.2).
+  - OPT: 구현 전 (FR-S-23, #75). 설계서대로 COST 로 대신한다.
+  - COST·OPT 에서는 스테이션(type `station`)으로 가는 진행 중 작업이 `default_max_inbound` 이상이면 그 작업을 후보에서 뺀다 (`job.error` 에 이유). 선행 작업이 남은 작업은 원래 `blocked` 라 게시판에 오르지 않는다.
 - 운영 규칙 (FR-A-23): `strategy_config.py` 가 `fms.db` `strategy_config` 의 현장별 활성 행을 읽는다 (바꿀 때마다 새 행, 이전 행은 비활성 = 이력, 1초 캐시). `JobCoordinator.dependency_policy`·`MissionPlanner.dependency_policy` 가 현장 선행 실패 정책을 읽고, 설정한 적이 없으면 `task.DEPENDENCY_FAILURE_POLICY`(HOLD).
-- 배정 근거 (FR-S-25): 배정이 성공하면 `JobCoordinator.assignment_recorders` 가 후보 로봇별 비용 항목(`travel`·`floor`·`battery`·`wait`·`total`, m 환산)·순위·선택 여부를 `fms.db` `assignment_log` 에 남긴다 (`assignment_log.py`, 상위 5대 + 선택 로봇, 전략 `GREEDY`·계기 `ASSIGN`). 작업 상세의 배정 근거는 `AssignmentLog.latest(job_id)` (마지막 회차 상위 3행). 기록 실패는 배정을 막지 않는다.
+- 배정 근거 (FR-S-25): 배정이 성공하면 `JobCoordinator.assignment_recorders` 가 후보 로봇별 비용 항목(GREEDY: `travel`·`floor`·`battery`·`wait`·`total`, m 환산 / COST: `travel`·`wait`·`battery`·`congestion`·`due`·`total`, 초 환산)·순위·선택 여부를 `fms.db` `assignment_log` 에 남긴다 (`assignment_log.py`, 상위 5대 + 선택 로봇, 쓴 전략·계기 `ASSIGN`). 작업 상세의 배정 근거는 `AssignmentLog.latest(job_id)` (마지막 회차 상위 3행). 기록 실패는 배정을 막지 않는다.
 - 자동 충전·대기 복귀·칸 내 복구는 `JobStore.create_system` 으로 만드는 시스템 작업이다 (`Job.system`). 일반 작업과 같은 dispatch·교통·승강기 경로를 탄다. KPI·게시판·재시도에서는 구분한다.
 - 충전소·주차 지점 선택은 `charger_pool.py` 한 곳에 있다. `battery.py` 가 쓴다.
 - 승강기 임대는 `elevator_leases.json` 에 저장한다. `task._reconcile_elevator_leases` 가 시작할 때 주인 없는 임대를 놓되 "확인 필요"(칸 안 로봇) 표시는 남긴다.

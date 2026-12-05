@@ -614,6 +614,7 @@ class JobCoordinator:
         self._ai_decisions = {}
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
         self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
+        self.allocation_strategy = None  # fn(site_id) -> {allocator, weights, default_max_inbound} (FR-S-04, StrategyConfig.allocation)
         # 배정 근거 기록 (FR-S-25): fn(job, robot_id, ranked, terms). main 이 assignment_log 저장을 건다.
         self.assignment_recorders: list = []
         # 현장별 선행 실패 정책 fn(site_id) -> HOLD|CASCADE_CANCEL (운영 규칙 FR-A-23). 없으면 DEPENDENCY_FAILURE_POLICY.
@@ -1570,7 +1571,7 @@ class JobCoordinator:
         self.tick_traffic()
         self.tick_multifloor()
         now = time.time() if now is None else now
-        from fms_server.assign import rank_candidates
+        from fms_server.assign import cost_rank, rank_candidates
         pending = sorted((j for j in self._store.list()
                           if j.status == JobStatus.PENDING and j.auto_assign),
                          key=lambda j: (-j.priority, j.created_at, j.job_id))
@@ -1604,6 +1605,14 @@ class JobCoordinator:
                     job.error = blocked
                     self._store.save(job)
                 continue
+            strategy, cost_weights, max_inbound = self._allocation(job.site_id)
+            if strategy != "GREEDY":
+                full = self._inbound_full(job, max_inbound)
+                if full:
+                    if job.error != full:
+                        job.error = full
+                        self._store.save(job)
+                    continue
             records = []
             for record in self._fleet.available_robots():
                 if job.robot_id and record.robot_id != job.robot_id:
@@ -1626,6 +1635,10 @@ class JobCoordinator:
                 terms: dict = {}
                 order, why = rank_candidates(job, records, self._registry, self._elevators(),
                                              policy, ai_cost if self.ai is not None else None, weights, terms)
+                if strategy == "COST" and order:
+                    order = cost_rank(job, records, terms, weights=cost_weights, now=now,
+                                      inbound=self._inbound(job.site_id, self._first_target(job), job.job_id),
+                                      others=self._positions())
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None
@@ -1639,7 +1652,7 @@ class JobCoordinator:
                     dispatched = True
                     for recorder in self.assignment_recorders:
                         try:
-                            recorder(job, robot_id, order, terms)
+                            recorder(job, robot_id, order, terms, strategy=strategy)
                         except Exception:   # 기록 실패가 배정을 막지 않게 한다
                             log.exception("배정 근거 기록 실패: %s", job.job_id)
                     break
@@ -1657,6 +1670,64 @@ class JobCoordinator:
                 if job.error != reason:
                     job.error = reason
                     self._store.save(job)
+
+    # -- 할당 전략 (FR-S-04) --------------------------------------------------
+
+    def _allocation(self, site_id: str) -> tuple[str, dict, int]:
+        """(전략, COST 가중치, 스테이션 동시 접근 상한). 설정 원본이 없거나 실패하면 GREEDY."""
+        from fms_server.assign import resolve_strategy
+        if self.allocation_strategy is None:
+            return "GREEDY", {}, 0
+        try:
+            cfg = self.allocation_strategy(site_id) or {}
+        except Exception:
+            log.exception("할당 전략 조회 실패 %s — GREEDY", site_id)
+            return "GREEDY", {}, 0
+        return resolve_strategy(cfg.get("allocator")), cfg.get("weights") or {}, int(cfg.get("default_max_inbound") or 0)
+
+    @staticmethod
+    def _first_target(job: Job) -> Optional[str]:
+        return next((c.target for c in job.commands if getattr(c, "target", None)), None)
+
+    def _inbound(self, site_id: str, target: Optional[str], exclude: str) -> int:
+        """target 으로 가는(명령에 target 이 있는) 진행 중 작업 수."""
+        if not target:
+            return 0
+        return sum(1 for j in self._store.list(site_id)
+                   if j.job_id != exclude and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
+                   and any(getattr(c, "target", None) == target for c in j.commands))
+
+    def _inbound_full(self, job: Job, limit: int) -> Optional[str]:
+        """작업이 가는 스테이션 중 진행 중 작업이 상한 이상인 곳이 있으면 이유 (설계서 FR-S-04 후보 제외)."""
+        if limit <= 0:
+            return None
+        from common.map_annotations import LocationType
+        try:
+            locations = self._registry.location_store(job.site_id)
+        except Exception:
+            return None
+        for target in dict.fromkeys(getattr(c, "target", None) for c in job.commands):
+            if not target:
+                continue
+            try:
+                if locations.get(target).type != LocationType.STATION.value:
+                    continue
+            except LocationNotFound:
+                continue
+            count = self._inbound(job.site_id, target, job.job_id)
+            if count >= limit:
+                return f"스테이션 {target} 동시 접근 상한 ({count}/{limit})"
+        return None
+
+    def _positions(self) -> list:
+        """혼잡 계산용 로봇 위치 [(robot_id, map_id, x, y)]."""
+        out = []
+        for record in self._fleet.all():
+            assignment = self._registry.assignment_for(record.robot_id)
+            if record.state is None or assignment is None:
+                continue
+            out.append((record.robot_id, assignment.map_id, record.state.pose.x, record.state.pose.y))
+        return out
 
     def _site_versions(self, site_id):
         """현장 맵들의 활성 버전. 바뀌면(구역 편집 등) 경로 실패 대기를 풀고 바로 다시 시도한다."""

@@ -161,6 +161,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     missions.retry_sec = lambda: min((strategy_config.dispatch(s.site_id)["pending_retry_sec"]
                                       for s in registry.list_sites()), default=10)
     app.state.strategy_config = strategy_config
+    job_coordinator.allocation_strategy = strategy_config.allocation   # 할당 전략 GREEDY/COST (FR-S-04)
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions
     allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))

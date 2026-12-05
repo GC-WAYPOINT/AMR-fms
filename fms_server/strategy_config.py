@@ -7,7 +7,8 @@
 - on_predecessor_failed: 선행 작업 최종 실패·취소 시 후속 처리 (HOLD 운영자 확인 / CASCADE_CANCEL 연쇄 취소, FR-S-20)
   — 작업 선후관계와 미션 상태(ON_HOLD·FAILED)가 같이 따른다.
 - pending_retry_sec: PENDING 미션 재분해 주기 (FR-S-18).
-나머지(preassign·reassign_*·opt_*·default_max_inbound)는 저장만 한다 — 사전 배정·재배치(FR-S-21)·OPT(FR-S-23)·
+- allocator·w_*·default_max_inbound: 작업 할당 전략 (FR-S-04, `allocation`). 상한은 COST·OPT 일 때만 적용.
+나머지(preassign·reassign_*·opt_*)는 저장만 한다 — 사전 배정·재배치(FR-S-21)·OPT(FR-S-23)·
 스테이션 동시 접근 상한이 구현되면 여기서 읽는다.
 """
 from __future__ import annotations
@@ -101,7 +102,30 @@ class StrategyConfig:
             conn.execute(f"INSERT INTO strategy_config ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
                          [site_id, 1, user_id, *base.values()])
         self._cache.pop(site_id, None)
+        self._cache.pop(("alloc", site_id), None)
         return self.dispatch(site_id)
+
+    def allocation(self, site_id: str) -> dict:
+        """작업 할당 전략 (FR-S-04): {allocator, weights{w_*}, topk, default_max_inbound, configured}.
+
+        행이 없으면 스키마 기본값(GREEDY). 값 변경 API 는 할당·트래픽 정책 설정(FR-A-12, #37) 범위다.
+        """
+        hit = self._cache.get(("alloc", site_id))
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < CACHE_SEC:
+            return dict(hit[1])
+        rows = self._db.query("SELECT allocator, w_travel, w_wait, w_battery, w_congestion, w_due, topk,"
+                              " default_max_inbound FROM strategy_config WHERE site_id = ? AND is_active = 1"
+                              " ORDER BY config_id DESC LIMIT 1", (site_id,))
+        out = {"allocator": DEFAULTS["allocator"], "weights": {}, "topk": 5,
+               "default_max_inbound": DEFAULTS["default_max_inbound"], "configured": False}
+        if rows:
+            row = dict(rows[0])
+            out = {"allocator": row["allocator"], "topk": row["topk"],
+                   "weights": {k: row[k] for k in ("w_travel", "w_wait", "w_battery", "w_congestion", "w_due")},
+                   "default_max_inbound": row["default_max_inbound"], "configured": True}
+        self._cache[("alloc", site_id)] = (now, out)
+        return dict(out)
 
     def predecessor_policy(self, site_id: str) -> Optional[str]:
         """설정한 적이 있으면 그 값, 없으면 None (호출자가 모듈 기본값 task.DEPENDENCY_FAILURE_POLICY 를 쓴다)."""
