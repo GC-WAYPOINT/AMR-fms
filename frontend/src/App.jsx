@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import LoginPage from './LoginPage.jsx'
 import UsersPage from './UsersPage.jsx'
+import PolicyPage from './PolicyPage.jsx'
+import ModelsPage from './ModelsPage.jsx'
+import TrainingRunsPage from './TrainingRunsPage.jsx'
+import DatasetsPage from './DatasetsPage.jsx'
+import ExperimentComparePage from './ExperimentComparePage.jsx'
 import { clearSession, getStoredUser, storeSession } from './api.js'
 import './App.css'
 
@@ -37,11 +42,21 @@ function App() {
 
   if (route === '/login') return <LoginPage onLogin={onLogin} />
 
+  const adminPages = {
+    '/ai/policy': <PolicyPage />,
+    '/ai/models': <ModelsPage />,
+    '/ai/training': <TrainingRunsPage />,
+    '/ai/datasets': <DatasetsPage />,
+    '/experiments/compare': <ExperimentComparePage />,
+  }
+
   return (
     <Shell user={user} onLogout={onLogout}>
-      {route === '/users' && user?.role === 'ADMIN'
+      {user?.role === 'ADMIN' && route === '/users'
         ? <UsersPage />
-        : <HomePage user={user} />}
+        : user?.role === 'ADMIN' && adminPages[route]
+          ? adminPages[route]
+          : <HomePage user={user} />}
     </Shell>
   )
 }
@@ -59,9 +74,17 @@ function Shell({ user, onLogout, children }) {
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
           {isAdmin && (
-            <a href="#/users" aria-current={currentRoute() === '/users' ? 'page' : undefined}>
-              사용자 관리
-            </a>
+            <>
+              <a href="#/users" aria-current={currentRoute() === '/users' ? 'page' : undefined}>
+                사용자 관리
+              </a>
+              <a href="#/ai/models" aria-current={currentRoute().startsWith('/ai/') ? 'page' : undefined}>
+                AI 관리
+              </a>
+              <a href="#/experiments/compare" aria-current={currentRoute() === '/experiments/compare' ? 'page' : undefined}>
+                실험 비교
+              </a>
+            </>
           )}
         </nav>
         <div className="account-menu">
