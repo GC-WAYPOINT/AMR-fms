@@ -179,6 +179,8 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 - 자재가 있으면 수량 1 이상·`STORED`, 자재가 없으면 수량 0·`EMPTY`(빈 컨테이너)로 등록한다. 등록마다 `inventory_log` 에 `REGISTER` 가 남는다.
 - 일괄 등록의 행은 CSV `container_id, item_code, qty, location` 과 같은 열이다 (실험 시나리오의 초기 재고와 같은 형식). 행마다 자재 존재·슬롯 용도·빈 슬롯·중복을 검사하고, 틀린 행이 하나라도 있으면 아무것도 등록하지 않고 행 번호와 원인을 돌려준다.
 - 응답의 `created_at`·`updated_at` 은 다른 API 처럼 ISO 8601 UTC 문자열이다 (DB 에는 epoch 초로 저장). `qty` 는 JSON 정수만 받는다.
+- 로봇이 pickup·drop 명령(`params.payload_id` = 컨테이너)을 마치면 위치를 바꾼다 (FR-S-19): PICK 은 로봇 위·`IN_TRANSIT`, DROP 은 그 목적지에 스테이션이면 `AT_STATION`, 그 밖에는 자재가 있으면 `STORED`·없으면 `EMPTY`. DROP 한 자리의 슬롯 잠금을 푼다. 이력은 `inventory_log` 에 PICK·DROP(미션 잠금·해제는 LOCK·UNLOCK)으로 남는다.
+- 같은 보고를 다시 받아도 결과가 같다. 기록된 위치와 다르면 보고대로 바꾸고 `inventory.mismatch` 이벤트·`inventory_mismatch` 알림을 남긴다. 재고에 없는 payload 는 미션 작업일 때만 불일치로 본다.
 - 보정(위치·상태 수정)과 이력 조회는 아직 없다 (FR-A-25). 보관 슬롯 목적지를 지우거나 이름을 바꿔도 컨테이너의 위치는 따라 바뀌지 않는다.
 
 ## 맵 입력과 버전

@@ -141,6 +141,8 @@
 | `deadlock` | 교착(대기 순환) | 자동 |
 | `elevator_stale` / `elevator_fault` / `elevator_attention` | 승강기 상태 끊김 / 장애 / 칸 안 로봇 확인 필요 | 자동 |
 | `job_failed` / `deadline_missed` | 작업 실패 / 마감 초과 | 운영자 확인(ack) |
+| `inventory_mismatch` | PICK·DROP 보고가 기록된 컨테이너 위치와 다름 (보고대로 반영, 컨테이너당 하나) | 운영자 확인(ack) |
+| `mission_on_hold` | 미션 작업 실패·취소로 미션 보류 (선행 실패 정책 HOLD) | 운영자 확인(ack) |
 | `estop_timeout` | 비상정지 명령(API-065) 뒤 2초 안에 EMERGENCY 보고 없음 | 운영자 확인(ack), 또는 늦게라도 EMERGENCY 보고 |
 
 실시간은 WebSocket `GET /api/v1/events/stream?site=` — 기록된 이벤트를 그대로 흘린다 (`robot.usage` 제외). 알림은 `alert.opened` / `alert.resolved` / `alert.acked` 이벤트로 온다.

@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS alerts(
 );
 CREATE INDEX IF NOT EXISTS alerts_open ON alerts(resolved_at, key);
 """
-EVENT_RULES = {"job.failed": "job_failed", "job.deadline_missed": "deadline_missed"}
+EVENT_RULES = {"job.failed": "job_failed", "job.deadline_missed": "deadline_missed",
+               # 재고·미션 (FR-S-19): 이벤트의 message·alert_key 를 쓴다
+               "inventory.mismatch": "inventory_mismatch", "mission.on_hold": "mission_on_hold"}
 
 
 def _row(r) -> dict:
@@ -144,9 +146,12 @@ class AlertManager:
         job = event["job_id"]
         if rule == "job_failed":
             message = f"작업 {job} 실패: {event['data'].get('error') or '원인 미상'}"
-        else:
+        elif rule == "deadline_missed":
             message = f"작업 {job} 마감 초과 ({event['data'].get('deadline')})"
-        self.open(rule, f"{rule}:{job}", message, site_id=event["site_id"],
+        else:
+            message = event["data"].get("message") or rule
+        key = event["data"].get("alert_key") or job
+        self.open(rule, f"{rule}:{key}", message, site_id=event["site_id"],
                   severity="error" if rule == "job_failed" else "warning",
                   job_id=job, robot_id=event["robot_id"])
 

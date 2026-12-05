@@ -11,6 +11,10 @@
   등록한 컨테이너마다 `inventory_log` 에 REGISTER 를 남긴다.
 - 잠금 (FN-21, 미션 분해 FR-S-18): 컨테이너는 `container.reserved_mission_id`, 빈 슬롯은 `slot_lock` 행.
   조건부 UPDATE·INSERT 한 트랜잭션으로 잡고, 하나라도 이미 잡혀 있으면 전부 되돌리고 False.
+  잠그거나 풀 때 컨테이너마다 `inventory_log` 에 LOCK·UNLOCK 을 남긴다 (슬롯 잠금은 컨테이너가 없어 행이 없다).
+- 추적 (FN-26, FR-S-19): PICK·DROP 완료 보고로 위치(location ↔ 로봇)·상태를 바꾸고 PICK·DROP 이력을 남긴다.
+  같은 보고가 다시 와도 결과가 같다 (이미 그 자리면 아무것도 안 한다). 기록된 위치와 다르면 보고대로 바꾸고
+  불일치 내용을 돌려준다 (호출자가 INVENTORY_MISMATCH 경보). DROP 한 자리의 슬롯 잠금을 푼다.
 
 보관 슬롯 판별에 쓰는 location 은 JSON 저장소(`locations.json`)에 있다. 락 순서
 (`… -> LocationStore._lock -> AppDb.lock`)를 지키려고 호출자가 location 목록을 먼저 읽어 넘기고,
@@ -34,6 +38,7 @@ STATUSES = ("STORED", "IN_TRANSIT", "AT_STATION", "EMPTY", "HOLD")
 PAGE_SIZE_MAX = 100
 REGISTER_ROWS_MAX = 5000
 STORAGE = LocationType.STORAGE.value
+STATION = LocationType.STATION.value
 
 
 class InventoryError(Exception):
@@ -238,6 +243,7 @@ class InventoryStore:
 
         조건부 갱신(`reserved_mission_id IS NULL`)과 slot_lock 의 PRIMARY KEY 로 원자적으로 잡는다.
         """
+        containers, slots = list(containers), list(slots)   # 두 번 돈다 (잠금·이력)
         try:
             with self._db.transaction() as conn:
                 for cid in containers:
@@ -253,15 +259,77 @@ class InventoryStore:
                         (site_id, slot, mission_id))
                     if cur.rowcount != 1:
                         raise _LockTaken(slot)
+                conn.executemany("INSERT INTO inventory_log (container_id, event, reason) VALUES (?, 'LOCK', ?)",
+                                 [(cid, f"미션 {mission_id}") for cid in containers])
         except _LockTaken:
             return False
         return True
 
-    def unlock(self, mission_id: int) -> None:
-        """미션이 잡은 컨테이너·슬롯을 모두 푼다."""
+    def unlock(self, mission_id: int, conn: Optional[sqlite3.Connection] = None) -> None:
+        """미션이 잡은 컨테이너·슬롯을 모두 푼다. conn 을 주면 호출자의 트랜잭션 안에서 한다 (미션 종료와 함께)."""
+        if conn is None:
+            with self._db.transaction() as own:
+                self.unlock(mission_id, own)
+            return
+        held = [r[0] for r in conn.execute(
+            "SELECT container_id FROM container WHERE reserved_mission_id = ?", (mission_id,))]
+        conn.execute("UPDATE container SET reserved_mission_id = NULL WHERE reserved_mission_id = ?", (mission_id,))
+        conn.execute("DELETE FROM slot_lock WHERE mission_id = ?", (mission_id,))
+        conn.executemany("INSERT INTO inventory_log (container_id, event, reason) VALUES (?, 'UNLOCK', ?)",
+                         [(cid, f"미션 {mission_id}") for cid in held])
+
+    # -- 추적 (FN-26) -----------------------------------------------------------
+
+    def apply_pick(self, site_id: str, container_id: str, robot_id: str, location: Optional[str],
+                   job_id: Optional[str] = None) -> Optional[str]:
+        """로봇이 location 에서 컨테이너를 들었다. 불일치면 그 설명을, 아니면 None. 모르는 컨테이너도 설명을 돌려준다."""
         with self._db.transaction() as conn:
-            conn.execute("UPDATE container SET reserved_mission_id = NULL WHERE reserved_mission_id = ?", (mission_id,))
-            conn.execute("DELETE FROM slot_lock WHERE mission_id = ?", (mission_id,))
+            row = conn.execute("SELECT location_id, robot_id FROM container WHERE container_id = ? AND site_id = ?",
+                               (container_id, site_id)).fetchone()
+            if row is None:
+                return f"등록되지 않은 컨테이너 {container_id} 를 {robot_id} 가 {location} 에서 들었다"
+            here, carrier = row
+            if carrier == robot_id:
+                return None   # 같은 보고를 다시 받았다
+            mismatch = None
+            if here != location:
+                mismatch = (f"{container_id} 기록 위치 {here or carrier} 이나 {robot_id} 가 {location} 에서 들었다")
+            conn.execute("UPDATE container SET location_id = NULL, robot_id = ?, status = 'IN_TRANSIT'"
+                         " WHERE container_id = ?", (robot_id, container_id))
+            conn.execute("INSERT INTO inventory_log (container_id, event, from_place, to_place, job_id, reason)"
+                         " VALUES (?, 'PICK', ?, ?, ?, ?)", (container_id, here or carrier, robot_id, job_id, mismatch))
+            return mismatch
+
+    def apply_drop(self, site_id: str, container_id: str, robot_id: str, location: str, location_type: str,
+                   job_id: Optional[str] = None) -> Optional[str]:
+        """로봇이 컨테이너를 location 에 내려놓았다. 스테이션이면 AT_STATION, 그 밖에는 자재가 있으면 STORED·없으면 EMPTY.
+        그 자리의 슬롯 잠금을 푼다. 불일치면 그 설명을, 아니면 None."""
+        with self._db.transaction() as conn:
+            row = conn.execute("SELECT location_id, robot_id, item_id, qty FROM container"
+                               " WHERE container_id = ? AND site_id = ?", (container_id, site_id)).fetchone()
+            if row is None:
+                return f"등록되지 않은 컨테이너 {container_id} 를 {robot_id} 가 {location} 에 내려놓았다"
+            here, carrier, item_id, qty = row
+            if here == location and carrier is None:
+                return None   # 같은 보고를 다시 받았다
+            mismatch = None
+            if carrier != robot_id:
+                mismatch = f"{container_id} 기록 위치 {here or carrier} 이나 {robot_id} 가 {location} 에 내려놓았다"
+            occupant = conn.execute("SELECT container_id FROM container WHERE site_id = ? AND location_id = ?"
+                                    " AND container_id != ?", (site_id, location, container_id)).fetchone()
+            if occupant is not None:
+                extra = f"{location} 에 이미 {occupant[0]} 가 기록돼 있다"
+                mismatch = f"{mismatch}; {extra}" if mismatch else extra
+            if location_type == STATION:
+                status = "AT_STATION"
+            else:
+                status = "STORED" if item_id is not None and qty > 0 else "EMPTY"
+            conn.execute("UPDATE container SET location_id = ?, robot_id = NULL, status = ? WHERE container_id = ?",
+                         (location, status, container_id))
+            conn.execute("DELETE FROM slot_lock WHERE site_id = ? AND location_id = ?", (site_id, location))
+            conn.execute("INSERT INTO inventory_log (container_id, event, from_place, to_place, job_id, reason)"
+                         " VALUES (?, 'DROP', ?, ?, ?, ?)", (container_id, here or carrier, location, job_id, mismatch))
+            return mismatch
 
 
 class _LockTaken(Exception):

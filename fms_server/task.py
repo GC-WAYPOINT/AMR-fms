@@ -601,6 +601,9 @@ class JobCoordinator:
         self._ai_decisions = {}
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
         self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
+        # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
+        self.command_listeners: list = []   # fn(job, index, command): pickup·drop 명령이 끝났다
+        self.finish_listeners: list = []    # fn(job): 작업이 success·failed·canceled 가 됐다
         self._unsubscribe = None
         self._lock = threading.RLock()
         from fms_server.traffic import TrafficController
@@ -1077,7 +1080,8 @@ class JobCoordinator:
         job.stage += 1
         job.stage_data = {}
         if job.stage >= len(job.plan):
-            job.done_commands = len(job.commands)
+            before, job.done_commands = job.done_commands, len(job.commands)
+            self._commands_done(job, before)   # 진행률에 안 잡힌 마지막 명령까지 (FR-S-19)
             self._finish(job, JobStatus.SUCCESS, None)
             return False
         job.touch()
@@ -1149,9 +1153,11 @@ class JobCoordinator:
                 elif state.state == RobotState.ERROR:
                     self._fail_multi(job, "로봇이 ERROR 상태")
                 elif state.state in (RobotState.IDLE, RobotState.CHARGING):
+                    before = job.done_commands
                     for n in stage["nodes"]:
                         if n["cmd"] is not None:
                             job.done_commands = max(job.done_commands, n["cmd"] + 1)
+                    self._commands_done(job, before)
                     return self._advance_stage(job)
                 return False
             if now - sd["sent_at"] > ORDER_ACK_TIMEOUT:
@@ -1457,6 +1463,7 @@ class JobCoordinator:
         if job.done_commands != before:
             job.touch()
             self._store.save(job)
+            self._commands_done(job, before)
 
     @_serialized
     def cancel(self, job_id: str, *, actor: Optional[str] = None, reason: Optional[str] = None) -> Job:
@@ -1476,7 +1483,28 @@ class JobCoordinator:
         if job.status == JobStatus.CANCELED:
             self._event("job.canceled", job, actor=actor)
             self._resolve_dependents(job)
+            self._notify_finished(job)
         return job
+
+    def _commands_done(self, job: Job, before: int) -> None:
+        """명령 before..done_commands-1 이 끝났다. pickup·drop 이면 재고 리스너에 알린다 (FR-S-19).
+        진행 경로가 여럿이라 같은 명령을 두 번 알릴 수 있다 — 리스너는 같은 보고를 다시 받아도 결과가 같아야 한다."""
+        upto = min(job.done_commands, len(job.commands))
+        for index in range(max(before, 0), upto):
+            command = job.commands[index]
+            if command.kind in ("pickup", "drop"):
+                for listener in self.command_listeners:
+                    try:
+                        listener(job, index, command)
+                    except Exception:   # 재고 기록 실패가 작업 진행을 막지 않게 한다
+                        log.exception("명령 완료 리스너 실패: %s #%d", job.job_id, index)
+
+    def _notify_finished(self, job: Job) -> None:
+        for listener in self.finish_listeners:
+            try:
+                listener(job)
+            except Exception:
+                log.exception("작업 종료 리스너 실패: %s", job.job_id)
 
     def _resolve_dependents(self, job: Job) -> None:
         """job 이 끝났다 — 이 작업을 선행으로 기다리던 blocked 작업을 처리한다 (FR-S-20, 설계서 6.2-26).
@@ -1912,9 +1940,10 @@ class JobCoordinator:
                 self._event("job.working", job)
             done += job.resume_from
             if done != job.done_commands:
-                job.done_commands = done
+                before, job.done_commands = job.done_commands, done
                 job.touch()
                 self._store.save(job)
+                self._commands_done(job, before)
             return
 
         if job.acknowledged:
@@ -1924,7 +1953,8 @@ class JobCoordinator:
             elif state.state == RobotState.ERROR:
                 self._finish(job, JobStatus.FAILED, "로봇이 ERROR 상태")
             elif state.state in (RobotState.IDLE, RobotState.CHARGING):
-                job.done_commands = len(job.commands)
+                before, job.done_commands = job.done_commands, len(job.commands)
+                self._commands_done(job, before)   # 진행률에 안 잡힌 마지막 명령까지 (FR-S-19)
                 self._finish(job, JobStatus.SUCCESS, None)
 
     def _finish(self, job: Job, status: JobStatus, error: Optional[str]) -> None:
@@ -1941,3 +1971,4 @@ class JobCoordinator:
                     duration=self._since(job.dispatched_at),
                     done_commands=job.done_commands, total_commands=len(job.commands))
         self._resolve_dependents(job)
+        self._notify_finished(job)

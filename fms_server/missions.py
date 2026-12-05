@@ -15,6 +15,10 @@
 - 작업: PICK·DROP 두 명령짜리 게시판 작업(auto_assign)을 만들고 `mission_job` 에 연결한다.
   선행이 있는 작업은 `depends_on` 으로 만들어 blocked 로 두고, 선행이 success 면 pending 으로 풀린다 (FR-S-20).
 - 후보가 없으면 미션은 PENDING(사유 NO_STOCK·NO_FREE_SLOT)으로 남고 `tick` 이 10초마다 다시 분해한다.
+- 추적 (FR-S-19, 6.2-25): 코디네이터가 pickup·drop 명령 완료를 알리면(`on_command_done`) payload_id 컨테이너의
+  위치를 바꾸고 이력을 남긴다. 기록과 다르면 `inventory.mismatch` 경보. 작업이 끝나면(`on_job_finished`) 미션 상태:
+  작업이 모두 success 면 COMPLETED·잠금 해제, 실패·취소면 선행 실패 정책에 따라 ON_HOLD(HOLD) 또는 FAILED·잠금 해제
+  (CASCADE_CANCEL). 재시도한 작업은 retry_of 를 따라가 원래 미션 작업 자리로 본다.
 
 락 순서: JobCoordinator.lock -> LocationStore._lock -> AppDb.lock. location 목록은 먼저 읽고,
 DB 트랜잭션 안에서는 다른 락을 잡지 않는다. 작업 생성(JobStore)은 DB 트랜잭션 밖에서 한다.
@@ -31,7 +35,8 @@ from typing import Callable, Optional
 from common.map_annotations import LocationType
 from fms_server.appdb import AppDb, iso
 from fms_server.inventory import InventoryStore
-from fms_server.task import JobError, _parse_command, resolve_steps
+from fms_server import task as task_module
+from fms_server.task import JobError, JobNotFound, JobStatus, _parse_command, resolve_steps
 
 log = logging.getLogger("fms.missions")
 
@@ -129,8 +134,8 @@ class _Plan:
 class MissionPlanner:
     def __init__(self, db: AppDb, registry, jobs, fleet, lock, *,
                  congestion: Optional[Callable[[str, str, str], float]] = None,
-                 clock: Callable[[], float] = time.time) -> None:
-        """lock 은 JobCoordinator.lock — 잠금·작업 생성을 배정 루프와 직렬화한다."""
+                 clock: Callable[[], float] = time.time, events=None) -> None:
+        """lock 은 JobCoordinator.lock — 잠금·작업 생성을 배정 루프와 직렬화한다. events 는 EventLog (없으면 안 남긴다)."""
         self._db = db
         self._inventory = InventoryStore(db)
         self._registry = registry
@@ -139,6 +144,7 @@ class MissionPlanner:
         self._lock = lock
         self._congestion = congestion
         self._clock = clock
+        self._events = events
         self._next_retry = 0.0
 
     # -- 미션 ----------------------------------------------------------------
@@ -261,6 +267,105 @@ class MissionPlanner:
                 self.decompose(mission_id)
             except (MissionError, MissionNotFound, JobError) as exc:
                 log.warning("미션 %s 재시도 실패: %s", mission_id, exc)
+
+    # -- 추적 · 미션 상태 (FR-S-19) -------------------------------------------------
+    # 코디네이터 리스너. 코디네이터 락 안(paho 스레드)에서 불린다.
+
+    def on_command_done(self, job, index: int, command) -> None:
+        """pickup·drop 명령이 끝났다 — payload_id 컨테이너 위치를 바꾼다 (FN-26). 같은 보고가 다시 와도 결과가 같다."""
+        cid = (command.params or {}).get("payload_id")
+        if not cid or not job.robot_id or not command.target:
+            return
+        known = self._db.query("SELECT 1 FROM container WHERE container_id = ? AND site_id = ?", (cid, job.site_id))
+        if not known and self._mission_of(job.job_id) is None:
+            return   # 재고에 없는 payload (재고와 무관한 일반 작업)
+        if command.kind == "pickup":
+            mismatch = self._inventory.apply_pick(job.site_id, cid, job.robot_id, command.target, job.job_id)
+            kind = "inventory.picked"
+        else:
+            try:
+                loc_type = self._registry.location_store(job.site_id).get(command.target).type
+            except Exception:
+                loc_type = None
+            mismatch = self._inventory.apply_drop(job.site_id, cid, job.robot_id, command.target, loc_type, job.job_id)
+            kind = "inventory.dropped"
+        self._event(kind, site_id=job.site_id, job_id=job.job_id, robot_id=job.robot_id, container_id=cid,
+                    location=command.target)
+        if mismatch:
+            log.warning("재고 불일치: %s", mismatch)
+            self._event("inventory.mismatch", "warning", site_id=job.site_id, job_id=job.job_id,
+                        robot_id=job.robot_id, container_id=cid, message=mismatch, alert_key=cid)
+
+    def on_job_finished(self, job) -> None:
+        """작업이 끝났다 — 그 작업이 속한 미션의 상태를 정한다 (6.2-26)."""
+        mission_id = self._mission_of(job.job_id)
+        if mission_id is None:
+            return
+        rows = self._db.query("SELECT status, site_id FROM mission WHERE mission_id = ?", (mission_id,))
+        if not rows or rows[0][0] not in ("IN_PROGRESS", "ON_HOLD"):
+            return
+        status = rows[0][0]
+        links = [r[0] for r in self._db.query("SELECT job_id FROM mission_job WHERE mission_id = ? ORDER BY seq",
+                                              (mission_id,))]
+        current = [self._latest(j) for j in links]
+        states = [j.status if j is not None else None for j in current]
+        if all(s == JobStatus.SUCCESS for s in states):
+            self._close(mission_id, "COMPLETED", "info")
+        elif job.status in (JobStatus.FAILED, JobStatus.CANCELED):
+            if task_module.DEPENDENCY_FAILURE_POLICY == task_module.DEPENDENCY_CASCADE:
+                self._close(mission_id, "FAILED", "error", job_id=job.job_id)
+            elif status != "ON_HOLD":
+                self._set_status(mission_id, "ON_HOLD")
+                self._event("mission.on_hold", "warning", site_id=job.site_id, mission_id=mission_id,
+                            job_id=job.job_id, alert_key=f"M{mission_id}",
+                            message=f"미션 {mission_id}: 작업 {job.job_id} {job.status.value} — 운영자 확인 필요")
+        elif status == "ON_HOLD" and not any(s in (JobStatus.FAILED, JobStatus.CANCELED) for s in states):
+            self._set_status(mission_id, "IN_PROGRESS")   # 재시도한 작업이 이어 가고 있다
+
+    def _close(self, mission_id: int, status: str, severity: str, **data) -> None:
+        with self._db.transaction() as conn:   # 상태와 잠금 해제를 함께 (완료됐는데 잠금이 남는 일이 없게)
+            conn.execute("UPDATE mission SET status = ?, finished_at = ((julianday('now') - 2440587.5) * 86400.0)"
+                         " WHERE mission_id = ?", (status, mission_id))
+            self._inventory.unlock(mission_id, conn)
+        site = self._db.query("SELECT site_id FROM mission WHERE mission_id = ?", (mission_id,))[0][0]
+        log.info("미션 %s -> %s", mission_id, status)
+        self._event(f"mission.{status.lower()}", severity, site_id=site, mission_id=mission_id, **data)
+
+    def _set_status(self, mission_id: int, status: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute("UPDATE mission SET status = ? WHERE mission_id = ?", (status, mission_id))
+        log.info("미션 %s -> %s", mission_id, status)
+
+    def _mission_of(self, job_id: str) -> Optional[int]:
+        """job_id(또는 그것이 재시도한 원본)가 속한 미션."""
+        for _ in range(20):   # 재시도 사슬 상한
+            row = self._db.query("SELECT mission_id FROM mission_job WHERE job_id = ?", (job_id,))
+            if row:
+                return row[0][0]
+            try:
+                job_id = self._jobs.get(job_id).retry_of
+            except JobNotFound:
+                return None
+            if not job_id:
+                return None
+        return None
+
+    def _latest(self, job_id: str):
+        """미션 작업 자리의 지금 작업: 재시도했으면 가장 마지막 재시도 작업."""
+        try:
+            job = self._jobs.get(job_id)
+        except JobNotFound:
+            return None
+        for _ in range(20):
+            retries = [j for j in self._jobs.list(job.site_id) if j.retry_of == job.job_id]
+            if not retries:
+                return job
+            job = max(retries, key=lambda j: (j.created_at, j.job_id))
+        return job
+
+    def _event(self, kind: str, severity: str = "info", **data) -> None:
+        if self._events is not None:
+            self._events.record(kind, severity=severity, **data)
 
     # -- 선택 (FN-19 · FN-20) ---------------------------------------------------
 
