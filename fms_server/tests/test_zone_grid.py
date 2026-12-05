@@ -43,6 +43,17 @@ def test_shortest_and_blocked_goal():
     assert zone_grid.path(free, (0, 0), (0, 0)) == [(0, 0)]
 
 
+def test_one_time_zone_penalty_can_choose_longer_corridor():
+    free = np.ones((5, 7), dtype=bool)
+    direct = zone_grid.path(free, (0, 2), (6, 2))
+    assert (3, 2) in direct
+
+    expensive = np.zeros_like(free)
+    expensive[2, 2:5] = True
+    detour = zone_grid.path(free, (0, 2), (6, 2), penalty_masks=[(expensive, 10.0)])
+    assert not any(expensive[y, x] for x, y in detour)
+
+
 def test_path_goes_around_obstacle():
     free = np.ones((9, 9), dtype=bool)
     free[1:9, 4] = False       # 아래가 막힌 세로 벽. 위(y=0)로 돌아가야 한다

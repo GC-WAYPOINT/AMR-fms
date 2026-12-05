@@ -36,8 +36,19 @@ def coarsen(fine: np.ndarray, factor: int) -> np.ndarray:
     return padded.reshape(H, factor, W, factor).any(axis=(1, 3))
 
 
-def path(free: np.ndarray, start: tuple[int, int], goal: tuple[int, int]) -> list[tuple[int, int]]:
-    """free 격자에서 start(칸 x, y)부터 goal 까지 최단 경로 칸 목록 (양 끝 포함). 못 가면 []."""
+def path(
+    free: np.ndarray,
+    start: tuple[int, int],
+    goal: tuple[int, int],
+    *,
+    penalty_masks: list[tuple[np.ndarray, float]] | None = None,
+) -> list[tuple[int, int]]:
+    """free 격자의 최저 비용 경로.
+
+    ``penalty_masks`` 는 ``(영역, 추가 비용)`` 목록이다. 경로가 영역에 처음
+    들어갈 때만 비용을 한 번 더한다. 예상 존 대기를 거리로 환산해도 존
+    내부 길이에 따라 중복 부과되지 않게 하기 위한 상태 확장 Dijkstra다.
+    """
     h, w = free.shape
     def inside(p):
         return 0 <= p[0] < w and 0 <= p[1] < h and free[p[1], p[0]]
@@ -55,25 +66,43 @@ def path(free: np.ndarray, start: tuple[int, int], goal: tuple[int, int]) -> lis
         dx, dy = abs(i % W - gx), abs(i // W - gy)
         return max(dx, dy) + (_SQRT2 - 1) * min(dx, dy)
 
-    cost, prev = {s: 0.0}, {}
-    heap = [(heuristic(s), 0.0, s)]
+    penalties = [(np.pad(mask.astype(bool), 1).ravel(), float(value))
+                 for mask, value in (penalty_masks or []) if value > 0]
+
+    def bits_at(index):
+        bits = 0
+        for bit, (mask, _) in enumerate(penalties):
+            if mask[index]:
+                bits |= 1 << bit
+        return bits
+
+    initial = bits_at(s)
+    start_state = (s, initial)
+    cost, prev = {start_state: 0.0}, {}
+    heap = [(heuristic(s), 0.0, s, initial)]
     straight = (1, -1, W, -W)
     diagonal = ((1 + W, 1, W), (1 - W, 1, -W), (-1 + W, -1, W), (-1 - W, -1, -W))
     while heap:
-        _, d, i = heapq.heappop(heap)
-        if d > cost[i]:
+        _, d, i, entered = heapq.heappop(heap)
+        state = (i, entered)
+        if d > cost[state]:
             continue
         if i == g:
-            cells = [i]
-            while i != s:
-                i = prev[i]
-                cells.append(i)
+            cells = [state[0]]
+            while state != start_state:
+                state = prev[state]
+                cells.append(state[0])
             return [(c % W - 1, c // W - 1) for c in reversed(cells)]
         steps = [(i + o, 1.0) for o in straight if flat[i + o]]
         steps += [(i + o, _SQRT2) for o, a, b in diagonal if flat[i + o] and flat[i + a] and flat[i + b]]
         for n, step in steps:
-            nd = d + step
-            if nd < cost.get(n, math.inf):
-                cost[n], prev[n] = nd, i
-                heapq.heappush(heap, (nd + heuristic(n), nd, n))
+            present = bits_at(n)
+            newly_entered = present & ~entered
+            extra = sum(value for bit, (_, value) in enumerate(penalties)
+                        if newly_entered & (1 << bit))
+            next_state = (n, entered | present)
+            nd = d + step + extra
+            if nd < cost.get(next_state, math.inf):
+                cost[next_state], prev[next_state] = nd, state
+                heapq.heappush(heap, (nd + heuristic(n), nd, n, next_state[1]))
     return []

@@ -102,6 +102,24 @@ def test_opportunity_charging_after_idle(env, battery):
     assert len(system_jobs(jobs, "charge")) == 1
 
 
+def test_predicted_post_job_soc_sends_robot_to_charge(env, battery):
+    c, registry, jobs, coord, mqtt, online = env
+    manager, _ = battery
+    manager.set_policy("hq", {"enabled": True, "low": 25, "min_job_charge": 20})
+    online("AMR-001", battery=55.0)
+    task = jobs.create("hq", [{"type": "move", "target": "a1"}])
+
+    manager.request_predicted_charge("hq", "AMR-001", task.job_id, 15.0, source="ai")
+    manager.tick()
+
+    charge = system_jobs(jobs, "charge")
+    assert len(charge) == 1 and charge[0].robot_id == "AMR-001"
+    event = app.state.events.query(kind="charge.requested", robot="AMR-001")[0]
+    assert event["data"]["predictive"] is True
+    assert event["data"]["predicted_soc"] == 15.0
+    assert event["data"]["requested_by_job"] == task.job_id
+
+
 def test_charger_group_restriction(env, battery):
     c, registry, jobs, coord, mqtt, online = env
     manager, _ = battery

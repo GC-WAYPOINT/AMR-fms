@@ -123,6 +123,20 @@ def test_zone_is_not_baked_and_gate_snapshots_survive_rebake(env):
     assert store.verify_integrity('f1') == []
 
 
+def test_congestion_heatmap_returns_gate_coordinates_and_rule_fallback(env):
+    zone = add_zone(env)
+    response = env['client'].get('/api/v1/ai/sites/hq/maps/f1/congestion-heatmap')
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['site_id'] == 'hq' and body['map_id'] == 'f1'
+    assert body['count'] == 2
+    west = next(row for row in body['nodes'] if row['gate_id'] == 'west')
+    assert west['zone_id'] == zone['zone_id']
+    assert (west['x'], west['y']) == (5.0, 3.0)
+    assert west['expected_wait_s'] == 0.0
+    assert west['source'] == 'rule' and west['intensity'] == 0.0
+
+
 def test_floor_limit_queues_and_releases_after_confirmed_completion(env):
     assert env['client'].put(BASE+'/traffic',json={'max_moving_robots':1}).status_code == 200
     a, oa = dispatch(env,'R1','east')
@@ -519,3 +533,18 @@ def test_straight_route_through_two_automatic_zones_waits_between_them(env):
     first, second = route[0][1], route[1][1]
     assert 6 < first.exit.x < 8 and 6 < second.wait.x < 8   # 두 존 사이에서 서고 다시 허가를 받는다
     assert first.wait.x < 5 and second.exit.x > 9
+
+
+def test_expected_wait_penalty_can_route_around_busy_zone(env):
+    """예상 대기 비용은 허가 규칙을 바꾸지 않고 A* 통로 선택만 우회시킨다."""
+    from common.map_annotations import Zone, ZoneType, rectangle_polygon
+    from fms_server.traffic import ZonePlanner
+
+    zone = Zone(zone_id="busy", name="붐비는 주 통로", type=ZoneType.OCCUPANCY,
+                polygon=rectangle_polygon(7, 3, 2, 4))
+    store = env["registry"].map_store("hq")
+    planner = ZonePlanner(store.load_map_model("f1"), [zone], env["fleet"].get("R1").state)
+    start, goal = Pose(x=2, y=5, theta=0), Pose(x=14, y=5, theta=0)
+
+    assert [item[0].zone_id for item in planner.route(start, goal)] == ["busy"]
+    assert planner.route(start, goal, {"busy": 30.0}) == []

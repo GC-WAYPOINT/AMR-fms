@@ -136,7 +136,7 @@ gh project item-edit --id $ITEM --project-id $P --field-id $F --single-select-op
 
 ## 6. 기술 결정 (팀 확정, 바꾸지 않는다)
 
-- **저장소**: MySQL 로 옮기지 않는다. 기존 JSON 파일 + sqlite(`events.db`)를 유지하고, 새 데이터(사용자·미션·재고·예약·AI 기록)는 **sqlite** 로 만든다. 스키마 생성 SQL 은 파일로 남긴다 (산출물 Data.sql 용).
+- **저장소**: MySQL 로 옮기지 않는다. 기존 JSON 파일 + sqlite(`events.db`)를 유지하고, 새 데이터(사용자·미션·재고·예약·AI 기록)는 **sqlite** 로 만든다. 스키마 생성 SQL 은 파일로 남긴다 (산출물 Data.sql 용). 초기 ADMIN 계정은 `FMS_AUTH=1`로 시작한 뒤 admin API 키를 이용해 사용자 관리 API에서 생성하며 SQL 시드는 두지 않는다.
 - **교통 제어**: 현재 점유 존 교통(`fms_server/traffic.py`)은 지우지 않는다. 로드맵 그래프 + 시공간 예약은 **새 전략**으로 추가하고 설정으로 고른다 (기본값은 점유 존). 기존 동작과 테스트가 그대로 통과해야 한다.
 - **웹 (2026-12-04 팀장 승인, INF-02 #115)**: 기존 관제·편집 화면(`fms_server/static/` 순수 HTML/JS, 경로 `/`)은 그대로 두고 React 로 옮기지 않는다. 설계서의 신규 화면(로그인·사용자 관리·미션·재고·지표·AI)은 `frontend/` 의 React + Vite(JavaScript/JSX, TypeScript 는 쓰지 않는다)로 만들고, FastAPI 가 빌드 결과(`frontend/dist/`)를 `/react/` 로 제공한다. 같은 기능을 두 화면에 만들지 않는다. 신규 기능은 API(REST·WebSocket)와 pytest 부터 만들고 화면은 그 API 만 부른다. npm 패키지는 `frontend/package.json` 에 버전 고정으로 추가하고 이슈 댓글에 적는다. Node `^20.19.0 || >=22.12.0` 이 필요하다.
 - **프로토콜(MQTT 스키마)**: 원본은 `AMR-fms/common/{schemas,map_model,map_annotations}.py`. 바꿔야 하면 먼저 이슈 댓글로 팀장에게 알리고 승인 뒤 고친다. 고치면 `AMR-simulator/viewer/common/` 사본을 `cp` 로 같이 갱신한다 (FMS `test_common_sync.py` 가 검사). C++ 포팅은 팀장 몫이다.

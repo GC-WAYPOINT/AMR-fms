@@ -90,6 +90,13 @@ def test_assign_snapshot_counts_other_jobs_before_own_reservation(env):
     assert snap_a["zones"][0]["reserved_ahead"] == 0          # 자기 자신은 세지 않는다
     assert snap_a["zones"][0]["occupied"] is False
     assert snap_a["soc"] == 90.0 and snap_a["robots"] == 3
+    assert snap_a["plan_dist_m"] > 0 and snap_a["floors"] == 1
+    assert snap_a["zones_on_path"] == 1 and snap_a["exp_wait_s"] == 0
+    assert snap_a["zones"][0]["order_density"] == 0.333
+    assert snap_a["zones"][0]["eta_to_wait_s"] > 0
+    for field in ("map_id", "dir", "eta_to_wait_s", "order_density",
+                  "moving_robots", "floor_cap", "avg_pass_s", "occ_elapsed_s"):
+        assert field in snap_a["zones"][0]
 
     env["report"]("R1", 5, 3, oa, node=0)                     # R1 존 점유
     b, ob = dispatch(env, "R2", "west")

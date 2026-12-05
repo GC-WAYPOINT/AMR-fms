@@ -107,6 +107,9 @@ def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
             # 진행 중 작업은 변경 전 그래프로 끝낸다. 현재는 안전하게 편집 자체를 차단한다.
             from fms_server.api.traffic import ensure_editable
             ensure_editable(request, site_id, map_id)
+            if (not body.use_for_jobs and request.app.state.job_coordinator.traffic.options(site_id,map_id)['traffic_control']
+                    == 'RESERVATION'):
+                raise HTTPException(409, 'ZONE 전략으로 전환한 뒤 로드맵 작업 적용을 끄세요.')
             locations = [loc for loc in request.app.state.sites.location_store(site_id).list() if loc.map_id == map_id]
             positions = {n.node_id: model.world_to_pixel(n.x, n.y) for n in body.nodes}
             for loc in locations:
@@ -147,6 +150,9 @@ def set_job_routing(site_id: str, map_id: str, body: RoutingRequest, request: Re
             _context(request, site_id, map_id, body.map_version)
             from fms_server.api.traffic import ensure_editable
             ensure_editable(request, site_id, map_id)
+            if (not body.use_for_jobs and request.app.state.job_coordinator.traffic.options(site_id,map_id)['traffic_control']
+                    == 'RESERVATION'):
+                raise HTTPException(409, 'ZONE 전략으로 전환한 뒤 로드맵 작업 적용을 끄세요.')
             # 점유 존이 없는 기존 작업도 실행 중에는 경로 전략을 바꾸지 않는다.
             for job in request.app.state.jobs.list(site_id):
                 if job.status.value not in ('assigned', 'working', 'canceling'):

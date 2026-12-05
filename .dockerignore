@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+__pycache__
+.pytest_cache
+.coverage
+coverage*.json
+htmlcov
+datasets
+models
+runs
+logs
+fms_server/maps
+*.pyc

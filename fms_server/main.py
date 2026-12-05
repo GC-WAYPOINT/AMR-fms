@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from fms_server.api.broadcaster import FleetBroadcaster
@@ -33,7 +33,7 @@ from fms_server.api.robots import router as robots_router
 from fms_server.api.sites import router as sites_router
 from fms_server.api.zones import router as zones_router
 from fms_server.api.map_pixels import router as map_pixels_router
-from fms_server.api.traffic import router as traffic_router
+from fms_server.api.traffic import router as traffic_router, reservation_router
 from fms_server.api.roadmaps import router as roadmaps_router
 from fms_server.api.map_points import router as map_points_router
 from fms_server.api.pickup_stations import router as pickup_stations_router
@@ -52,8 +52,12 @@ from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
 from fms_server.api.inventory import router as inventory_router
+from fms_server.api.experiments import router as experiments_router
+from fms_server.api.training import router as training_router
+from fms_server.api.ai_management import router as ai_management_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
+from fms_server.api.users import router as users_router
 from fms_server.alerts import AlertManager
 from fms_server.auth import AuthStore, authorize
 from fms_server.webhooks import WebhookManager
@@ -63,6 +67,12 @@ from fms_server.events import EventLog
 from fms_server.appdb import AppDb
 from fms_server.missions import MissionPlanner
 from fms_server.robot_events import RobotEventRecorder
+from fms_server.training import TrainingRunStore
+from fms_server.dataset_catalog import DatasetCatalog
+from fms_server.model_registry import ModelRegistry
+from fms_server.ai_adapter import AIAdapter
+from fms_server.anomaly_monitor import AnomalyMonitor
+from fms_server.policy_tuning import PolicyTuner
 
 logging.basicConfig(
     level=logging.INFO,
@@ -86,6 +96,11 @@ async def lifespan(app: FastAPI):
 async def _lifespan(app: FastAPI, appdb: AppDb):
     registry = SiteRegistry(settings.data_root)
     events = EventLog(settings.data_root, retention_days=settings.event_retention_days)
+    training = TrainingRunStore(appdb, events=events)
+    models = ModelRegistry(settings.ai_dir, events=events)
+    datasets = DatasetCatalog(settings.ai_dataset_dir)
+    ai = AIAdapter(timeout_ms=settings.ai_timeout_ms, events=events)
+    ai.reload(models)
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
     coordinator = SiteCoordinator(fleet, registry, mqtt, settings.public_url, robot_token=settings.robot_token)
@@ -95,6 +110,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     app.state.auth = auth
     broadcaster = FleetBroadcaster(fleet, registry)
     jobs = JobStore(settings.data_root)
+    policy_tuner = PolicyTuner(settings.data_root)
     elevator_ctl = ElevatorController(settings, events=events,
                                       lease_path=Path(settings.data_root) / "elevator_leases.json")
     door_ctl = DoorController(settings, events=events)
@@ -108,7 +124,8 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
 
     job_coordinator = JobCoordinator(fleet, registry, jobs, mqtt, elevators=elevator_store,
                                      elevator_ctl=elevator_ctl, site_coordinator=coordinator, events=events,
-                                     door_ctl=door_ctl, app_db=appdb)
+                                     door_ctl=door_ctl, app_db=appdb, ai=ai)
+    job_coordinator.assignment_policy = policy_tuner
     elevator_ctl.add_listener(job_coordinator.on_elevator_state)
     elevator_sim = (BuiltinElevatorSim(settings, elevator_store, lambda: app.state.sites)
                     if settings.elevator_sim else None)
@@ -124,19 +141,29 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
         ("battery", battery.tick), ("scheduler", scheduler.tick), ("robot-events", robot_events.tick)])
     app.state.battery, app.state.schedules, app.state.scheduler = battery, schedules, scheduler
     alerts = AlertManager(events, job_coordinator, battery=battery, elevators=elevator_store)
+    anomaly_monitor = AnomalyMonitor(
+        fleet, registry, ai, alerts, enabled=settings.ai_anomaly,
+    )
     webhooks = WebhookManager(events, settings.data_root)
     event_stream = EventStream(events)
     allocator.ticks.append(("alerts", alerts.tick))
     missions = MissionPlanner(appdb, registry, jobs, fleet, job_coordinator.lock)   # 미션 분해 (FR-S-18)
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions
+    allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))
     app.state.alerts, app.state.webhooks, app.state.event_stream = alerts, webhooks, event_stream
+    app.state.anomaly_monitor = anomaly_monitor
     app.state.presets = presets
     app.state.allocator = allocator
 
     app.state.settings = settings
     app.state.events = events
     app.state.db = appdb
+    app.state.training = training
+    app.state.models = models
+    app.state.datasets = datasets
+    app.state.policy_tuner = policy_tuner
+    app.state.ai = ai
     app.state.robot_events = robot_events
     app.state.sites = registry
     app.state.fleet = fleet
@@ -200,6 +227,7 @@ app.include_router(presets_router, dependencies=_AUTH)
 app.include_router(zones_router, dependencies=_AUTH)
 app.include_router(map_pixels_router, dependencies=_AUTH)
 app.include_router(traffic_router, dependencies=_AUTH)
+app.include_router(reservation_router, dependencies=_AUTH)
 app.include_router(roadmaps_router, dependencies=_AUTH)
 app.include_router(map_points_router, dependencies=_AUTH)
 app.include_router(pickup_stations_router, dependencies=_AUTH)
@@ -208,11 +236,39 @@ app.include_router(events_router, dependencies=_AUTH)
 app.include_router(ops_router, dependencies=_AUTH)
 app.include_router(observe_router, dependencies=_AUTH)
 app.include_router(auth_router, dependencies=_AUTH)
+app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
+app.include_router(experiments_router, dependencies=_AUTH)
+app.include_router(training_router, dependencies=_AUTH)
+app.include_router(ai_management_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
+_REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 app.mount("/static", StaticFiles(directory=_ADMIN_HTML.parent), name="static")
+
+
+def _mount_react_ui(app: FastAPI, dist_dir: Path) -> None:
+    if dist_dir.is_dir():
+        app.mount("/react", StaticFiles(directory=dist_dir, html=True), name="react")
+        return
+
+    @app.get("/react", include_in_schema=False)
+    @app.get("/react/", include_in_schema=False)
+    @app.get("/react/{asset_path:path}", include_in_schema=False)
+    def react_build_missing() -> HTMLResponse:
+        return HTMLResponse(
+            "<!doctype html><html lang='ko'><meta charset='utf-8'>"
+            "<title>React 화면 빌드 필요</title>"
+            "<main><h1>React 화면을 아직 빌드하지 않았습니다.</h1>"
+            "<p>저장소 루트의 frontend 디렉터리에서 "
+            "<code>npm ci &amp;&amp; npm run build</code>를 실행한 뒤 "
+            "FMS를 다시 시작해 주세요.</p></main></html>",
+            status_code=503,
+        )
+
+
+_mount_react_ui(app, _REACT_DIST)
 
 
 @app.get("/", include_in_schema=False)

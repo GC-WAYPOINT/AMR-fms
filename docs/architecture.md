@@ -1,6 +1,6 @@
 # 개발 구조와 구현 규칙
 
-[프로젝트 시작 안내](../README.md) · [에이전트 작업 규칙](../CLAUDE.md) · [운영 제어와 관측](operations.md) · [충전과 대기 위치](charging.md) · [로드맵](roadmap.md)
+[프로젝트 시작 안내](../README.md) · [에이전트 작업 규칙](../CLAUDE.md) · [운영 제어와 관측](operations.md) · [충전과 대기 위치](charging.md) · [AI 학습·운영](ai.md) · [AI 데이터 정제](ai-dataset.md) · [로드맵](roadmap.md)
 
 구현의 세부 규칙을 모은 문서다. 설치·실행은 README, 서버 사용/API는 FMS README에서 관리한다.
 기존 설계의 검증 수치와 성능 값은 개발 당시의 관측 참고값이며 환경에 따라 달라진다.
@@ -32,7 +32,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
   락 순서는 `JobCoordinator.lock → _EDIT_LOCK → LocationStore._lock`이다. 생성·zone 변경은 `edit_zone(activate=False)`로 새 버전을 준비하고
   location을 쓴 뒤 활성화한다. 두 파일은 원자적이지 않으므로 목록 조회가 양쪽을 대조해 broken을 표시하고 삭제로 정리한다.
   pickup zone은 `prohibit_zones()`에 들지 않아 굽지 않는다.
-- HTML/CSS/JS는 `fms_server/static/`에서 제공하며 npm 빌드나 CDN은 필요 없다. `fms.js`는 현장·맵 선택과 Canvas, `zone-editor.js`/`map-points.js`는 배치 편집, `jobs.js`는 프리셋과 게시판을 맡는다. 메뉴 분류와 여닫기 방식은 [웹 UI 사용 순서](../fms_server/README.md#웹-ui-사용-순서)를 따른다.
+- 기존 관제 UI의 HTML/CSS/JS는 `fms_server/static/`에서 제공하며 `/` 경로를 유지한다. `fms.js`는 현장·맵 선택과 Canvas, `zone-editor.js`/`map-points.js`는 배치 편집, `jobs.js`는 프리셋과 게시판을 맡는다. 신규 화면의 React 소스는 `frontend/`에서 Vite로 빌드하고 FastAPI가 `/react/`에서 제공한다. 메뉴 분류와 여닫기 방식은 [웹 UI 사용 순서](../fms_server/README.md#웹-ui-사용-순서)를 따른다.
 - `robot-details.js`는 DOM을 유지하며 팝업 데이터를 갱신한다. `elevator-status.js`는 운행 상태 표만 갱신해 연결 편집 폼을 보존한다. 서버 미연결, 상태 미수신, 오래된 마지막 수신값을 구분한다.
 
 ## 이벤트 로그와 그 위의 기능
@@ -42,7 +42,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - `robot_events.py` 는 `Fleet` 리스너로 State 의 **변화만** 남기고, 상태별 체류 시간과 주행 거리를 1분마다 `robot.usage` 로 저장한다.
 - `kpi.py` 는 이벤트를 읽어 집계만 한다 (상태 저장 없음). `alerts.py` 는 배정 루프에서 상태 규칙을 평가하고 이벤트 구독으로 사건 규칙을 받는다. `webhooks.py` 는 이벤트 구독에서 대기열에 넣고 `webhooks` 워커가 보낸다.
 - `api/observe.py` 의 `EventStream` 은 워커 스레드의 이벤트를 `call_soon_threadsafe` 로 asyncio 루프에 넘겨 WebSocket 으로 흘린다.
-- `auth.py` 의 `authorize` 는 모든 API 라우터의 의존성이다. `FMS_AUTH=0` 이면 바로 통과한다. 역할은 메서드로 정한다 (GET viewer, 그 밖 operator, 키·webhook·현장 삭제 admin).
+- `auth.py` 의 `authorize` 는 모든 API 라우터의 의존성이다. 일반 API는 `FMS_AUTH=0`이면 바로 통과하지만, 계정 관리(`/api/v1/users`)는 인증이 꺼져 있으면 503으로 막는다. 인증을 켜면 계정 관리와 키·webhook·현장 삭제는 admin API 키만 허용한다.
 
 ## 업무 DB (`fms.db`)
 
@@ -50,6 +50,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - 스키마 원본은 `fms_server/sql/Data.sql`(산출물 Data.sql, 23개 테이블)이다. 서버가 시작할 때마다 이 파일을 실행한다 (`IF NOT EXISTS`). 버전은 `PRAGMA user_version` 에 적고, 서버보다 새 버전 파일이면 시작하지 않는다.
 - 시각 컬럼(`*_at`, `locked_until`)은 모두 UTC Unix epoch 초(REAL)다. `events.db` 의 `ts` 와 같은 단위라 이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 코드에서 넣을 때는 `appdb.now()` 를 쓴다. REST 응답의 `*_at` 은 기존 API(jobs·locations)처럼 ISO 8601 UTC 문자열로 바꿔 내보낸다 (`appdb.iso()`). DB 는 epoch, API 는 ISO 다. `updated_at` 은 UPDATE 때 트리거가 갱신한다 (직접 넣은 값은 그대로 둔다).
 - 스키마를 바꿔 기존 파일 변환이 필요하면 `SCHEMA_VERSION` 을 올리고 `_open` 에 변환 단계를 더한다. v1(#119, 시각 TEXT) → v2 는 `_migrate_v1` 이 데이터를 보존하며 바꾼다.
+- `user` 계정 CRUD는 `users.py`와 `api/users.py`가 담당한다. 첫 활성 ADMIN은 인증을 켠 뒤 admin API 키로 생성하며, 스키마 시드 계정은 두지 않는다. 비밀번호는 bcrypt 해시만 저장한다.
 - 보존 기간으로 지우는 `events.db` 와 섞지 않으려고 파일을 나눴다. 연결은 하나를 RLock 으로 나눠 쓴다 (단일 프로세스·worker 1개 전제). `foreign_keys` 는 연결마다 켠다.
 - lifespan 이 열어 `app.state.db` 에 싣고 종료 때 닫는다 (초기화가 중간에 실패해도 닫힌다). 쓰기는 `with db.transaction() as c:` 로 하고 예외가 나면 전부 되돌린다. 읽기는 `db.query(sql, params)`.
 - 로드맵 API와 작업 경로 계획도 같은 `AppDb`를 주입받는다. `roadmap_node`·`roadmap_edge`는 #119의 컬럼을 유지하고, FR-A-08의 보조 설정을 `roadmap_metadata`에 저장한다.
@@ -66,11 +67,22 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - 후보가 없으면 미션은 PENDING(사유 `NO_STOCK`·`NO_FREE_SLOT`)으로 남고, allocator tick 이 10초마다 다시 분해한다. 미션 완료·잠금 해제(FR-S-19), 취소(FR-U-11)는 아직 없다.
 - 락 순서: `JobCoordinator.lock` 안에서 location 목록을 먼저 읽고, DB 트랜잭션 안에서는 다른 락을 잡지 않는다. 작업 생성은 DB 트랜잭션 밖에서 하고, 실패하면 잠금을 푼다.
 
+## AI 데이터 정제
+
+- `ai/dataset.py`는 운행 폴더의 이벤트와 State를 특징 생성 전에 정제한다.
+- 무효 운행·워밍업·맵 밖 좌표·`header_id` 역행을 제외하고, 결측이나 형식 오류 행은 이유와 함께 별도로 보존한다.
+- 입력 계약과 호출 예시는 [AI 데이터 정제](ai-dataset.md)에서 관리한다.
+- `ai_adapter.py`는 모델 부재·예외·NaN·시간 초과 시 규칙값을 반환한다. 시간 초과 뒤 60초 동안 해당 종류의 차단기를 열고, 같은 대체 이유 이벤트는 분당 한 번만 기록한다.
+- `ai/checkpoint.py`와 `deploy/ai/`는 Spot VM 학습의 epoch 재개, 체크포인트 해시 검증, 결과 동기화와 정상 완료 후 자동 종료를 담당한다.
+- `training.py`는 공유 `AppDb`의 `ai_training_run` 테이블에 학습 시작·epoch 진행·선점 재개·완료를 기록한다. REST 경로는 `/api/v1/ai/training-runs`이며 스키마 원본은 `fms_server/sql/Data.sql`이다.
+- `model_registry.py`는 `models/{kind}/{name}/model_card.json`을 등록하고 채택 모델만 활성화하며 `active.json` 이력으로 롤백한다. `dataset_catalog.py`는 `datasets/{version}/manifest.json`의 운행·seed·샘플·특징 정보를 조회한다.
+- 학습·평가·ONNX 변환·운영 반영 절차는 [AI 학습·평가·운영 추론](ai.md)에서 관리한다.
+
 ## 운영 제어와 자동화
 
 - 새 주기 로직은 스레드를 만들지 않고 `allocator.py` 1초 루프의 tick 목록에 얹는다: 로봇 이벤트, 교통 안전(`task.tick_safety`), 배터리·대기 복귀(`battery.py`), 예약 실행(`scheduler.py`), 알림.
 - 현장 정지·대피 상태는 `site.json` 의 `ops` 에 있다 (`sites.py` `paused_for`/`evacuating`/`allocation_blocked`). `coordinator.py` 가 나중에 접속한 로봇에도 `PAUSE` 를 보낸다. 정지·대피는 교통 예약·승강기 임대를 풀지 않는다.
-- 배정은 `assign.py` 의 `rank_candidates` 로 후보 순서를 정하고 `dispatch` 가 가용성을 다시 검사한다. 순서만 바뀌었고 예약 규칙은 그대로다.
+- 배정은 `assign.py` 의 `rank_candidates` 로 후보 순서를 정하고 `dispatch` 가 가용성을 다시 검사한다. `route_cost.py` 의 맵별 정책이 켜지면 예상 대기를 거리 비용으로 환산해 후보·통로 순서에만 더하고, 예약·진입 허가 규칙은 그대로다.
 - 자동 충전·대기 복귀·칸 내 복구는 `JobStore.create_system` 으로 만드는 시스템 작업이다 (`Job.system`). 일반 작업과 같은 dispatch·교통·승강기 경로를 탄다. KPI·게시판·재시도에서는 구분한다.
 - 충전소·주차 지점 선택은 `charger_pool.py` 한 곳에 있다. `battery.py` 가 쓴다.
 - 승강기 임대는 `elevator_leases.json` 에 저장한다. `task._reconcile_elevator_leases` 가 시작할 때 주인 없는 임대를 놓되 "확인 필요"(칸 안 로봇) 표시는 남긴다.

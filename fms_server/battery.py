@@ -26,6 +26,7 @@ log = logging.getLogger("fms.battery")
 
 POLICY_FILE = "charging.json"
 RETRY_COOLDOWN = 60.0   # 같은 로봇에 시스템 작업을 다시 만들기까지 (실패 반복 방지)
+PREDICTION_TTL = 30.0   # 게시 작업 후보 평가에서 받은 충전 요청을 유지하는 시간
 
 DEFAULT_POLICY = {
     "enabled": False,          # 자동 충전
@@ -90,6 +91,7 @@ class BatteryManager:
         self._idle_since: dict[str, float] = {}
         self._cooldown: dict[str, float] = {}
         self._noted: dict[str, str] = {}   # robot_id -> 마지막으로 이벤트에 남긴 "못 보낸 이유"
+        self._predicted_charge: dict[str, dict] = {}
 
     @property
     def registry(self):
@@ -194,6 +196,27 @@ class BatteryManager:
         return bool(charger_pool.at_spot(chargers, assignment.map_id, x, y)
                     or charger_pool.at_spot(parkings, assignment.map_id, x, y))
 
+    def request_predicted_charge(self, site_id: str, robot_id: str, job_id: str,
+                                 predicted_soc: float, *, source: str) -> None:
+        """배정 후보 평가가 작업 후 잔량 부족을 예측했을 때 충전 tick으로 넘긴다."""
+        request = {"site_id": site_id, "job_id": job_id, "predicted_soc": float(predicted_soc),
+                   "source": source, "at": self._clock()}
+        with self._lock:
+            previous = self._predicted_charge.get(robot_id)
+            if previous is None or request["predicted_soc"] < previous["predicted_soc"]:
+                self._predicted_charge[robot_id] = request
+
+    def _prediction(self, site_id: str, robot_id: str, now: float):
+        request = self._predicted_charge.get(robot_id)
+        if request is None:
+            return None
+        pending = any(job.job_id == request["job_id"] and job.status == JobStatus.PENDING
+                      for job in self.jobs.list(site_id))
+        if request["site_id"] != site_id or now - request["at"] > PREDICTION_TTL or not pending:
+            self._predicted_charge.pop(robot_id, None)
+            return None
+        return request
+
     # -- 주기 -------------------------------------------------------------
 
     def tick(self) -> None:
@@ -226,8 +249,14 @@ class BatteryManager:
         chargers = charger_pool.chargers(self.registry, site.site_id)
         parkings = charger_pool.parkings(self.registry, site.site_id)
         claimed: set[str] = set()   # 이번 tick 에 이미 내준 자리
-        # 배터리가 낮은 로봇부터 충전소를 고른다.
-        for record, assignment in sorted(free, key=lambda p: (p[0].state.battery.charge, p[0].robot_id)):
+        # 현재 잔량과 예측 작업 후 잔량 중 더 낮은 값을 기준으로 충전소를 고른다.
+        def charge_order(pair):
+            record = pair[0]
+            prediction = self._prediction(site.site_id, record.robot_id, now)
+            return (min(record.state.battery.charge,
+                        prediction["predicted_soc"] if prediction else 100.0), record.robot_id)
+
+        for record, assignment in sorted(free, key=charge_order):
             robot_id, state = record.robot_id, record.state
             seen.add(robot_id)
             idle = now - self._idle_since.setdefault(robot_id, now)
@@ -237,17 +266,21 @@ class BatteryManager:
                 continue
             charging = state.state == RobotState.CHARGING or state.battery.charging
             charge = state.battery.charge
+            prediction = self._prediction(site.site_id, robot_id, now)
+            predictive = bool(prediction and prediction["predicted_soc"] < policy["min_job_charge"])
             want_charge = policy["enabled"] and not charging and (
                 charge < policy["low"]
+                or predictive
                 or (policy["opportunity"] and idle >= policy["idle_after"] and charge < policy["release"]
                     and not charger_pool.at_spot(chargers, assignment.map_id, state.pose.x, state.pose.y)))
             if want_charge:
                 low = charge < policy["low"]
+                urgent = low or predictive
                 pool = charger_pool.free_chargers(
                     self.registry, self.fleet, self.jobs, site.site_id, robot_id,
                     robot_groups=assignment.groups, extra_busy=claimed, pool=chargers)
                 if not pool:
-                    if low:
+                    if urgent:
                         self._note("charge.no_charger", site.site_id, robot_id,
                                    "빈 충전소 없음" if chargers else "등록된 충전소 없음")
                 else:
@@ -256,15 +289,20 @@ class BatteryManager:
                     problem = self._send(site.site_id, robot_id, "charge", [{
                         "type": "docking", "target": spot["name"], "params": {
                             "entry": spot["entry"], "undock_distance": charger_pool.DOCK_UNDOCK_DISTANCE,
-                            "speed": 0.2, "min_charge": policy["release"]}}], priority=10 if low else 0)
+                            "speed": 0.2, "min_charge": policy["release"]}}], priority=10 if urgent else 0)
                     if problem is None:
                         claimed.add(spot["name"])
                         self._event("charge.requested", site.site_id, robot_id, charger=spot["name"],
-                                    charge=round(charge, 1), opportunity=not low)
+                                    charge=round(charge, 1), opportunity=not urgent,
+                                    predictive=predictive,
+                                    predicted_soc=round(prediction["predicted_soc"], 1) if predictive else None,
+                                    source=prediction["source"] if predictive else None,
+                                    requested_by_job=prediction["job_id"] if predictive else None)
+                        self._predicted_charge.pop(robot_id, None)
                         continue
-                    if low:
+                    if urgent:
                         self._note("charge.no_charger", site.site_id, robot_id, problem)
-                if low:
+                if urgent:
                     continue   # 충전이 급한 로봇은 대기 위치로 보내지 않는다
             staging = policy["staging"]
             if (staging["enabled"] and idle >= staging["idle_after"]

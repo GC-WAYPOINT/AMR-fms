@@ -219,6 +219,7 @@ class Job:
     resolved_steps: list[dict] = field(default_factory=list)
     order_snapshot: Optional[dict] = None
     traffic: dict = field(default_factory=dict)  # 대기·출구 삽입과 원래 명령의 대응
+    ai_projection: dict = field(default_factory=dict)  # 배정 시 AI 표시값. 안전·교통 상태와 분리한다.
 
     # 다층 job: route.build_plan 결과. 비어 있으면 단일 Order(이전 방식).
     plan: list[dict] = field(default_factory=list)
@@ -257,7 +258,7 @@ class Job:
             "status": self.status.value,
             "auto_assign": self.auto_assign, "preset_name": self.preset_name,
             "resolved_steps": self.resolved_steps, "order_snapshot": self.order_snapshot,
-            "traffic": self.traffic,
+            "traffic": self.traffic, "ai_projection": self.ai_projection,
             "plan": self.plan, "stage": self.stage, "stage_data": self.stage_data,
             "robot_id": self.robot_id,
             "order_id": self.order_id,
@@ -283,7 +284,7 @@ class Job:
             status=JobStatus(data.get("status", "pending")),
             auto_assign=data.get("auto_assign", False), preset_name=data.get("preset_name"),
             resolved_steps=data.get("resolved_steps", []), order_snapshot=data.get("order_snapshot"),
-            traffic=data.get("traffic", {}),
+            traffic=data.get("traffic", {}), ai_projection=data.get("ai_projection", {}),
             plan=data.get("plan", []), stage=data.get("stage", 0), stage_data=data.get("stage_data", {}),
             robot_id=data.get("robot_id"),
             order_id=data.get("order_id"),
@@ -529,6 +530,7 @@ class JobCoordinator:
         site_coordinator=None,   # SiteCoordinator: 층을 옮긴 로봇에 바로 SET_MAP 을 보낸다 (없으면 다음 state 때)
         events=None,             # EventLog (없으면 기록하지 않는다)
         app_db=None,             # lifespan이 소유한 공유 업무 DB (로드맵 저장/경로 조회)
+        ai=None,                 # AIAdapter. 없거나 실패하면 기존 규칙 비용만 쓴다
     ) -> None:
         self._fleet = fleet
         self._registry = registry
@@ -543,11 +545,17 @@ class JobCoordinator:
         self._site_coordinator = site_coordinator
         self._events = events
         self._app_db = app_db
+        self.ai = ai
+        self._ai_battery_history = {}
+        self._battery_runtime_history = {}
+        self._ai_decisions = {}
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
+        self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
         self._unsubscribe = None
         self._lock = threading.RLock()
         from fms_server.traffic import TrafficController
-        self._traffic = TrafficController(registry, fleet, store, events=events, doors=door_ctl, app_db=app_db)
+        self._traffic = TrafficController(registry, fleet, store, events=events, doors=door_ctl,
+                                          app_db=app_db, ai=ai)
 
     @property
     def events(self):
@@ -578,7 +586,182 @@ class JobCoordinator:
             snap["robots"] = len(self._registry.get_site(job.site_id).robots)
         except Exception:
             snap["robots"] = None
+        order_density = snap["jobs_posted_3m"] / max(1, snap["robots"] or 0)
+        for zone in snap.get("zones", []):
+            zone["order_density"] = round(order_density, 3)
+        nodes = (job.order_snapshot or {}).get("nodes", [])
+        points = [(state.pose.x, state.pose.y)] + [
+            (float(node["position"]["x"]), float(node["position"]["y"]))
+            for node in nodes if isinstance(node, dict) and isinstance(node.get("position"), dict)
+        ]
+        distances = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])]
+        snap["path_distances"] = [round(value, 3) for value in distances]
+        snap["plan_dist_m"] = round(sum(distances), 3)
+        snap["n_actions"] = sum(isinstance(command, ActionCommand) for command in job.commands)
+        snap["action_s"] = round(sum(command.duration for command in job.commands
+                                     if isinstance(command, ActionCommand)), 3)
+        snap["zones_on_path"] = len(snap.get("zones", []))
+        snap["floors"] = max(1, len({step["map_id"] for step in job.resolved_steps}))
+        snap["commands"] = [command.to_dict() for command in job.commands]
+        snap["soc_now"] = round(float(state.battery.charge), 3)
+        snap["exp_wait_s"] = round(sum(
+            (float(zone.get("queue_len", 0)) + float(zone.get("reserved_ahead", 0)))
+            * float(zone.get("avg_pass_s", 0)) for zone in snap.get("zones", [])
+        ), 3)
+        decision = self._ai_decisions.get((job.job_id, job.robot_id))
+        if decision:
+            snap["exp_wait_s"] = decision["exp_wait_s"]
+            snap["predicted_soc_after"] = decision["predicted_soc_after"]
+            snap["ai"] = decision
         return snap
+
+    def _drain_rate_5m(self, record, now: float) -> float:
+        """후보 평가 시점까지 최근 5분 배터리 감소율(%/분)."""
+        history = self._ai_battery_history.setdefault(record.robot_id, [])
+        history.append((now, float(record.state.battery.charge)))
+        history[:] = [sample for sample in history if sample[0] >= now - 300]
+        if len(history) < 2 or history[-1][0] <= history[0][0]:
+            return 0.0
+        return max(0.0, (history[0][1] - history[-1][1]) / ((history[-1][0] - history[0][0]) / 60.0))
+
+    def battery_remaining(self, site_id: str) -> dict:
+        """등록 로봇별 작업 수락 기준까지 남은 주행시간을 추정한다.
+
+        최근 5분의 비충전 State가 충분하면 실제 방전률을 사용한다. 실제 이력이
+        부족할 때만 배정 시 저장한 AI 작업 후 SOC로 분당 소모율을 유도한다.
+        둘 다 없으면 임의의 기본값을 만들지 않고 ``remaining_drive_s=None``을 반환한다.
+        """
+        now = time.time()
+        policy = self._policy(site_id) or {}
+        reserve = float(policy.get("min_job_charge", 20.0))
+        site = self._registry.get_site(site_id)
+        active_by_robot = {
+            job.robot_id: job for job in self._store.list(site_id)
+            if job.robot_id and not job.status.terminal and job.system != "charge"
+        }
+        rows = []
+        assigned = set(site.robots)
+        for record in sorted(self._fleet.all(), key=lambda item: item.robot_id):
+            if record.robot_id not in assigned or record.state is None:
+                continue
+            state = record.state
+            charge = float(state.battery.charge)
+            history = self._battery_runtime_history.setdefault(record.robot_id, [])
+            history.append((now, charge, bool(state.battery.charging)))
+            history[:] = [sample for sample in history if sample[0] >= now - 300]
+            usable = [sample for sample in history if not sample[2]]
+            rate = 0.0
+            source = "insufficient_data"
+            model = None
+            if len(usable) >= 2 and usable[-1][0] - usable[0][0] >= 10:
+                elapsed_min = (usable[-1][0] - usable[0][0]) / 60.0
+                rate = max(0.0, (usable[0][1] - usable[-1][1]) / elapsed_min)
+                if rate > 0:
+                    source = "observed"
+            job = active_by_robot.get(record.robot_id)
+            projection = (job.ai_projection.get("battery", {}) if job else {})
+            if rate <= 0 and projection:
+                duration_s = float(projection.get("estimated_job_s", 0) or 0)
+                drop = float(projection.get("soc_now", charge)) - float(
+                    projection.get("predicted_soc_after", charge))
+                if duration_s > 0 and drop > 0:
+                    rate = drop / (duration_s / 60.0)
+                    source = str(projection.get("source", "rule"))
+                    model = projection.get("model")
+            charging = bool(state.battery.charging)
+            remaining = None
+            if not charging and rate > 0:
+                remaining = max(0.0, charge - reserve) / rate * 60.0
+            rows.append({
+                "robot_id": record.robot_id,
+                "soc": round(charge, 3), "reserve_soc": round(reserve, 3),
+                "charging": charging,
+                "drain_rate_pct_per_min": round(rate, 4) if rate > 0 else None,
+                "remaining_drive_s": round(remaining, 1) if remaining is not None else None,
+                "remaining_drive_min": round(remaining / 60.0, 1) if remaining is not None else None,
+                "source": source, "model": model,
+                "job_id": job.job_id if job else None,
+                "status": "charging" if charging else "ready" if remaining is not None else "estimating",
+            })
+        return {"site_id": site_id, "generated_at": round(now, 3),
+                "robots": rows, "count": len(rows)}
+
+    def _ai_candidate_cost(self, job, policy, record, assignment, metrics) -> tuple[float, Optional[str]]:
+        """AI 대기 비용과 작업 후 SOC를 후보 순위에 더한다. 안전 허가는 건드리지 않는다."""
+        if self.ai is None:
+            return 0.0, None
+        now = time.time()
+        snapshot = {"zones": []}
+        try:
+            resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
+            if {step["map_id"] for step in resolved} == {assignment.map_id}:
+                probe = copy.deepcopy(job)
+                probe.robot_id = record.robot_id
+                probe.resolved_steps = resolved
+                probe.order_id = f"{job.job_id}-ai-probe"
+                probe.order_update_id = 1
+                order = compile_to_order(probe, self._registry)
+                order = self.traffic.prepare(probe, order, assignment.map_id, record.state)
+                probe.order_snapshot = order.model_dump(mode="json")
+                snapshot = self._assign_snapshot(probe, record.state)
+        except Exception:
+            log.debug("AI 후보 교통 특징 생성 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
+
+        from fms_server.route_cost import RouteCostPolicy
+        route_options = self.traffic.options(assignment.site_id, assignment.map_id)
+        route_cost = RouteCostPolicy(route_options["route_policy"], ai=self.ai)
+        waits = []
+        for zone in snapshot.get("zones", []):
+            features = {
+                "map_id": assignment.map_id,
+                "entries_1m": zone.get("entries_1m", 0),
+                "entries_3m": zone.get("entries_3m", 0),
+                "queue_len": zone.get("queue_len", 0),
+                "queue_len_dir": zone.get("queue_len_dir", 0),
+                "reserved_ahead": zone.get("reserved_ahead", 0),
+                "avg_pass_s": zone.get("avg_pass_s", 0),
+                "occupied": int(bool(zone.get("occupied"))),
+                "occ_elapsed_s": zone.get("occ_elapsed_s", 0),
+                "eta_to_wait_s": zone.get("eta_to_wait_s", 0),
+                "order_density": zone.get("order_density", 0),
+                "moving_robots": zone.get("moving_robots", 0),
+                "floor_cap": zone.get("floor_cap", 1),
+                "zone_id": zone.get("zone_id", "unknown"),
+                "direction": zone.get("dir", "unknown"),
+            }
+            waits.append(route_cost.expected_wait(features))
+        exp_wait = sum(prediction.seconds for prediction in waits)
+        n_actions = sum(isinstance(command, ActionCommand) for command in job.commands)
+        action_s = sum(command.duration for command in job.commands if isinstance(command, ActionCommand))
+        battery = self.ai.predict_soc_after({
+            "soc_now": record.state.battery.charge,
+            "plan_dist_m": metrics["plan_dist_m"],
+            "drain_rate_5m": self._drain_rate_5m(record, now),
+            "n_actions": n_actions,
+            "action_s": action_s,
+            "zones_on_path": len(snapshot.get("zones", [])),
+            "exp_wait_s": exp_wait,
+            "floors": metrics["floors"],
+        })
+        decision = {
+            "exp_wait_s": round(exp_wait, 3),
+            "predicted_soc_after": round(battery.value, 3),
+            "wait_source": ("distance" if not waits else
+                            "ai" if any(item.source == "ai" for item in waits) else waits[0].source),
+            "battery_source": battery.source,
+            "battery_model": battery.model,
+        }
+        self._ai_decisions[(job.job_id, record.robot_id)] = decision
+        if (policy and policy.get("enabled") and job.system != "charge"
+                and battery.value < policy.get("min_job_charge", 0)):
+            request_charge = getattr(self.battery, "request_predicted_charge", None)
+            if callable(request_charge):
+                request_charge(
+                    job.site_id, record.robot_id, job.job_id, battery.value, source=battery.source)
+            return 0.0, (f"예상 작업 후 배터리 {battery.value:.0f}% — 작업 수락 기준 "
+                         f"{policy['min_job_charge']}% 미만")
+        adjustment = route_cost.v_avg * exp_wait if route_options["assign_wait"] else 0.0
+        return adjustment, None
 
     @staticmethod
     def _since(iso: Optional[str]) -> Optional[float]:
@@ -592,7 +775,7 @@ class JobCoordinator:
                 or self._traffic.jobs is not self._store):
             from fms_server.traffic import TrafficController
             self._traffic = TrafficController(self._registry, self._fleet, self._store, events=self._events,
-                                            doors=self._door_ctl, app_db=self._app_db)
+                                              doors=self._door_ctl, app_db=self._app_db, ai=self.ai)
         return self._traffic
 
     @property
@@ -706,6 +889,8 @@ class JobCoordinator:
 
         resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
         if {r["map_id"] for r in resolved} != {assignment.map_id}:
+            if self.traffic.options(job.site_id,assignment.map_id)['traffic_control'] == 'RESERVATION':
+                raise JobError('현재 예약 전략은 단일 맵 작업을 지원합니다. 다층 작업은 ZONE을 사용하세요.')
             return self._dispatch_multi(job, target_robot, assignment.map_id, resolved)
 
         previous_robot = job.robot_id
@@ -729,6 +914,16 @@ class JobCoordinator:
             raise
         job.order_snapshot = order.model_dump(mode="json")
         snapshot = self._assign_snapshot(job, record.state)   # 이 작업이 예약을 잡기 전 상태
+        if snapshot.get("ai"):
+            decision = snapshot["ai"]
+            job.ai_projection["battery"] = {
+                "soc_now": snapshot["soc_now"],
+                "predicted_soc_after": decision["predicted_soc_after"],
+                "estimated_job_s": round(
+                    snapshot["plan_dist_m"] / 0.6 + snapshot["action_s"] + snapshot["exp_wait_s"], 3),
+                "source": decision["battery_source"],
+                "model": decision.get("battery_model"),
+            }
         update = self.traffic.update(job)
         if update is not None:
             order = update
@@ -747,6 +942,7 @@ class JobCoordinator:
         log.info("job 디스패치: %s -> %s (노드 %d개)", job_id, target_robot, len(order.nodes))
         self._event("job.assigned", job, nodes=len(order.nodes), waited=self._since(job.created_at),
                     reroutes=job.reroutes, snapshot=snapshot)
+        self._ai_decisions.pop((job.job_id, target_robot), None)
         return job
 
     # -- 다층 job ----------------------------------------------------
@@ -1291,8 +1487,12 @@ class JobCoordinator:
                     continue
                 records.append(record)
             try:
+                policy = self._policy(job.site_id)
+                ai_cost = (lambda record, assignment, metrics:
+                           self._ai_candidate_cost(job, policy, record, assignment, metrics))
+                weights = self.assignment_policy.get(job.site_id) if self.assignment_policy is not None else None
                 order, why = rank_candidates(job, records, self._registry, self._elevators(),
-                                             self._policy(job.site_id))
+                                             policy, ai_cost if self.ai is not None else None, weights)
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None
@@ -1413,7 +1613,8 @@ class JobCoordinator:
 
     @_serialized
     def delete(self, job_id):
-        if any(v['job'] == job_id for v in self.traffic.data['leases'].values()):
+        if (any(v['job'] == job_id for v in self.traffic.data['leases'].values())
+                or any(p.job_id == job_id for p in self.traffic.reservations.table.plans())):
             raise JobError("교통 예약이 남은 작업은 삭제할 수 없습니다. 로봇의 정지·퇴장을 확인하세요.")
         self._store.delete(job_id)
 
@@ -1474,6 +1675,8 @@ class JobCoordinator:
         for job in self._store.list():
             if job.status != JobStatus.WORKING or job.plan or not job.robot_id or not job.traffic:
                 continue
+            if job.traffic.get('reservation'):
+                continue  # ZONE의 기존 재경로는 예약 사용권을 재작성하지 않는다. 예약 지연 처리는 #59 범위다.
             if job.traffic.get("rerouting") or job.reroutes >= settings.reroute_max:
                 continue
             record = self._fleet.get(job.robot_id)

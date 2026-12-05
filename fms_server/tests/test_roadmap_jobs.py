@@ -124,3 +124,32 @@ def test_shared_db_graph_routing_keeps_zone_gate_grants(env, monkeypatch):
     finally:
         e['coord'].traffic.app_db = None
         db.close()
+
+
+@pytest.mark.parametrize('saved_but_disabled', [True, False])
+def test_disabled_or_new_version_keeps_zone_gates_without_graph_load(env, monkeypatch, saved_but_disabled):
+    from fms_server.roadmaps import RoadmapStore
+    from fms_server.tests.test_traffic import add_zone
+    e = env
+    if not saved_but_disabled:
+        # 이전 버전의 활성화 설정을 새 맵 버전에 가져오지 않는다.
+        enable(e)
+    add_zone(e)
+    e['version'] = e['registry'].map_store('hq').active_version('f1')
+    if saved_but_disabled:
+        graph = e['client'].post(BASE+'/generate', json={'map_version': e['version']}).json()
+        assert e['client'].put(BASE, json=graph).status_code == 200
+
+    def forbidden_graph_work(*args, **kwargs):
+        raise AssertionError('비활성 경로에서 전체 그래프나 주행 격자를 읽었습니다.')
+
+    monkeypatch.setattr(RoadmapStore, 'load', forbidden_graph_work)
+    monkeypatch.setattr('fms_server.roadmap_jobs.walkable', forbidden_graph_work)
+    job = e['jobs'].create('hq', [{'type': 'move', 'target': 'east'}], 'R1')
+    e['coord'].dispatch(job.job_id, 'R1')
+    order = e['mqtt'].orders[-1]
+    assert job.traffic['crossings']
+    assert not job.traffic.get('roadmap')
+    assert len(job.traffic['sources']) == 1
+    assert any(not node.released for node in order.nodes)
+    assert order.nodes[-1].position.x == 13
