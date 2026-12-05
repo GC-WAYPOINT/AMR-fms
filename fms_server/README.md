@@ -297,6 +297,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `.../maps/{map}/pickup-stations` / `.../pickup-stations/{id}` | POST / PUT·DELETE | 구역+픽업·반납 지점 동시 편집 (`node`, `return_node` 필수), base_version 검사 |
 | `/items` | GET·POST | 자재 목록(`with_stock`, `site_id` 로 상태별 수량)·등록 (중복 409) |
 | `/sites/{site}/containers` | GET·POST | 컨테이너 목록(`page`·`size`·`item_code`·`location_id`·`robot_id`(`*`=로봇에 실린 것)·`status`·`locked`)·일괄 등록 `{containers:[{container_id, item_code?, qty, location}]}`. 틀린 행이 있으면 422 `{detail:{errors:[{row, container_id, reason}]}}` |
+| `/sites/{site}/missions` | POST | 미션 요청 `{mission_type, station, item_code?, priority?(1~5, 기본 3), due_at?(ISO 8601)}` → 201 `{mission_id, status, pending_reason, jobs[], inbound_count, …}`. 재고·빈 자리가 없으면 `PENDING`(사유)으로 접수. 회수·반환할 컨테이너가 없으면 409, 그 밖의 잘못된 요청 422 (FR-U-08) |
+| `/sites/{site}/missions/preview` | POST | 미리보기: 요청과 같은 본문 → `{feasible, reason, picks, steps[{container_id, from, to, depends_on}]}`. 잠그거나 저장하지 않아 실제 요청 때 결과가 달라질 수 있다 (API-164) |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |
 | `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign`·`depends_on`(선행, [선후관계](#선후관계-fr-s-20)) |
@@ -383,7 +385,7 @@ sites/{site_id}/
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
 | `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
 | `inventory.py` | 자재·컨테이너 등록과 초기 배치, 미션 잠금 ([재고](#재고-자재컨테이너)) |
-| `missions.py` | 미션 분해: 템플릿·컨테이너/슬롯 선택·잠금·작업 생성 ([설명](../docs/architecture.md#미션-분해-missionspy)) |
+| `missions.py`, `api/missions.py` | 미션 분해: 템플릿·컨테이너/슬롯 선택·잠금·작업 생성 ([설명](../docs/architecture.md#미션-분해-missionspy)), 미션 요청·미리보기 API |
 | `auth.py` | API 키와 역할 |
 | `users.py`, `api/users.py` | `fms.db` 계정 CRUD, bcrypt 비밀번호와 관리자 권한 검사 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |

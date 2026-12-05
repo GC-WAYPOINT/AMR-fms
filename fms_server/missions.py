@@ -152,6 +152,33 @@ class MissionPlanner:
     def create(self, site_id: str, mission_type: str, station: str, *, item_code: Optional[str] = None,
                priority: int = 3, due_at: Optional[float] = None, requested_by: Optional[int] = None) -> dict:
         """미션을 접수하고 바로 분해한다. 후보가 없으면 PENDING 으로 남는다."""
+        m = self._validate(site_id, mission_type, station, item_code, priority, due_at)
+        with self._db.transaction() as conn:
+            mission_id = conn.execute(
+                "INSERT INTO mission (site_id, map_id, mission_type, item_id, station_location_id, priority,"
+                " due_at, status, requested_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
+                (site_id, m["map_id"], mission_type, m["item_id"], station, priority, due_at, requested_by)).lastrowid
+        log.info("미션 접수: %s %s %s (스테이션 %s)", mission_id, site_id, mission_type, station)
+        return self.decompose(mission_id)
+
+    def preview(self, site_id: str, mission_type: str, station: str, *, item_code: Optional[str] = None,
+                priority: int = 3, due_at: Optional[float] = None) -> dict:
+        """미리보기 (API-164): 같은 검증·선택을 잠금·저장 없이 한다. 요청 순간 재고가 바뀌면 결과가 다를 수 있다."""
+        mission = self._validate(site_id, mission_type, station, item_code, priority, due_at)
+        with self._lock:
+            ctx = self._context(mission)
+            plan, reason = self._plan(mission, ctx)
+        if plan is not None:
+            plan.picks["travel_weight"] = ctx.travel_weight
+        steps = [] if plan is None or reason else [
+            {"container_id": s.container_id, "from": s.pick, "to": s.drop,
+             "depends_on": list(s.after)} for s in plan.steps]
+        return {"feasible": reason is None, "reason": reason, "picks": plan.picks if plan else None,
+                "steps": steps}
+
+    def _validate(self, site_id: str, mission_type: str, station: str, item_code: Optional[str],
+                  priority: int, due_at: Optional[float]) -> dict:
+        """요청 검증. 통과하면 분해에 쓰는 미션 값(저장 전)을 돌려준다."""
         if mission_type not in MISSION_TYPES:
             raise MissionError(f"알 수 없는 미션 유형: {mission_type} (가능: {', '.join(MISSION_TYPES)})")
         if isinstance(priority, bool) or not isinstance(priority, int) or not 1 <= priority <= 5:
@@ -174,14 +201,9 @@ class MissionPlanner:
                 raise MissionError(f"등록되지 않은 자재 코드: {item_code}")
             item_id = rows[0][0]
         elif not self._db.query("SELECT 1 FROM container WHERE site_id = ? AND location_id = ?", (site_id, station)):
-            raise MissionError(f"{station} 에 가져갈 컨테이너가 없다")
-        with self._db.transaction() as conn:
-            mission_id = conn.execute(
-                "INSERT INTO mission (site_id, map_id, mission_type, item_id, station_location_id, priority,"
-                " due_at, status, requested_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
-                (site_id, target.map_id, mission_type, item_id, station, priority, due_at, requested_by)).lastrowid
-        log.info("미션 접수: %s %s %s (스테이션 %s)", mission_id, site_id, mission_type, station)
-        return self.decompose(mission_id)
+            raise MissionConflict(f"{station} 에 가져갈 컨테이너가 없다")   # 설계서 ERR-4013 (409)
+        return {"mission_id": None, "site_id": site_id, "map_id": target.map_id, "mission_type": mission_type,
+                "item_id": item_id, "station_location_id": station, "priority": priority, "due_at": due_at}
 
     def get(self, mission_id: int) -> dict:
         rows = self._db.query(

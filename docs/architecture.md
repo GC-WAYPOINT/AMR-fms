@@ -59,7 +59,7 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 
 ## 미션 분해 (`missions.py`)
 
-- FR-S-18 (설계서 UC-S11 · 6.2-24 · FN-18~21). 운영자는 유형·자재·스테이션·우선순위·납기만 정하고, 꺼낼 컨테이너·놓을 슬롯·작업은 `MissionPlanner` 가 정한다. REST API 는 아직 없다 (미션 요청 FR-U-08). lifespan 이 `app.state.missions` 에 싣는다.
+- FR-S-18 (설계서 UC-S11 · 6.2-24 · FN-18~21). 운영자는 유형·자재·스테이션·우선순위·납기만 정하고, 꺼낼 컨테이너·놓을 슬롯·작업은 `MissionPlanner` 가 정한다. 요청·미리보기 API 는 `api/missions.py` ([API 표](../fms_server/README.md)). 경로는 location 이름이 현장마다 따로라 현장 아래(`/sites/{site}/missions`)에 두고, 스테이션은 이름으로 받으며 map_id 는 스테이션의 맵으로 정한다. lifespan 이 `app.state.missions` 에 싣는다.
 - 템플릿: 공급(SUPPLY) = 보관 슬롯 PICK → 스테이션 DROP, 회수(RETRIEVE) = 스테이션 PICK → 빈 버퍼(`type=buffer`) DROP, 반환(RETURN) = 스테이션 PICK → 빈 보관 슬롯 DROP, 교체(EXCHANGE) = 회수 → 공급. 공급·교체는 자재 코드가 필요하고, 회수·반환은 스테이션에 놓인 컨테이너를 대상으로 한다.
 - 스테이션 용량은 1이다. 교체는 스테이션이 비어 있으면 회수 없이 공급만 만든다. 공급인데 스테이션에 빈 박스(`EMPTY`)가 있으면 그 박스의 회수를 선행으로 붙이고, 자재가 남은 박스가 있거나 다른 미션이 스테이션을 잡았으면 `NO_FREE_SLOT` 이다. 회수가 붙으면 회수 근거를 `picks.retrieve` 에 남긴다.
 - 선택 비용(초) = 이동 시간 + λ·혼잡·이동 시간 + μ·대기열. 이동 시간은 그 맵 로봇들의 평균 위치 → PICK → DROP 직선 거리 / 0.5 m/s, 혼잡은 AI-1 예측(연결 전 0), 대기열은 그 location 을 목적지로 가진 끝나지 않은 작업 수. 납기까지 300초 미만이면 이동 시간에 2배 가중을 둔다 (UC-S11 ③a, 기준은 설계서에 없어 `URGENT_SEC`·`URGENT_TRAVEL_WEIGHT` 상수). 1·2위 후보와 비용 항목, 가중값(`travel_weight`)을 `mission.picks` 에 남긴다.

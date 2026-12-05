@@ -52,6 +52,7 @@ from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
 from fms_server.api.inventory import router as inventory_router
+from fms_server.api.missions import router as missions_router
 from fms_server.api.experiments import router as experiments_router
 from fms_server.api.training import router as training_router
 from fms_server.api.ai_management import router as ai_management_router
@@ -241,6 +242,7 @@ app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
+app.include_router(missions_router, dependencies=_AUTH)
 app.include_router(experiments_router, dependencies=_AUTH)
 app.include_router(training_router, dependencies=_AUTH)
 app.include_router(ai_management_router, dependencies=_AUTH)
