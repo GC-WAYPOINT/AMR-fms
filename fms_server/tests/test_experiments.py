@@ -107,7 +107,7 @@ def test_crud_api(client):
     c = client
     r = c.post(URL + "/validate", json={"yaml": GOOD})
     assert r.status_code == 200 and r.json()["valid"] and r.json()["summary"]["map_id"] == "f1"
-    assert r.json()["run_command"].startswith("runner run --scenario cond4-r10 --seed 901 --fms ")
+    assert r.json()["run_command"].startswith(".venv/bin/python experiments/runner.py run --scenario cond4-r10 --seed 901 --fms ")
     r = c.post(URL + "/validate", json={"yaml": GOOD.replace("robots: 10", "robots: 99")})
     assert r.status_code == 422 and r.json()["code"] == "ERR-2008"
     assert r.json()["detail"].startswith("3번째 줄:") and r.json()["errors"][0]["line"] == 3

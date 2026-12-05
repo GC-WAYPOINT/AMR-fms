@@ -6,6 +6,8 @@ import ModelsPage from './ModelsPage.jsx'
 import TrainingRunsPage from './TrainingRunsPage.jsx'
 import DatasetsPage from './DatasetsPage.jsx'
 import ExperimentComparePage from './ExperimentComparePage.jsx'
+import FaultsPage from './FaultsPage.jsx'
+import ScenariosPage from './ScenariosPage.jsx'
 import { clearSession, getStoredUser, storeSession } from './api.js'
 import './App.css'
 
@@ -42,23 +44,38 @@ function App() {
 
   if (route === '/login') return <LoginPage onLogin={onLogin} />
 
-  const adminPages = {
-    '/ai/policy': <PolicyPage />,
-    '/ai/models': <ModelsPage />,
-    '/ai/training': <TrainingRunsPage />,
-    '/ai/datasets': <DatasetsPage />,
-    '/experiments/compare': <ExperimentComparePage />,
-  }
-
   return (
     <Shell user={user} onLogout={onLogout}>
-      {user?.role === 'ADMIN' && route === '/users'
-        ? <UsersPage />
-        : user?.role === 'ADMIN' && adminPages[route]
-          ? adminPages[route]
-          : <HomePage user={user} />}
+      <Page route={route} user={user} />
     </Shell>
   )
+}
+
+// 관리자 화면 (경로 → 화면). 관리자가 아니면 홈으로 보인다.
+// label 이 있으면 상단 메뉴에 나온다. section 은 메뉴 강조를 같이 받는 경로 접두어 (AI 관리 하위 화면은 AiSectionNav).
+const ADMIN_PAGES = {
+  '/users': { label: '사용자 관리', page: UsersPage },
+  '/ai/models': { label: 'AI 관리', section: '/ai/', page: ModelsPage },
+  '/ai/policy': { page: PolicyPage },
+  '/ai/training': { page: TrainingRunsPage },
+  '/ai/datasets': { page: DatasetsPage },
+  '/admin/experiments/scenarios': { label: '실험 시나리오', page: ScenariosPage },
+  '/experiments/compare': { label: '실험 비교', page: ExperimentComparePage },
+  '/admin/faults': { label: '장애 주입', page: FaultsPage },
+}
+
+function isCurrent(path, item) {
+  const route = currentRoute()
+  return route === path || (item.section && route.startsWith(item.section))
+}
+
+function Page({ route, user }) {
+  const admin = ADMIN_PAGES[route]
+  if (admin && user?.role === 'ADMIN') {
+    const Component = admin.page
+    return <Component />
+  }
+  return <HomePage user={user} />
 }
 
 function Shell({ user, onLogout, children }) {
@@ -73,19 +90,11 @@ function Shell({ user, onLogout, children }) {
         </a>
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
-          {isAdmin && (
-            <>
-              <a href="#/users" aria-current={currentRoute() === '/users' ? 'page' : undefined}>
-                사용자 관리
-              </a>
-              <a href="#/ai/models" aria-current={currentRoute().startsWith('/ai/') ? 'page' : undefined}>
-                AI 관리
-              </a>
-              <a href="#/experiments/compare" aria-current={currentRoute() === '/experiments/compare' ? 'page' : undefined}>
-                실험 비교
-              </a>
-            </>
-          )}
+          {isAdmin && Object.entries(ADMIN_PAGES).filter(([, item]) => item.label).map(([path, item]) => (
+            <a key={path} href={`#${path}`} aria-current={isCurrent(path, item) ? 'page' : undefined}>
+              {item.label}
+            </a>
+          ))}
         </nav>
         <div className="account-menu">
           <span className="account-name">{user?.name || user?.login_id}</span>
