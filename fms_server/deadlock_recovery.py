@@ -61,13 +61,13 @@ class DeadlockRecovery:
         return True
 
     def route(self,job,state):
-        from fms_server.traffic import GatePlanner, radius, intersects, bounds
+        from fms_server.traffic import ZonePlanner, radius, intersects, bounds
         from fms_server.roadmaps import RoadmapStore,RoadmapNotFound
         from fms_server.roadmap_jobs import _waypoint_indices
         traffic=self.c.traffic; mid=job.traffic['map_id']
         store=self.c._registry.map_store(job.site_id);model=store.load_map_model(mid,state.map_version)
         zones=store.load_annotations(mid,state.map_version).zones
-        planner=GatePlanner(model,[],state)
+        planner=ZonePlanner(model,[],state)
         ownzones={v.get('zone') for v in traffic.data['leases'].values() if v['job']==job.job_id and v['kind']=='zone'}
         for z in zones:
             if z.type.value=='occupancy' and z.zone_id not in ownzones:

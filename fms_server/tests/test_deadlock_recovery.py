@@ -62,3 +62,11 @@ def test_calendar_predecessor_is_an_edge_without_physical_blocker(env):
     waiting.traffic.pop('blocked_by',None)
     edges=e['coord'].traffic.wait_graph()
     assert any(x['from']=='R2' and x['to']=='R1' and x['resource'].startswith('reservation:') for x in edges)
+
+
+def test_escape_route_uses_real_map_planner_and_avoids_peer_bodies(env):
+    e=env;a,b=setup(e)
+    e['registry'].location_store('hq').create('escape','f1',3,8,type='parking')
+    route=e['coord'].deadlocks.route(a,e['fleet'].get('R1').state)
+    assert route and route['points'][-1]['x']==3 and route['points'][-1]['y']==8
+    assert not route['zones']
