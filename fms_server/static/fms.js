@@ -9,7 +9,7 @@ const titles = {
   map:'실시간 맵', robots:'로봇', jobs:'작업 게시판', presets:'작업 프리셋', maps:'맵 관리', locations:'목적지·도킹', elevators:'엘리베이터', settings:'현장 설정', events:'이력', ops:'운영 제어', alerts:'알림', stats:'통계', pixels:'맵 픽셀 수정'
 };
 const types = {
-  station:'작업 지점', charger:'충전소', parking:'주차 지점', waypoint:'경유점', pickup:'픽업 지점', tray_return:'반납 지점', storage:'보관 슬롯', other:'기타'
+  station:'작업 지점', charger:'충전소', parking:'주차 지점', waypoint:'경유점', pickup:'픽업 지점', tray_return:'반납 지점', storage:'보관 슬롯', buffer:'버퍼', other:'기타'
 };
 const states = {
   IDLE:'대기', BUSY:'작업 중', MOVING:'이동 중', ERROR:'오류', EMERGENCY:'비상 정지', CHARGING:'충전 중', PAUSED:'일시 정지', ONLINE:'연결됨', OFFLINE:'연결 끊김', STALE:'수신 지연', LOST:'연결 유실', UNREGISTERED:'미등록', pending:'배정 대기', assigned:'배정됨 · 응답 대기', canceling:'취소 확인 중', working:'진행 중', success:'완료', failed:'실패', canceled:'취소', LOCALIZED:'위치 확인됨', UNLOCALIZED:'위치 미확정', LOCALIZING:'위치 확인 중'
@@ -854,7 +854,7 @@ function draw() {
     const dock=['charger','parking'].includes(l.type);
     if(!(dock?view.layers.docks:view.layers.locations))continue;
     const p=point(l.pose),selected=app.selection?.key===`location:${l.source}:${l.name}`;
-    const color=l.type==='charger'?'#77d8c3':l.type==='parking'?'#b3a1ed':l.type==='pickup'?'#f0a35e':l.type==='tray_return'?'#5ec8f0':l.type==='storage'?'#a3c46b':'#e2bd79';
+    const color=l.type==='charger'?'#77d8c3':l.type==='parking'?'#b3a1ed':l.type==='pickup'?'#f0a35e':l.type==='tray_return'?'#5ec8f0':l.type==='storage'?'#a3c46b':l.type==='buffer'?'#c49a6b':'#e2bd79';
     ctx.save();
     ctx.translate(p.x,p.y);
     ctx.strokeStyle=color;

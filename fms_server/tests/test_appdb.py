@@ -18,7 +18,7 @@ TABLES = {
     "user", "roadmap_node", "roadmap_edge", "roadmap_metadata", "experiment_scenario", "experiment_run", "experiment_metric",
     "tuning_study", "item", "mission", "container", "job_dependency", "inventory_log", "assignment_log",
     "order_log", "strategy_config", "ai_dataset", "ai_training_run", "ai_model", "ai_prediction_log",
-    "copilot_log",
+    "copilot_log", "slot_lock", "mission_job",
 }
 
 
