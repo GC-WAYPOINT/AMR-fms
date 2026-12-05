@@ -99,3 +99,17 @@ def test_resume_intent_survives_stale_peer_and_manual_pause_wins(env):
     before=len(e['mqtt'].instants)
     manager._resume_peers(a,a.traffic['deadlock_resume'])
     assert len(e['mqtt'].instants)==before and 'deadlock_resume' not in a.traffic
+
+
+def test_idle_cycle_member_is_tracked_for_actual_resolution(env,monkeypatch):
+    e=env;a,b=setup(e);manager=e['coord'].deadlocks
+    peer=e['fleet'].get('R2').state
+    e['fleet'].apply_state(peer.model_copy(update={'state':RobotState.IDLE,'order_id':None}))
+    monkeypatch.setattr(manager,'route',lambda j,s:{'points':[{'x':3,'y':8,'theta':0}],'zones':[]})
+    manager.tick({'deadlocks':[{'robots':['R1','R2']}]},time.time())
+    ctx=a.traffic['deadlock_recovery']
+    assert ctx['peers']==[] and 'R2' in ctx['peer_positions']
+    a.traffic.pop('deadlock_recovery');a.traffic['deadlock_monitor']=ctx
+    e['fleet'].apply_state(peer.model_copy(update={'pose':peer.pose.model_copy(update={'x':14})}))
+    manager.tick({'deadlocks':[]},time.time())
+    assert ctx['done']

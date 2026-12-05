@@ -187,7 +187,8 @@ class DeadlockRecovery:
                 ctx={'phase':'cancel','at':now,'map_id':job.traffic['map_id'],'version':s.map_version,
                      'uid':s.map_id,'robots':cycle['robots'],'peers':peers,'route':route,
                      'resume_from':job.done_commands,'old_order':job.order_id}
-                ctx['peer_positions']={rid:[c._fleet.get(rid).state.pose.x,c._fleet.get(rid).state.pose.y] for rid in peers}
+                ctx['peer_positions']={r.robot_id:[r.state.pose.x,r.state.pose.y] for r in c.traffic._peers(job)
+                                       if r is not None and r.robot_id in cycle['robots']}
                 job.traffic['deadlock_recovery']=ctx;c._store.save(job)
                 for rid in peers:send_instant(c._mqtt,rid,InstantActionType.PAUSE)
                 send_instant(c._mqtt,job.robot_id,InstantActionType.CANCEL_ORDER)
