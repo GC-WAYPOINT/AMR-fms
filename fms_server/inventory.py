@@ -15,6 +15,9 @@
 - 추적 (FN-26, FR-S-19): PICK·DROP 완료 보고로 위치(location ↔ 로봇)·상태를 바꾸고 PICK·DROP 이력을 남긴다.
   같은 보고가 다시 와도 결과가 같다 (이미 그 자리면 아무것도 안 한다). 기록된 위치와 다르면 보고대로 바꾸고
   불일치 내용을 돌려준다 (호출자가 INVENTORY_MISMATCH 경보). DROP 한 자리의 슬롯 잠금을 푼다.
+- 보정 (FR-A-25): 실제와 다른 위치·상태를 사유와 함께 고치고 ADJUST 이력(사용자·사유)을 남긴다.
+  미션에 잠겼거나 이동 중(`IN_TRANSIT`)이면 거부(ERR-4014), 옮길 자리에 다른 컨테이너가 있거나 다른 미션이
+  잡은 자리면 거부(ERR-4015). 이력 조회는 `list_logs`.
 
 보관 슬롯 판별에 쓰는 location 은 JSON 저장소(`locations.json`)에 있다. 락 순서
 (`… -> LocationStore._lock -> AppDb.lock`)를 지키려고 호출자가 location 목록을 먼저 읽어 넘기고,
@@ -35,14 +38,20 @@ ITEM_NAME_MAX = 128
 # payload_id 로 로봇에 그대로 나가므로 문자 종류를 제한한다.
 CONTAINER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 STATUSES = ("STORED", "IN_TRANSIT", "AT_STATION", "EMPTY", "HOLD")
+LOG_EVENTS = ("REGISTER", "PICK", "DROP", "ADJUST", "LOCK", "UNLOCK")
 PAGE_SIZE_MAX = 100
 REGISTER_ROWS_MAX = 5000
 STORAGE = LocationType.STORAGE.value
 STATION = LocationType.STATION.value
+PLACE_TYPES = (STORAGE, STATION, LocationType.BUFFER.value)   # 컨테이너를 둘 수 있는 location 용도 (보정)
 
 
 class InventoryError(Exception):
     """요청이 잘못됨 (HTTP 422)."""
+
+
+class InventoryNotFound(InventoryError):
+    """없는 컨테이너 (404)."""
 
 
 class InventoryConflict(InventoryError):
@@ -330,6 +339,93 @@ class InventoryStore:
             conn.execute("INSERT INTO inventory_log (container_id, event, from_place, to_place, job_id, reason)"
                          " VALUES (?, 'DROP', ?, ?, ?, ?)", (container_id, here or carrier, location, job_id, mismatch))
             return mismatch
+
+
+    # -- 보정 · 이력 (FR-A-25) -------------------------------------------------
+
+    def adjust(self, site_id: str, container_id: str, *, location: Optional[str] = None,
+               status: Optional[str] = None, reason: str = "", user_id: Optional[int] = None,
+               location_types: Optional[dict[str, str]] = None) -> dict:
+        """위치·상태를 고친다. location_types 는 호출자가 먼저 읽은 현장 location {이름: 용도}.
+        돌려주는 값: {container, log_id, from, to}."""
+        reason = (reason or "").strip()
+        if not reason:
+            raise InventoryError("보정 사유가 필요하다")
+        if len(reason) > 500:
+            raise InventoryError("보정 사유는 500자 이하")
+        if location is None and status is None:
+            raise InventoryError("고칠 위치나 상태가 필요하다")
+        if status is not None and status not in STATUSES:
+            raise InventoryError(f"알 수 없는 상태: {status} (가능: {', '.join(STATUSES)})")
+        if status == "IN_TRANSIT":
+            raise InventoryError("이동 중(IN_TRANSIT)으로는 보정할 수 없다 (로봇 보고로만 바뀐다)")
+        types = location_types or {}
+        if location is not None and location not in types:
+            raise InventoryError(f"현장에 없는 location: {location}")
+        if location is not None and types[location] not in PLACE_TYPES:
+            raise InventoryError(f"{location} 은 컨테이너를 두는 자리가 아니다 (용도 {types[location]})")
+        with self._db.transaction() as conn:
+            row = conn.execute("SELECT location_id, robot_id, item_id, qty, status, reserved_mission_id FROM container"
+                               " WHERE container_id = ? AND site_id = ?", (container_id, site_id)).fetchone()
+            if row is None:
+                raise InventoryNotFound(f"컨테이너 {container_id} 없음")
+            here, carrier, item_id, qty, old_status, mission_id = row
+            if mission_id is not None:
+                raise InventoryConflict(f"{container_id} 은 미션 {mission_id} 에 잠겨 있어 보정할 수 없다")
+            if old_status == "IN_TRANSIT":
+                raise InventoryConflict(f"{container_id} 은 이동 중이라 보정할 수 없다")
+            target = location if location is not None else here
+            if target is None:
+                raise InventoryError(f"{container_id} 은 로봇 {carrier} 위에 있다 — 내려놓은 위치를 지정해야 한다")
+            if location is not None and location != here:
+                occupant = conn.execute("SELECT container_id FROM container WHERE site_id = ? AND location_id = ?"
+                                        " AND container_id != ?", (site_id, location, container_id)).fetchone()
+                if occupant is not None:
+                    raise InventoryConflict(f"{location} 에 이미 {occupant[0]} 가 있다")
+                lock = conn.execute("SELECT mission_id FROM slot_lock WHERE site_id = ? AND location_id = ?",
+                                    (site_id, location)).fetchone()
+                if lock is not None:
+                    raise InventoryConflict(f"{location} 은 미션 {lock[0]} 이 잡은 자리다")
+            if status is None:
+                if types.get(target) == STATION:
+                    status = "AT_STATION"
+                elif old_status == "HOLD" and location is None:
+                    status = old_status
+                else:
+                    status = "STORED" if item_id is not None and qty > 0 else "EMPTY"
+            if status == "STORED" and (item_id is None or qty <= 0):
+                raise InventoryError("자재가 없는 컨테이너는 STORED 로 둘 수 없다")
+            conn.execute("UPDATE container SET location_id = ?, robot_id = NULL, status = ? WHERE container_id = ?",
+                         (target, status, container_id))
+            before = here or carrier
+            log_id = conn.execute(
+                "INSERT INTO inventory_log (container_id, event, from_place, to_place, user_id, reason)"
+                " VALUES (?, 'ADJUST', ?, ?, ?, ?)",
+                (container_id, before, target, user_id,
+                 reason if status == old_status else f"{reason} [상태 {old_status}→{status}]")).lastrowid
+        return {"log_id": log_id, "from": {"place": before, "status": old_status},
+                "to": {"place": target, "status": status}}
+
+    def list_logs(self, site_id: str, *, page: int = 1, size: int = 20, container_id: Optional[str] = None,
+                  event: Optional[str] = None, since: Optional[float] = None, until: Optional[float] = None) -> dict:
+        """이력 (최신순). 컨테이너 id 는 전체에서 유일해서 container 표로 현장을 거른다."""
+        if page < 1 or not 1 <= size <= PAGE_SIZE_MAX:
+            raise InventoryError(f"page 는 1 이상, size 는 1~{PAGE_SIZE_MAX}")
+        if event is not None and event not in LOG_EVENTS:
+            raise InventoryError(f"알 수 없는 이벤트: {event} (가능: {', '.join(LOG_EVENTS)})")
+        where, params = ["c.site_id = ?"], [site_id]
+        for clause, value in (("l.container_id = ?", container_id), ("l.event = ?", event),
+                              ("l.created_at >= ?", since), ("l.created_at < ?", until)):
+            if value is not None:
+                where.append(clause)
+                params.append(value)
+        sql = " FROM inventory_log l JOIN container c ON c.container_id = l.container_id WHERE " + " AND ".join(where)
+        total = self._db.query("SELECT COUNT(*)" + sql, params)[0][0]
+        rows = self._db.query(
+            "SELECT l.log_id, l.created_at, l.container_id, l.event, l.from_place, l.to_place, l.job_id, l.user_id,"
+            " u.login_id AS user, l.reason" + sql.replace(" WHERE ", " LEFT JOIN user u ON u.user_id = l.user_id WHERE ", 1)
+            + " ORDER BY l.log_id DESC LIMIT ? OFFSET ?", [*params, size, (page - 1) * size])
+        return {"items": [dict(r) for r in rows], "page": page, "size": size, "total": total}
 
 
 class _LockTaken(Exception):

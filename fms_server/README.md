@@ -181,7 +181,8 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 - 응답의 `created_at`·`updated_at` 은 다른 API 처럼 ISO 8601 UTC 문자열이다 (DB 에는 epoch 초로 저장). `qty` 는 JSON 정수만 받는다.
 - 로봇이 pickup·drop 명령(`params.payload_id` = 컨테이너)을 마치면 위치를 바꾼다 (FR-S-19): PICK 은 로봇 위·`IN_TRANSIT`, DROP 은 그 목적지에 스테이션이면 `AT_STATION`, 그 밖에는 자재가 있으면 `STORED`·없으면 `EMPTY`. DROP 한 자리의 슬롯 잠금을 푼다. 이력은 `inventory_log` 에 PICK·DROP(미션 잠금·해제는 LOCK·UNLOCK)으로 남는다.
 - 같은 보고를 다시 받아도 결과가 같다. 기록된 위치와 다르면 보고대로 바꾸고 `inventory.mismatch` 이벤트·`inventory_mismatch` 알림을 남긴다. 재고에 없는 payload 는 미션 작업일 때만 불일치로 본다.
-- 보정(위치·상태 수정)과 이력 조회는 아직 없다 (FR-A-25). 보관 슬롯 목적지를 지우거나 이름을 바꿔도 컨테이너의 위치는 따라 바뀌지 않는다.
+- 보정 (FR-A-25, 관리자): 실제와 다른 위치·상태를 사유(필수)와 함께 고친다. 둘 수 있는 자리는 보관 슬롯·스테이션·버퍼이고, 상태를 안 주면 위치에 따라 정한다 (스테이션 `AT_STATION`, 그 밖에는 자재가 있으면 `STORED`·없으면 `EMPTY`). 미션에 잠겼거나 이동 중(`IN_TRANSIT`)이면 409, 옮길 자리에 다른 컨테이너가 있거나 다른 미션이 잡은 자리면 409. 장애로 로봇 위에 남은 컨테이너(`HOLD`)는 내려놓은 위치를 지정해 고친다. `inventory_log` 에 ADJUST(사용자·사유, 상태가 바뀌면 사유 뒤에 `[상태 A→B]`)와 `inventory.adjusted` 이벤트가 남는다.
+- 보관 슬롯 목적지를 지우거나 이름을 바꿔도 컨테이너의 위치는 따라 바뀌지 않는다 (보정으로 고친다).
 
 ## 맵 입력과 버전
 
@@ -297,6 +298,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `.../maps/{map}/pickup-stations` / `.../pickup-stations/{id}` | POST / PUT·DELETE | 구역+픽업·반납 지점 동시 편집 (`node`, `return_node` 필수), base_version 검사 |
 | `/items` | GET·POST | 자재 목록(`with_stock`, `site_id` 로 상태별 수량)·등록 (중복 409) |
 | `/sites/{site}/containers` | GET·POST | 컨테이너 목록(`page`·`size`·`item_code`·`location_id`·`robot_id`(`*`=로봇에 실린 것)·`status`·`locked`)·일괄 등록 `{containers:[{container_id, item_code?, qty, location}]}`. 틀린 행이 있으면 422 `{detail:{errors:[{row, container_id, reason}]}}` |
+| `/sites/{site}/containers/{id}` | PATCH | 재고 보정 `{location?, status?, reason}` (관리자, [재고](#재고-자재컨테이너)). 잠김·이동 중·대상 자리 점유 409, 없는 컨테이너 404 |
+| `/sites/{site}/inventory/logs` | GET | 재고 이력(관리자): `page`·`size`·`container_id`·`event`(REGISTER·PICK·DROP·ADJUST·LOCK·UNLOCK)·`from`·`to`(ISO 8601), 최신순 `{items:[{log_id, ts, container_id, event, from, to, job_id, user, reason}], total}` |
 | `/sites/{site}/missions` | POST | 미션 요청 `{mission_type, station, item_code?, priority?(1~5, 기본 3), due_at?(ISO 8601)}` → 201 `{mission_id, status, pending_reason, jobs[], inbound_count, …}`. 재고·빈 자리가 없으면 `PENDING`(사유)으로 접수. 회수·반환할 컨테이너가 없으면 409, 그 밖의 잘못된 요청 422 (FR-U-08) |
 | `/sites/{site}/missions/preview` | POST | 미리보기: 요청과 같은 본문 → `{feasible, reason, picks, steps[{container_id, from, to, depends_on}]}`. 잠그거나 저장하지 않아 실제 요청 때 결과가 달라질 수 있다 (API-164) |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
