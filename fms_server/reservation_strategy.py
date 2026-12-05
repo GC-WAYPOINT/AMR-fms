@@ -340,7 +340,7 @@ class ReservationStrategy:
             self.traffic.jobs.save(jobs[0])
 
     def _advance(self, job, plan, record):
-        if not plan.lookahead_nodes or not self.traffic.fresh(record) or not job.order_snapshot:
+        if not plan.lookahead_nodes or not plan.released or not self.traffic.fresh(record) or not job.order_snapshot:
             return
         state = record.state
         order = Order.model_validate(job.order_snapshot)

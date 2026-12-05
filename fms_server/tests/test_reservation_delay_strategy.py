@@ -270,3 +270,22 @@ def test_related_jobs_are_persisted_once_per_site_and_delay_updates_are_rate_lim
     assert plan(e,first).slots==before.slots and len(writes)==1
     delayed_report(e,first,monkeypatch,at=at+1.1,paused=True)
     assert plan(e,first).reschedule_count==2 and len(writes)==2
+
+
+def test_unreleased_waiting_order_cannot_retime_the_running_robot(env,monkeypatch):
+    e=env
+    enable(e)
+    first,_=dispatch(e)
+    waiting,order=dispatch(e,'R2','west')
+    strategy=e['coord'].traffic.reservations
+    before=strategy.table.plans()
+    assert not plan(e,waiting).released
+    at=max(s.exit for p in before for s in p.slots)+100
+    monkeypatch.setattr('fms_server.reservation_strategy.time',SimpleNamespace(time=lambda:at))
+    state=e['fleet'].get('R2').state.model_copy(update={
+        'timestamp':at,'order_id':order.order_id,'order_update_id':order.order_update_id,
+        'last_node_id':'previous-order','node_states':[
+            NodeProgress(node_id=n.node_id,sequence_id=n.sequence_id,released=n.released) for n in order.nodes]})
+    e['fleet'].apply_state(state)
+    assert strategy.table.plans()==before
+    assert not any(n.released for n in latest(waiting).nodes)
