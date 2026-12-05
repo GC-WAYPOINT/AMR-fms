@@ -118,7 +118,8 @@ def test_strategy_config_allocation(tmp_path):
     db = AppDb(tmp_path)
     store = StrategyConfig(db)
     assert store.allocation('hq') == {'allocator': 'GREEDY', 'weights': {}, 'topk': 5,
-                                      'default_max_inbound': 2, 'configured': False}
+                                      'default_max_inbound': 2, 'use_ai_congestion': False,
+                                      'congestion_lambda': 0.8, 'configured': False}
     store.update_dispatch('hq', {'default_max_inbound': 3})
     with db.transaction() as conn:
         conn.execute("UPDATE strategy_config SET allocator = 'COST', w_due = 2.0 WHERE site_id = 'hq' AND is_active = 1")

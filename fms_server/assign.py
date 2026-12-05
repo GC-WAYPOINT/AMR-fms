@@ -183,11 +183,12 @@ def resolve_strategy(name: Optional[str]) -> str:
 
 
 def cost_rank(job, records, terms: dict, *, weights=None, now: float, inbound: int = 0,
-              others=()) -> list[str]:
+              others=(), ai_scale: float = 1.0) -> list[str]:
     """COST 전략: rank_candidates 가 채운 거리 항목(terms)으로 5항 비용을 계산해 다시 줄 세운다.
 
     - travel: (주행 거리 + 승강기 환산 거리) / ROBOT_SPEED (초)
-    - wait: 목적지에 먼저 향하는 진행 중 작업 수 × SERVICE_SEC + AI 대기 가산 (초)
+    - wait: 목적지에 먼저 향하는 진행 중 작업 수 × SERVICE_SEC + ai_scale × AI 대기 가산 (초).
+      ai_scale = 정책 use_ai_congestion 이면 congestion_lambda, 아니면 0 (FR-A-12)
     - battery: 100 - 충전량 (%p)
     - congestion: 목적지 CONGESTION_RADIUS 안 다른 로봇 수 × CONGESTION_SEC (초). others = [(robot_id, map_id, x, y)]
     - due: 마감이 있으면 도착 예상 시각이 마감을 넘는 초 (없으면 0)
@@ -208,7 +209,7 @@ def cost_rank(job, records, terms: dict, *, weights=None, now: float, inbound: i
     for rid, t in terms.items():
         travel_m, floor_m = float(t.get("travel", 0.0)), float(t.get("floor", 0.0))
         travel = (travel_m + floor_m) / ROBOT_SPEED
-        wait = inbound * SERVICE_SEC + float(t.get("wait", 0.0))
+        wait = inbound * SERVICE_SEC + ai_scale * float(t.get("wait", 0.0))
         battery = 100.0 - charge.get(rid, 100.0)
         crowd = 0
         if goal is not None:

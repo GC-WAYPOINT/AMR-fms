@@ -58,3 +58,68 @@ def test_rest_and_policy_applies_to_dependencies(env):
         with app.state.db.transaction() as conn:
             conn.execute("DELETE FROM strategy_config WHERE site_id = 'hq'")
         app.state.strategy_config._cache.clear()
+
+
+# -- 할당·트래픽 정책 (FR-A-12, API-080·081) ---------------------------------
+
+SURL = "/api/v1/sites/hq/config/strategy"
+
+
+def test_strategy_defaults_update_and_history(tmp_path):
+    store = StrategyConfig(AppDb(tmp_path))
+    first = store.strategy("hq")
+    assert first["allocator"] == "GREEDY" and first["weights"]["due"] == 1.2 and first["updated_at"] is None
+    store.update_dispatch("hq", {"pending_retry_sec": 20}, None)
+    after = store.update_strategy("hq", {"allocator": "COST", "weights": {"due": 2.5}, "topk": 3,
+                                         "use_ai_congestion": True}, None, source="TS-01")
+    assert after["allocator"] == "COST" and after["weights"] == {"travel": 1.0, "wait": 0.5, "battery": 0.8,
+                                                                "congestion": 0.6, "due": 2.5}
+    assert after["topk"] == 3 and after["use_ai_congestion"] is True and after["source"] == "TS-01"
+    assert store.dispatch("hq")["pending_retry_sec"] == 20            # 운영 규칙은 그대로
+    store.update_dispatch("hq", {"reassign_max": 1}, None)
+    assert store.strategy("hq")["source"] == "TS-01"                  # 규칙만 바꾸면 가중치 출처 유지
+    alloc = store.allocation("hq")
+    assert alloc["allocator"] == "COST" and alloc["weights"]["w_due"] == 2.5 and alloc["topk"] == 3
+    assert store._db.query("SELECT COUNT(*) FROM strategy_config WHERE site_id = 'hq'")[0][0] == 3
+
+
+@pytest.mark.parametrize("values", [
+    {"allocator": "RANDOM"}, {"weights": {"due": 11}}, {"weights": {"speed": 1}}, {"weights": [1]},
+    {"topk": 0}, {"topk": 2.5}, {"lookahead_nodes": 6}, {"safety_margin_sec": 4},
+    {"traffic_control": "OFF"}, {"use_ai_congestion": 1}, {"on_predecessor_failed": "HOLD"}])
+def test_strategy_invalid(tmp_path, values):
+    store = StrategyConfig(AppDb(tmp_path))
+    with pytest.raises(StrategyConfigError):
+        store.update_strategy("hq", values, None)
+    assert store.strategy("hq")["updated_at"] is None
+
+
+def test_strategy_rest_applies_to_allocation_and_blocks_during_experiment(env, monkeypatch):
+    client, _, jobs, coord, _, online = env
+    store = app.state.strategy_config
+    try:
+        body = client.get(SURL).json()
+        assert body["allocator"] == "GREEDY" and body["maps"] and all(
+            m["traffic_control"] == "ZONE" for m in body["maps"].values())   # 맵별 실제 교통 방식
+        assert client.put(SURL, json={"topk": 11}).status_code == 422
+        assert client.put(SURL, json={"site_id": "b2", "allocator": "COST"}).status_code == 422
+        r = client.put(SURL, json={"site_id": "hq", "allocator": "COST", "weights": {"battery": 0.0}})
+        assert r.status_code == 200, r.text
+        assert r.json()["allocator"] == "COST" and r.json()["weights"]["battery"] == 0.0
+        # 실제 배정: 배터리 가중치 0 이면 가까운 AMR-001 (배터리 낮음)
+        online('AMR-001', x=3.0, y=3.0, battery=30.0)
+        online('AMR-002', x=8.0, y=8.0, battery=95.0)
+        store._cache.clear()
+        job = jobs.get(client.post(BASE + '/jobs', json={'commands': [{'type': 'move', 'target': 'a3'}],
+                                                         'auto_assign': True}).json()['job_id'])
+        coord.allocate_pending()
+        assert job.robot_id == 'AMR-001'
+        monkeypatch.setattr(store, "experiment_running", lambda: True)
+        assert client.put(SURL, json={"allocator": "GREEDY"}).status_code == 409
+        assert client.put(URL, json={"pending_retry_sec": 20}).status_code == 409
+        assert client.get(SURL).json()["allocator"] == "COST"
+        assert client.get("/api/v1/sites/nope/config/strategy").status_code == 404
+    finally:
+        with app.state.db.transaction() as conn:
+            conn.execute("DELETE FROM strategy_config WHERE site_id = 'hq'")
+        store._cache.clear()

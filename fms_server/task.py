@@ -1605,9 +1605,9 @@ class JobCoordinator:
                     job.error = blocked
                     self._store.save(job)
                 continue
-            strategy, cost_weights, max_inbound = self._allocation(job.site_id)
+            strategy, alloc = self._allocation(job.site_id)
             if strategy != "GREEDY":
-                full = self._inbound_full(job, max_inbound)
+                full = self._inbound_full(job, int(alloc.get("default_max_inbound") or 0))
                 if full:
                     if job.error != full:
                         job.error = full
@@ -1636,9 +1636,12 @@ class JobCoordinator:
                 order, why = rank_candidates(job, records, self._registry, self._elevators(),
                                              policy, ai_cost if self.ai is not None else None, weights, terms)
                 if strategy == "COST" and order:
-                    order = cost_rank(job, records, terms, weights=cost_weights, now=now,
+                    ai_scale = float(alloc.get("congestion_lambda", 0.8)) if alloc.get("use_ai_congestion") else 0.0
+                    order = cost_rank(job, records, terms, weights=alloc.get("weights") or {}, now=now,
                                       inbound=self._inbound(job.site_id, self._first_target(job), job.job_id),
-                                      others=self._positions())
+                                      others=self._positions(), ai_scale=ai_scale)
+                    if alloc.get("topk"):
+                        order = order[:int(alloc["topk"])]   # 후보 수 k (FR-A-12)
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None
@@ -1673,17 +1676,17 @@ class JobCoordinator:
 
     # -- 할당 전략 (FR-S-04) --------------------------------------------------
 
-    def _allocation(self, site_id: str) -> tuple[str, dict, int]:
-        """(전략, COST 가중치, 스테이션 동시 접근 상한). 설정 원본이 없거나 실패하면 GREEDY."""
+    def _allocation(self, site_id: str) -> tuple[str, dict]:
+        """(전략, 설정 {weights, default_max_inbound, topk, use_ai_congestion, congestion_lambda}). 원본이 없거나 실패하면 GREEDY."""
         from fms_server.assign import resolve_strategy
         if self.allocation_strategy is None:
-            return "GREEDY", {}, 0
+            return "GREEDY", {}
         try:
             cfg = self.allocation_strategy(site_id) or {}
         except Exception:
             log.exception("할당 전략 조회 실패 %s — GREEDY", site_id)
-            return "GREEDY", {}, 0
-        return resolve_strategy(cfg.get("allocator")), cfg.get("weights") or {}, int(cfg.get("default_max_inbound") or 0)
+            return "GREEDY", {}
+        return resolve_strategy(cfg.get("allocator")), cfg
 
     @staticmethod
     def _first_target(job: Job) -> Optional[str]:
