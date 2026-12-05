@@ -1,5 +1,7 @@
 # FMS 서버와 웹 UI
 
+자동 교착 회피와 원래 작업 재개는 [교착 복구](../docs/deadlock-recovery.md)를 참고한다.
+
 목적지 대기 지점과 접근 상한 설정은 [목적지 접근](../docs/location-access.md)을 참고한다.
 
 기존 맵 관리의 수동 그래프 편집은 [편집 안내](../docs/roadmap-editing.md)를 참고한다.

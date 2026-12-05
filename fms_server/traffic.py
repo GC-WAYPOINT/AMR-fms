@@ -1639,6 +1639,8 @@ class TrafficController:
             waiting = t.get("waiting") if t else None
             if waiting:
                 key = t["map"]
+                if t.get('blocked_by'):
+                    add(job,t['blocked_by'],f"path:{key}:{t['blocked_by']}")
                 current = next((c for c in t.get("crossings", []) if not c["done"]), None)
                 if waiting == "층별 동시 이동 대수 제한":
                     for resource, lease in leases.items():

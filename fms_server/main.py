@@ -143,6 +143,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
         ("battery", battery.tick), ("scheduler", scheduler.tick), ("robot-events", robot_events.tick)])
     app.state.battery, app.state.schedules, app.state.scheduler = battery, schedules, scheduler
     alerts = AlertManager(events, job_coordinator, battery=battery, elevators=elevator_store)
+    job_coordinator.safety_alerts = alerts
     anomaly_monitor = AnomalyMonitor(
         fleet, registry, ai, alerts, enabled=settings.ai_anomaly,
     )

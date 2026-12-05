@@ -561,6 +561,13 @@ class JobCoordinator:
     def events(self):
         return self._events
 
+    @property
+    def deadlocks(self):
+        if not hasattr(self,'_deadlock_recovery'):
+            from fms_server.deadlock_recovery import DeadlockRecovery
+            self._deadlock_recovery=DeadlockRecovery(self)
+        return self._deadlock_recovery
+
     def _event(self, kind: str, job: Optional["Job"] = None, severity: str = "info", **data) -> None:
         """이벤트 로그에 남긴다 (큐에 넣기만 한다). 로그가 없으면 아무것도 안 한다."""
         if self._events is None:
@@ -867,6 +874,8 @@ class JobCoordinator:
         assignment = self._registry.assignment_for(target_robot)
         if assignment is None or assignment.site_id != job.site_id:
             raise JobError(f"로봇 {target_robot} 가 site {job.site_id} 에 등록돼 있지 않다")
+        if self.deadlocks.blocks(job.site_id,assignment.map_id):
+            raise JobError('교착 회피 중입니다. 해당 맵 신규 배정을 기다립니다.')
         # 점검 중인 로봇은 새 작업을 받지 않는다.
         if not assignment.in_service:
             raise JobError(f"로봇 {target_robot} 는 점검 중이다 (서비스 제외)")
@@ -1566,6 +1575,7 @@ class JobCoordinator:
         self.tick_reroute(now)
         if analysis["deadlocks"]:
             traffic.revoke_safe(analysis)
+        self.deadlocks.tick(analysis,now)
         # 길을 막고 선 유휴 로봇을 대기 위치로 보낸다 (자동 충전·대기 관리자가 있을 때만).
         requests, traffic.aside_requests = traffic.aside_requests, set()
         if self.battery is not None:
@@ -1630,6 +1640,8 @@ class JobCoordinator:
         working = [j for j in self._store.jobs_for_robot(event.robot_id)
                    if j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)]
         for job in working:
+            if self.deadlocks.on_state(job,event.record.state):
+                continue
             if job.plan and job.status != JobStatus.CANCELING:
                 self._step_multi(job)
             else:
@@ -1644,6 +1656,8 @@ class JobCoordinator:
             return
         for job in sorted(self._store.list(), key=lambda j: (j.dispatched_at or j.created_at, j.job_id)):
             if not job.traffic or job.status not in (JobStatus.ASSIGNED, JobStatus.WORKING):
+                continue
+            if self.deadlocks.blocked_job(job):
                 continue
             if job.traffic.get("rerouting"):
                 continue   # 취소하고 다시 보내는 중이다. 낡은 오더에 허가를 더 내보내지 않는다

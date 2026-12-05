@@ -74,6 +74,10 @@ def init_position(robot_id: str, body: InitPositionRequest, request: Request):
 
 
 def _command(request: Request, robot_id: str, action_type: InstantActionType, check=None):
+    with request.app.state.job_coordinator.lock:
+        hold=request.app.state.job_coordinator.deadlocks.command_hold(robot_id,action_type.value)
+    if hold:
+        return JSONResponse(status_code=409,content={'detail':hold})
     record = request.app.state.fleet.get(robot_id)
     if record is None or record.state is None:
         return JSONResponse(status_code=404, content={"detail": f"로봇 {robot_id} 의 state 를 아직 못 받았다"})
@@ -153,6 +157,10 @@ def robot_action(robot_id: str, body: RobotActionRequest, request: Request):
     if liveness != RobotLiveness.ONLINE:
         return _error(409, "ERR-4004", f"로봇 {robot_id} 이(가) {liveness.value} 상태라 명령을 보낼 수 없다")
     state, action = record.state, body.action
+    with request.app.state.job_coordinator.lock:
+        hold=request.app.state.job_coordinator.deadlocks.command_hold(robot_id,action)
+    if hold:
+        return _error(409,'ERR-4007',hold)
     problem = None
     if action == "PAUSE" and state.paused:
         problem = "이미 일시정지 상태다"

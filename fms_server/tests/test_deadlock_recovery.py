@@ -1,0 +1,54 @@
+import time
+from common.schemas import RobotState, PauseSource, Order
+from fms_server.task import JobStatus, compile_to_order
+from fms_server.tests.test_traffic import env  # noqa
+
+
+def setup(e):
+    e['mqtt'].connected=True
+    jobs=[]
+    for rid,priority in [('R1',0),('R2',5)]:
+        j=e['jobs'].create('hq',[{'type':'move','target':'east'}],rid)
+        j.status=JobStatus.WORKING;j.order_id=j.job_id;j.priority=priority
+        order=compile_to_order(j,e['registry']);j.order_snapshot=order.model_dump(mode='json')
+        j.traffic={'map':'hq/f1','map_id':'f1','uid':e['registry'].map_store('hq').map_uid('f1'),
+                   'version':e['version'],'crossings':[],'sources':{},'waiting':'예약 자원 확보 대기'}
+        e['jobs'].save(j)
+        e['report'](rid,3 if rid=='R1' else 13,3 if rid=='R1' else 7,order=order)
+        jobs.append(j)
+    return jobs
+
+
+def test_recovery_waits_for_stop_ack_then_escape_and_resumes_same_job(env,monkeypatch):
+    e=env;a,b=setup(e);c=e['coord'];manager=c.deadlocks
+    cycle={'deadlocks':[{'robots':['R1','R2']}],'stalls':[],'edges':[]}
+    monkeypatch.setattr(manager,'route',lambda j,s:{'points':[{'x':3,'y':8,'theta':0}],'zones':[]})
+    manager.tick(cycle,time.time())
+    ctx=a.traffic['deadlock_recovery'];assert 'deadlock_recovery' not in b.traffic
+    assert ctx['old_order']==a.job_id and manager.blocks('hq','f1')
+    assert [i.action_type.value for i in e['mqtt'].instants][-2:]==['PAUSE','CANCEL_ORDER']
+    state=e['fleet'].get('R1').state
+    manager.on_state(a,state.model_copy(update={'order_id':None,'state':RobotState.IDLE,'timestamp':ctx['at']-1}))
+    assert ctx['phase']=='cancel' and not e['mqtt'].orders
+    peer=e['fleet'].get('R2').state
+    e['fleet'].apply_state(peer.model_copy(update={'paused':True,'pause_source':PauseSource.FMS,'velocity':0,'timestamp':ctx['at']+.1}))
+    stopped=state.model_copy(update={'order_id':None,'state':RobotState.IDLE,'velocity':0,'timestamp':ctx['at']+.2})
+    e['fleet'].apply_state(stopped)
+    assert ctx['phase']=='escape' and e['mqtt'].orders[-1].order_id==ctx['escape_order']
+    e['fleet'].apply_state(stopped.model_copy(update={'order_id':ctx['escape_order'],'state':RobotState.BUSY,'timestamp':ctx['sent_at']+.1}))
+    assert a.done_commands==0 and not a.status.terminal
+    e['fleet'].apply_state(stopped.model_copy(update={'pose':stopped.pose.model_copy(update={'x':3,'y':8}),'timestamp':ctx['sent_at']+.2}))
+    assert ctx['phase']=='resume'
+    manager.tick({'deadlocks':[]},time.time())
+    assert a.status==JobStatus.ASSIGNED and a.order_id==a.job_id+'-r1'
+    assert a.done_commands==0 and not manager.blocks('hq','f1')
+    assert e['mqtt'].instants[-1].action_type.value=='RESUME'
+
+
+def test_no_safe_route_does_not_cancel_or_revoke(env,monkeypatch):
+    e=env;setup(e);manager=e['coord'].deadlocks
+    monkeypatch.setattr(manager,'route',lambda j,s:None)
+    before=dict(e['coord'].traffic.data['leases'])
+    manager.tick({'deadlocks':[{'robots':['R1','R2']}]},time.time())
+    assert not manager.contexts() and not e['mqtt'].instants
+    assert e['coord'].traffic.data['leases']==before
