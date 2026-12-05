@@ -137,7 +137,9 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     job_coordinator.battery = battery
     schedules = ScheduleStore(settings.data_root)
     scheduler = Scheduler(schedules, presets, registry, jobs, job_coordinator, events=events)
-    allocator = JobAllocator(job_coordinator, ticks=[
+    from fms_server.overlaps import OverlapMonitor
+    overlaps = OverlapMonitor(fleet, registry, events)
+    allocator = JobAllocator(job_coordinator, fast_ticks=[('overlap', overlaps.tick)], ticks=[
         ("battery", battery.tick), ("scheduler", scheduler.tick), ("robot-events", robot_events.tick)])
     app.state.battery, app.state.schedules, app.state.scheduler = battery, schedules, scheduler
     alerts = AlertManager(events, job_coordinator, battery=battery, elevators=elevator_store)

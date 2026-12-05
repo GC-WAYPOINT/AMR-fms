@@ -64,6 +64,8 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 ## 구조
 
+- 점유 원 겹침은 `overlaps.py`와 allocator의 빠른 tick을 사용한다. 기존 배정 주기는 1초이며 별도 스레드는 만들지 않는다. [문서](docs/overlap-detection.md).
+
 세부는 [docs/architecture.md](docs/architecture.md), 기능별로 [docs/traffic.md](docs/traffic.md)·[docs/autodoor.md](docs/autodoor.md)·[docs/elevators.md](docs/elevators.md)·[docs/pickup-station.md](docs/pickup-station.md), 제약은 [docs/known-issues.md](docs/known-issues.md), 미구현 기능 계획은 [docs/roadmap.md](docs/roadmap.md). 요약:
 
 - `main.py` lifespan: 저장소·MQTT·맵 코디네이터·작업 코디네이터·승강기 제어기/내장 시뮬레이터·배정 루프를 만들어 `app.state` 에 싣는다. `api/` 라우터는 전역 객체 대신 `request.app.state.*` 로 꺼내 쓴다.
