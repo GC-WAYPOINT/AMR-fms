@@ -96,6 +96,9 @@ class DeadlockRecovery:
             if math.hypot(goal.x-state.pose.x,goal.y-state.pose.y)<1:continue
             if any(z.type.value=='occupancy' and intersects(bounds(z),goal,radius(state)) for z in zones):continue
             if any(geometry_distance(p.slots[i].geometry,((goal.x,goal.y),))<=p.robot_radius+.1 for p in ownplans for i in p.held_indices):continue
+            # 회피 후 머무를 위치가 상대의 다음 경로 위면 같은 교착이 되풀이된다.
+            if any(geometry_distance(s.geometry,((goal.x,goal.y),))<=radius(state)+p.robot_radius+.12
+                   for p in otherplans for i,s in enumerate(p.slots) if i not in p.cleared_slots):continue
             try:points=planner.path(state.pose,goal)
             except ValueError:continue
             segments=list(zip(points,points[1:]))
@@ -110,6 +113,21 @@ class DeadlockRecovery:
         from fms_server.task import JobStatus,JobError
         c=self.c
         if not getattr(c._mqtt,'connected',True):return
+        for job in c._store.list():
+            monitor=job.traffic.get('deadlock_monitor')
+            if not monitor or monitor.get('done'):continue
+            in_cycle=any(set(d['robots']) & set(monitor['robots']) for d in analysis['deadlocks'])
+            moved=False
+            for rid,pose in monitor.get('peer_positions',{}).items():
+                r=c._fleet.get(rid)
+                if c.traffic.fresh(r) and r.state.map_id==monitor['uid']:
+                    moved |= math.hypot(r.state.pose.x-pose[0],r.state.pose.y-pose[1])>.3
+            if not in_cycle and moved:
+                monitor['done']=True;c._store.save(job)
+                c._event('DEADLOCK_RESOLVED',job,robots=monitor['robots'],seconds=time.time()-monitor['at'])
+            elif now-monitor['at']>=30 and not monitor.get('timeout'):
+                monitor['timeout']=True;c._store.save(job)
+                c._event('DEADLOCK_TIMEOUT',job,'error',robots=monitor['robots'],seconds=time.time()-monitor['at'])
         for cycle in analysis['deadlocks']:
             key=tuple(sorted(cycle['robots']))
             if key not in self._reported:
@@ -138,7 +156,7 @@ class DeadlockRecovery:
                 except JobError:
                     job.traffic['deadlock_recovery']=ctx;c._store.save(job);continue
                 self._resume_peers(job,ctx)
-                c._event('DEADLOCK_RESOLVED',job,robots=ctx['robots'],seconds=now-ctx['at'])
+                job.traffic['deadlock_monitor']=ctx;c._store.save(job)
         for cycle in analysis['deadlocks']:
             jobs=[j for j in c._store.list() if j.robot_id in cycle['robots'] and not j.status.terminal]
             if not jobs or any(j.plan or not j.order_snapshot or j.traffic.get('deadlock_recovery') for j in jobs):continue
@@ -163,6 +181,7 @@ class DeadlockRecovery:
                 ctx={'phase':'cancel','at':now,'map_id':job.traffic['map_id'],'version':s.map_version,
                      'uid':s.map_id,'robots':cycle['robots'],'peers':peers,'route':route,
                      'resume_from':job.done_commands,'old_order':job.order_id}
+                ctx['peer_positions']={rid:[c._fleet.get(rid).state.pose.x,c._fleet.get(rid).state.pose.y] for rid in peers}
                 job.traffic['deadlock_recovery']=ctx;c._store.save(job)
                 for rid in peers:send_instant(c._mqtt,rid,InstantActionType.PAUSE)
                 send_instant(c._mqtt,job.robot_id,InstantActionType.CANCEL_ORDER)
