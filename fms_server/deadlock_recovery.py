@@ -54,6 +54,8 @@ class DeadlockRecovery:
         if any(geometry_distance(p.slots[i].geometry,((state.pose.x,state.pose.y),))<=p.robot_radius+.1
                for p in plans for i in p.held_indices):return False
         for p in plans:t.reservations.table.release_all(p.order_id)
+        remaining=t.reservations.table.rebase_waiting(job.site_id,job.traffic['map_id'],state.map_version,now=time.time())
+        t.reservations._save_retimed(remaining)
         for k,v in leases:
             t._event('traffic.release',v,k,reason='교착 회피 후 실제 이탈·정지 확인')
             del t.data['leases'][k]

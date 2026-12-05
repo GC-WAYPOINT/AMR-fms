@@ -357,6 +357,29 @@ class ReservationTable:
             self._plans.update((p.order_id,p) for p in changed)
             return tuple(changed)
 
+    def rebase_waiting(self, site_id, map_id, map_version, *, now):
+        """회피 후 미허가 시간표를 현재 시각부터 다시 배치한다. 실제 사용권은 보존한다."""
+        positive(now,'재예약 시각',zero=True)
+        with self._lock:
+            original=dict(self._plans)
+            waiting=[p for p in original.values() if (p.site_id,p.map_id,p.map_version)==(site_id,map_id,map_version)
+                     and not p.released and not p.held_indices and not p.cleared_slots and p.last_progress==-1]
+            try:
+                for p in waiting:del self._plans[p.order_id]
+                changed=[]
+                for p in sorted(waiting,key=lambda p:(p.requested_at,p.order_id)):
+                    slots=tuple(replace(s,enter=s.enter-p.start_at,exit=s.exit-p.start_at,
+                        expected_enter=s.expected_enter-p.start_at,expected_exit=s.expected_exit-p.start_at) for s in p.slots)
+                    new=self.reserve(site_id=p.site_id,map_id=p.map_id,map_version=p.map_version,
+                        robot_id=p.robot_id,order_id=p.order_id,job_id=p.job_id,slots=slots,t0=now,
+                        robot_radius=p.robot_radius,lookahead_nodes=p.lookahead_nodes)
+                    new=replace(new,requested_at=p.requested_at,reschedule_count=p.reschedule_count+1,rescheduled_at=now)
+                    self._plans[p.order_id]=new;changed.append(new)
+                return tuple(changed)
+            except Exception:
+                self._plans=original
+                raise
+
     def reserve(self, *, site_id, map_id, map_version, robot_id, order_id, job_id, slots, t0, max_wait=3600., robot_radius=.55,
                 lookahead_nodes=0):
         positive(t0, 't0', zero=True)

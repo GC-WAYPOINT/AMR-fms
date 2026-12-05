@@ -70,3 +70,17 @@ def test_escape_route_uses_real_map_planner_and_avoids_peer_bodies(env):
     route=e['coord'].deadlocks.route(a,e['fleet'].get('R1').state)
     assert route and route['points'][-1]['x']==3 and route['points'][-1]['y']==8
     assert not route['zones']
+
+
+def test_recovery_rebases_only_unissued_calendar_after_canceled_owner_leaves():
+    from fms_server.tests.test_reservations import reserve
+    from fms_server.tests.test_reservation_reschedule import window
+    from fms_server.reservations import ReservationTable
+    table=ReservationTable()
+    owner=reserve(table,(window('a',0,1000,0),),lookahead_nodes=1)
+    table.grant(owner.order_id,0,{0})
+    waiting=reserve(table,(window('a',0,1,0),),'two',lookahead_nodes=1)
+    table.release_all(owner.order_id)
+    changed=table.rebase_waiting(waiting.site_id,waiting.map_id,waiting.map_version,now=200.)
+    assert len(changed)==1 and changed[0].start_at==200 and changed[0].start_at<waiting.start_at
+    assert not changed[0].released and not changed[0].held_indices
