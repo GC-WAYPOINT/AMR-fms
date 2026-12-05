@@ -601,6 +601,8 @@ class JobCoordinator:
         self._ai_decisions = {}
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
         self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
+        # 배정 근거 기록 (FR-S-25): fn(job, robot_id, ranked, terms). main 이 assignment_log 저장을 건다.
+        self.assignment_recorders: list = []
         # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
         self.command_listeners: list = []   # fn(job, index, command): pickup·drop 명령이 끝났다
         self.finish_listeners: list = []    # fn(job): 작업이 success·failed·canceled 가 됐다
@@ -1598,11 +1600,13 @@ class JobCoordinator:
                 ai_cost = (lambda record, assignment, metrics:
                            self._ai_candidate_cost(job, policy, record, assignment, metrics))
                 weights = self.assignment_policy.get(job.site_id) if self.assignment_policy is not None else None
+                terms: dict = {}
                 order, why = rank_candidates(job, records, self._registry, self._elevators(),
-                                             policy, ai_cost if self.ai is not None else None, weights)
+                                             policy, ai_cost if self.ai is not None else None, weights, terms)
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None
+                terms = {}
             if why and not order:
                 reason = why
             dispatched = False
@@ -1610,6 +1614,11 @@ class JobCoordinator:
                 try:
                     self.dispatch(job.job_id, robot_id)
                     dispatched = True
+                    for recorder in self.assignment_recorders:
+                        try:
+                            recorder(job, robot_id, order, terms)
+                        except Exception:   # 기록 실패가 배정을 막지 않게 한다
+                            log.exception("배정 근거 기록 실패: %s", job.job_id)
                     break
                 except RouteBlocked as exc:
                     reason = str(exc)

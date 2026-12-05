@@ -384,6 +384,7 @@ sites/{site_id}/
 | `sites.py`, `locations.py`, `presets.py` | 현장·목적지·템플릿 저장 |
 | `fleet.py`, `mqtt_client.py`, `coordinator.py` | 상태 수집과 맵 동기화 |
 | `task.py`, `allocator.py`, `route.py`, `assign.py` | 작업 상태·자동 배정·층간 계획·로봇 비용 순위 |
+| `assignment_log.py` | 배정 근거 기록: 후보별 비용 항목·순위·선택 ([설명](../docs/architecture.md)) |
 | `traffic.py` | 정원·점유 존 예약, 교착·정체 감지, 경로 교차 예고 |
 | `battery.py`, `charger_pool.py`, `scheduler.py` | 자동 충전·대기 복귀, 충전소·주차 지점 선택, 예약 실행 |
 | `elevators.py`, `elevator_ctl.py`, `elevator_sim.py` | 승강기 연결·제어(임대 영속화·대기열)·시뮬레이션 |

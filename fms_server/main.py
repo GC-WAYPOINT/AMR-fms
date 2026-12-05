@@ -67,6 +67,7 @@ from fms_server.scheduler import ScheduleStore, Scheduler
 from fms_server.events import EventLog
 from fms_server.appdb import AppDb
 from fms_server.missions import MissionPlanner
+from fms_server.assignment_log import AssignmentLog, recorder as assignment_recorder
 from fms_server.robot_events import RobotEventRecorder
 from fms_server.training import TrainingRunStore
 from fms_server.dataset_catalog import DatasetCatalog
@@ -152,6 +153,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     job_coordinator.command_listeners.append(missions.on_command_done)   # 재고 추적 (FR-S-19)
     job_coordinator.finish_listeners.append(missions.on_job_finished)    # 미션 완료·보류
     missions.cancel_job = job_coordinator.cancel                         # 미션 취소 (FR-U-11)
+    job_coordinator.assignment_recorders.append(assignment_recorder(AssignmentLog(appdb)))   # 배정 근거 (FR-S-25)
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions
     allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))

@@ -49,8 +49,12 @@ def rank_candidates(
     policy=None,
     ai_cost: Optional[AI_COST] = None,
     weights=None,
+    terms: Optional[dict] = None,
 ) -> tuple[list[str], Optional[str]]:
     """(가까운 순 robot_id 목록, 후보가 없을 때의 이유).
+
+    terms 에 dict 를 주면 순위에 든 로봇마다 비용 항목(m 환산)을 채운다 — 배정 근거 기록 (FR-S-25):
+    {robot_id: {"travel": 거리, "floor": 승강기 벌점, "battery": 배터리 가산, "wait": AI 대기 가산, "total": 합}}.
 
     같은 맵: 첫 목적지까지 `route.path_distances` 거리. 다른 층: 승강기 환승 수 × 벌점 + 승강장까지 거리.
     배터리가 낮을수록 가산. 동점은 로봇 ID.
@@ -75,6 +79,9 @@ def rank_candidates(
     if not candidates:
         return [], reason
     if goal is None:
+        if terms is not None:
+            for r, _ in candidates:
+                terms[r.robot_id] = {"travel": 0.0, "floor": 0.0, "battery": 0.0, "wait": 0.0, "total": 0.0}
         return sorted(r.robot_id for r, _ in candidates), None
 
     store = registry.map_store(job.site_id)
@@ -124,7 +131,9 @@ def rank_candidates(
                 r.state.pose.x - goal_xy[0], r.state.pose.y - goal_xy[1])
             if not math.isfinite(d):
                 d = UNREACHABLE
-            base = d + extra + battery_weight * (100.0 - r.state.battery.charge)
+            battery = battery_weight * (100.0 - r.state.battery.charge)
+            base = d + extra + battery
+            wait = 0.0
             if ai_cost is not None:
                 adjustment, problem = ai_cost(r, assignment_by_robot[r.robot_id], {
                     "plan_dist_m": max(0.0, d + extra),
@@ -134,8 +143,12 @@ def rank_candidates(
                     reason = problem
                     continue
                 if math.isfinite(adjustment):
-                    base += wait_weight * max(0.0, adjustment)
+                    wait = wait_weight * max(0.0, adjustment)
+                    base += wait
             costs[r.robot_id] = base
+            if terms is not None:
+                terms[r.robot_id] = {"travel": round(d, 3), "floor": round(extra, 3), "battery": round(battery, 3),
+                                     "wait": round(wait, 3), "total": round(base, 3)}
     ranked = sorted(costs, key=lambda rid: (costs[rid], rid))
     return ranked, None if ranked else reason
 
