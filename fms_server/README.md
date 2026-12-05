@@ -301,6 +301,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/containers/{id}` | PATCH | 재고 보정 `{location?, status?, reason}` (관리자, [재고](#재고-자재컨테이너)). 잠김·이동 중·대상 자리 점유 409, 없는 컨테이너 404 |
 | `/sites/{site}/inventory/logs` | GET | 재고 이력(관리자): `page`·`size`·`container_id`·`event`(REGISTER·PICK·DROP·ADJUST·LOCK·UNLOCK)·`from`·`to`(ISO 8601), 최신순 `{items:[{log_id, ts, container_id, event, from, to, job_id, user, reason}], total}` |
 | `/sites/{site}/missions` | POST | 미션 요청 `{mission_type, station, item_code?, priority?(1~5, 기본 3), due_at?(ISO 8601)}` → 201 `{mission_id, status, pending_reason, jobs[], inbound_count, …}`. 재고·빈 자리가 없으면 `PENDING`(사유)으로 접수. 회수·반환할 컨테이너가 없으면 409, 그 밖의 잘못된 요청 422 (FR-U-08) |
+| `/sites/{site}/missions/{id}/cancel` | POST | 미션 취소 (FR-U-11): 미션 `CANCELED`·잠금 해제, 끝나지 않은 하위 작업 취소(실행 중이면 CANCEL_ORDER). 로봇이 이미 실은 컨테이너는 가장 가까운 빈 버퍼로 내려놓는 정리 작업(같은 로봇, 우선순위 5)을 만든다 → `{canceled_jobs, cleanup_jobs, warnings}`. 빈 버퍼가 없으면 `warnings` 와 `mission_cleanup_needed` 알림. 이미 끝난 미션 409 |
 | `/sites/{site}/missions/preview` | POST | 미리보기: 요청과 같은 본문 → `{feasible, reason, picks, steps[{container_id, from, to, depends_on}]}`. 잠그거나 저장하지 않아 실제 요청 때 결과가 달라질 수 있다 (API-164) |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |

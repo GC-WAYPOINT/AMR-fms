@@ -2,6 +2,8 @@
 
     POST /api/v1/sites/{site_id}/missions                 {mission_type, station, item_code?, priority?, due_at?}
                                                           201 {mission_id, status, pending_reason, jobs[], inbound_count}
+    POST /api/v1/sites/{site_id}/missions/{id}/cancel     {} → {mission_id, status, canceled_jobs, cleanup_jobs, warnings}
+                                                          (FR-U-11, API-163). 이미 끝난 미션 409(ERR-4001)
     POST /api/v1/sites/{site_id}/missions/preview         요청과 같은 본문 → {feasible, reason, picks, steps[]} (API-164, 잠금·저장 없음)
 
 location 은 현장마다 이름으로 가리키므로 설계서의 `/missions` 를 현장 경로 아래에 두고, 스테이션은 이름(`station`)으로
@@ -18,7 +20,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 from fms_server.appdb import iso
 from fms_server.auth import resolve_identity
-from fms_server.missions import MissionConflict, MissionError
+from fms_server.missions import MissionConflict, MissionError, MissionNotFound
 from fms_server.sites import SiteError, SiteNotFound
 from fms_server.task import JobError, JobNotFound
 
@@ -149,6 +151,23 @@ def preview_mission(request: Request, site_id: str, body: CreateMissionRequest):
     try:
         return _planner(request).preview(site_id, body.mission_type, body.station, item_code=body.item_code,
                                          priority=body.priority, due_at=_epoch(body.due_at))
+    except MissionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except MissionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.post("/sites/{site_id}/missions/{mission_id}/cancel")
+def cancel_mission(request: Request, site_id: str, mission_id: int):
+    _check_site(request, site_id)
+    planner = _planner(request)
+    try:
+        if planner.get(mission_id)["site_id"] != site_id:
+            raise MissionNotFound(f"미션 {mission_id} 없음")
+        identity = resolve_identity(request) or {}
+        return planner.cancel(mission_id, actor=identity.get("name"))
+    except MissionNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
     except MissionConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except MissionError as exc:

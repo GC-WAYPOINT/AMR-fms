@@ -151,6 +151,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     missions = MissionPlanner(appdb, registry, jobs, fleet, job_coordinator.lock, events=events)   # 미션 분해 (FR-S-18)
     job_coordinator.command_listeners.append(missions.on_command_done)   # 재고 추적 (FR-S-19)
     job_coordinator.finish_listeners.append(missions.on_job_finished)    # 미션 완료·보류
+    missions.cancel_job = job_coordinator.cancel                         # 미션 취소 (FR-U-11)
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions
     allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))

@@ -65,7 +65,8 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - 선택 비용(초) = 이동 시간 + λ·혼잡·이동 시간 + μ·대기열. 이동 시간은 그 맵 로봇들의 평균 위치 → PICK → DROP 직선 거리 / 0.5 m/s, 혼잡은 AI-1 예측(연결 전 0), 대기열은 그 location 을 목적지로 가진 끝나지 않은 작업 수. 납기까지 300초 미만이면 이동 시간에 2배 가중을 둔다 (UC-S11 ③a, 기준은 설계서에 없어 `URGENT_SEC`·`URGENT_TRAVEL_WEIGHT` 상수). 1·2위 후보와 비용 항목, 가중값(`travel_weight`)을 `mission.picks` 에 남긴다.
 - 잠금(`InventoryStore.lock`/`unlock`): 컨테이너는 `container.reserved_mission_id` 조건부 UPDATE, 빈 슬롯·대상 스테이션은 `slot_lock` 행 INSERT (PRIMARY KEY 가 잠금). 한 트랜잭션이라 하나라도 잡혀 있으면 전부 되돌린다. 충돌하면 그 후보를 빼고 다시 고른다. 잠긴 슬롯에는 컨테이너를 등록할 수 없다.
 - 작업: PICK·DROP 두 명령짜리 게시판 작업을 만들고 `mission_job` 으로 미션에 연결한다. 작업 우선순위는 미션 우선순위(1~5, 클수록 먼저)를 그대로 쓴다. 선행이 있는 작업(교체·빈 박스 회수의 공급)은 `depends_on` 으로 만들어 blocked 로 두고, 회수가 success 면 pending 으로 풀린다 ([선후관계](../fms_server/README.md#선후관계-fr-s-20)).
-- 후보가 없으면 미션은 PENDING(사유 `NO_STOCK`·`NO_FREE_SLOT`)으로 남고, allocator tick 이 10초마다 다시 분해한다. 취소(FR-U-11)는 아직 없다.
+- 후보가 없으면 미션은 PENDING(사유 `NO_STOCK`·`NO_FREE_SLOT`)으로 남고, allocator tick 이 10초마다 다시 분해한다.
+- 취소(FR-U-11): `MissionPlanner.cancel` 이 미션을 먼저 CANCELED·잠금 해제로 닫고(작업 종료 리스너가 ON_HOLD 로 바꾸지 않게) 하위 작업을 후속부터 `JobCoordinator.cancel` 로 취소한다 (`missions.cancel_job`, main 이 연결). 실린 컨테이너의 정리 작업은 mission_job 에 넣지 않는다.
 - 추적·미션 상태(FR-S-19): `JobCoordinator.command_listeners`·`finish_listeners` 에 `on_command_done`·`on_job_finished` 를 건다 (코디네이터 락 안, paho 스레드). 컨테이너 위치 갱신은 [재고](../fms_server/README.md#재고-자재컨테이너). 미션 작업이 모두 success 면 COMPLETED, 실패·취소면 선행 실패 정책에 따라 ON_HOLD(`mission_on_hold` 알림, 잠금 유지) 또는 FAILED. COMPLETED·FAILED 는 상태 변경과 잠금 해제를 한 트랜잭션으로 한다. 재시도한 작업은 `retry_of` 를 따라 원래 미션 작업 자리로 본다.
 - 락 순서: `JobCoordinator.lock` 안에서 location 목록을 먼저 읽고, DB 트랜잭션 안에서는 다른 락을 잡지 않는다. 작업 생성은 DB 트랜잭션 밖에서 하고, 실패하면 잠금을 푼다.
 

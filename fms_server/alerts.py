@@ -45,7 +45,8 @@ CREATE INDEX IF NOT EXISTS alerts_open ON alerts(resolved_at, key);
 """
 EVENT_RULES = {"job.failed": "job_failed", "job.deadline_missed": "deadline_missed",
                # 재고·미션 (FR-S-19): 이벤트의 message·alert_key 를 쓴다
-               "inventory.mismatch": "inventory_mismatch", "mission.on_hold": "mission_on_hold"}
+               "inventory.mismatch": "inventory_mismatch", "mission.on_hold": "mission_on_hold",
+               "mission.cleanup_needed": "mission_cleanup_needed"}   # 취소 후 로봇 위 컨테이너 (FR-U-11)
 
 
 def _row(r) -> dict:

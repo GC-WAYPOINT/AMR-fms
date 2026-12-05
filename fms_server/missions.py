@@ -15,6 +15,9 @@
 - 작업: PICK·DROP 두 명령짜리 게시판 작업(auto_assign)을 만들고 `mission_job` 에 연결한다.
   선행이 있는 작업은 `depends_on` 으로 만들어 blocked 로 두고, 선행이 success 면 pending 으로 풀린다 (FR-S-20).
 - 후보가 없으면 미션은 PENDING(사유 NO_STOCK·NO_FREE_SLOT)으로 남고 `tick` 이 10초마다 다시 분해한다.
+- 취소 (FR-U-11, 6.2-10): 미션을 CANCELED·잠금 해제하고 끝나지 않은 하위 작업을 모두 취소한다 (실행 중이면
+  코디네이터가 CANCEL_ORDER). 로봇이 이미 컨테이너를 실었으면 가장 가까운 빈 버퍼에 내려놓는 정리 작업(drop 하나,
+  같은 로봇 지정, 우선순위 5)을 만든다. 정리 작업은 미션과 분리돼 mission_job 에 넣지 않는다.
 - 추적 (FR-S-19, 6.2-25): 코디네이터가 pickup·drop 명령 완료를 알리면(`on_command_done`) payload_id 컨테이너의
   위치를 바꾸고 이력을 남긴다. 기록과 다르면 `inventory.mismatch` 경보. 작업이 끝나면(`on_job_finished`) 미션 상태:
   작업이 모두 success 면 COMPLETED·잠금 해제, 실패·취소면 선행 실패 정책에 따라 ON_HOLD(HOLD) 또는 FAILED·잠금 해제
@@ -146,6 +149,7 @@ class MissionPlanner:
         self._clock = clock
         self._events = events
         self._next_retry = 0.0
+        self.cancel_job: Optional[Callable] = None   # JobCoordinator.cancel (main 이 건다, 미션 취소 FR-U-11)
 
     # -- 미션 ----------------------------------------------------------------
 
@@ -204,6 +208,68 @@ class MissionPlanner:
             raise MissionConflict(f"{station} 에 가져갈 컨테이너가 없다")   # 설계서 ERR-4013 (409)
         return {"mission_id": None, "site_id": site_id, "map_id": target.map_id, "mission_type": mission_type,
                 "item_id": item_id, "station_location_id": station, "priority": priority, "due_at": due_at}
+
+    def cancel(self, mission_id: int, *, actor: Optional[str] = None) -> dict:
+        """미션 취소. 이미 끝난 미션이면 MissionConflict (ERR-4001)."""
+        if self.cancel_job is None:
+            raise MissionError("작업 취소 경로가 연결되지 않았다")
+        with self._lock:
+            mission = self.get(mission_id)
+            if mission["status"] not in ("PENDING", "IN_PROGRESS", "ON_HOLD"):
+                raise MissionConflict(f"미션 {mission_id} 은 이미 {mission['status']} 이다")
+            site_id = mission["site_id"]
+            current = [self._latest(link["job_id"]) for link in mission["jobs"]]
+            loaded = [tuple(r) for r in self._db.query(
+                "SELECT container_id, robot_id FROM container WHERE reserved_mission_id = ? AND robot_id IS NOT NULL",
+                (mission_id,))]
+            # 먼저 미션을 닫는다: 작업 종료 리스너(on_job_finished)가 ON_HOLD 로 바꾸지 않게.
+            self._close(mission_id, "CANCELED", "info", actor=actor)
+            canceled = []
+            for job in reversed([j for j in current if j is not None]):   # 후속부터 (선행 실패 경고가 남지 않게)
+                if job.status.terminal or job.status == JobStatus.CANCELING:
+                    continue
+                try:
+                    self.cancel_job(job.job_id, actor=actor, reason=f"미션 {mission_id} 취소")
+                    canceled.append(job.job_id)
+                except JobError as exc:   # 그 사이 연쇄 취소 등으로 끝났다
+                    log.info("미션 %s 취소: 작업 %s 건너뜀 (%s)", mission_id, job.job_id, exc)
+            cleanup, warnings = [], []
+            for container_id, robot_id in loaded:
+                job, warning = self._cleanup_drop(site_id, container_id, robot_id)
+                if job is not None:
+                    cleanup.append(job.job_id)
+                if warning:
+                    warnings.append(warning)
+                    self._event("mission.cleanup_needed", "warning", site_id=site_id, mission_id=mission_id,
+                                robot_id=robot_id, container_id=container_id, message=warning,
+                                alert_key=container_id)
+        log.info("미션 %s 취소: 작업 %s, 정리 %s", mission_id, canceled, cleanup)
+        return {"mission_id": mission_id, "status": "CANCELED", "canceled_jobs": canceled,
+                "cleanup_jobs": cleanup, "warnings": warnings}
+
+    def _cleanup_drop(self, site_id: str, container_id: str, robot_id: str):
+        """로봇에 실린 컨테이너를 가장 가까운 빈 버퍼에 내려놓는 정리 작업. (작업, 경고)."""
+        try:
+            map_id = self._registry.get_site(site_id).robots[robot_id].map_id
+        except Exception:
+            return None, f"{robot_id} 의 맵을 알 수 없어 {container_id} 정리 작업을 만들지 못했다 — 운영자 확인 필요"
+        record = self._fleet.get(robot_id)
+        pose = (record.state.pose.x, record.state.pose.y) if record is not None and record.state is not None else None
+        taken = self._occupied(site_id) | {c.target for j in self._jobs.list(site_id) if not j.status.terminal
+                                            for c in j.commands if c.kind == "drop"}
+        buffers = [loc for loc in self._registry.location_store(site_id).list()
+                   if loc.type == BUFFER and loc.map_id == map_id and loc.name not in taken]
+        if not buffers:
+            return None, f"빈 버퍼가 없어 {robot_id} 위 {container_id} 를 내려놓을 곳이 없다 — 운영자 확인 필요"
+        target = min(buffers, key=lambda loc: (math.hypot(loc.x - pose[0], loc.y - pose[1]) if pose else 0, loc.name))
+        commands = [{"type": "drop", "target": target.name, "duration": DROP_SEC, "params": {"payload_id": container_id}}]
+        try:
+            resolved = resolve_steps([_parse_command(c) for c in commands], site_id, self._registry)
+            job = self._jobs.create(site_id, commands, robot_id, auto_assign=True, resolved_steps=resolved, priority=5)
+        except JobError as exc:
+            return None, f"{container_id} 정리 작업 생성 실패: {exc} — 운영자 확인 필요"
+        log.info("정리 작업 %s: %s 의 %s -> %s", job.job_id, robot_id, container_id, target.name)
+        return job, None
 
     def get(self, mission_id: int) -> dict:
         rows = self._db.query(
