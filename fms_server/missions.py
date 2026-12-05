@@ -406,6 +406,9 @@ class MissionPlanner:
         if all(s == JobStatus.SUCCESS for s in states):
             self._close(mission_id, "COMPLETED", "info")
         elif job.status in (JobStatus.FAILED, JobStatus.CANCELED):
+            latest = self._latest(job.job_id)
+            if latest is not None and latest.job_id != job.job_id and not latest.status.terminal:
+                return   # 이미 재시도 작업이 이어 간다 (장애 재배정 FR-S-10 은 복제를 먼저 만든다)
             if task_module.dependency_policy(self.dependency_policy, job.site_id) == task_module.DEPENDENCY_CASCADE:
                 self._close(mission_id, "FAILED", "error", job_id=job.job_id)
             elif status != "ON_HOLD":

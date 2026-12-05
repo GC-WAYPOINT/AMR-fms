@@ -84,6 +84,16 @@
 
 로봇의 한 줄 상태(`RobotView.display_status`): `working` 수행 중 / `idle` 대기 / `charging` 충전 / `manual` 수동 / `service` 점검 / `error` 오류 / `offline` 미접속.
 
+## 장애 재배정
+
+FR-S-10 (설계서 UC-S05, 2026-12-05 팀장 결정: 조건부 자동 재배정).
+
+- 복제: 로봇 연결 끊김(connection `OFFLINE`·LWT `CONNECTION_BROKEN`) 또는 오류(`ERROR` 상태·`FATAL` 오류)로 진행 중 작업이 끝나면 원래 작업은 `failed`(사유), 같은 명령의 새 `pending` 작업(`retry_of` = 원래 작업, `job.reassigned` 이벤트)을 만든다. 배정 루프가 다음 tick(1초)에 다른 로봇에 배정한다.
+- 복제 안 함: STALE(보고만 늦음, `robot_offline` 알림만)·다른 오더로 전환(수신 불명확)·운영자 취소·시스템 작업(충전·대기 위치).
+- 돌아온 로봇: 장애 뒤 그 로봇은 배정에서 빠진다. 옛 오더를 이어 가려고 하면 `CANCEL_ORDER` 를 보내고(2초 간격), State 의 `order_id` 가 비면 다시 배정 대상이 된다 (`robot.fault_cleared`). 수동 배정도 막는다.
+- 적재 후 장애: PICK 을 마치고 DROP 전에 장애가 나면 복제하지 않는다 (다른 로봇은 그 컨테이너를 들 수 없다). `fault_loaded` 알림을 내고, 로봇이 돌아와 오류 없이 오더를 비우면 원래 목적지로 내려놓는 DROP_ONLY 작업(drop 하나, 같은 로봇, `retry_of` = 원래 작업)을 만든다. 움직일 수 없으면 운영자가 처리한다.
+- 미션 작업이면 복제·DROP_ONLY 가 `retry_of` 로 원래 미션 자리를 이어 받아 미션이 보류되지 않는다.
+
 ## 실패 작업 재시도
 
 작업 이력의 "재시도" 또는 `POST /api/v1/sites/{site}/jobs/{id}/retry`. 종료된 작업의 명령을 복사해 새 pending 작업을 만든다 (`retry_of` 에 원본).
@@ -141,6 +151,7 @@
 | `deadlock` | 교착(대기 순환) | 자동 |
 | `elevator_stale` / `elevator_fault` / `elevator_attention` | 승강기 상태 끊김 / 장애 / 칸 안 로봇 확인 필요 | 자동 |
 | `job_failed` / `deadline_missed` | 작업 실패 / 마감 초과 | 운영자 확인(ack) |
+| `fault_loaded` | 컨테이너를 실은 채 로봇 장애 ([장애 재배정](#장애-재배정)) | 운영자 확인(ack) |
 | `inventory_mismatch` | PICK·DROP 보고가 기록된 컨테이너 위치와 다름 (보고대로 반영, 컨테이너당 하나) | 운영자 확인(ack) |
 | `mission_on_hold` | 미션 작업 실패·취소로 미션 보류 (선행 실패 정책 HOLD) | 운영자 확인(ack) |
 | `mission_cleanup_needed` | 미션 취소 뒤 로봇에 실린 컨테이너를 내려놓을 빈 버퍼가 없음 | 운영자 확인(ack) |

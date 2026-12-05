@@ -26,6 +26,7 @@ from typing import Optional
 
 from common.schemas import (
     Action, ActionType, ActionStatus, Pose, LocalizationState,
+    ConnectionState,
     ErrorLevel,
     InstantActionType,
     Order,
@@ -617,6 +618,9 @@ class JobCoordinator:
         self.assignment_recorders: list = []
         # 현장별 선행 실패 정책 fn(site_id) -> HOLD|CASCADE_CANCEL (운영 규칙 FR-A-23). 없으면 DEPENDENCY_FAILURE_POLICY.
         self.dependency_policy = None
+        # 장애 재배정 (FR-S-10, 12/5 팀장 결정: 조건부 자동 재배정). 메모리에만 둔다 (재시작하면 비워진다).
+        self._quarantine: dict[str, dict] = {}    # robot_id -> {order_id, job_id, last_cancel}: 옛 오더 취소 확인 전 배정 제외
+        self._pending_drop: dict[str, dict] = {}  # robot_id -> {job_id, container, target}: 적재 후 장애, 복귀하면 DROP_ONLY
         # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
         self.command_listeners: list = []   # fn(job, index, command): pickup·drop 명령이 끝났다
         self.finish_listeners: list = []    # fn(job): 작업이 success·failed·canceled 가 됐다
@@ -913,6 +917,8 @@ class JobCoordinator:
         target_robot = robot_id or job.robot_id
         if not target_robot:
             raise JobError("배정할 로봇이 없다 (robot_id 를 줘라)")
+        if target_robot in self._quarantine:
+            raise JobError(f"{target_robot} 는 장애 뒤 옛 오더 취소 확인을 기다리는 중이다")
 
         if any(j.robot_id == target_robot and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
                for j in self._store.list()):
@@ -1113,7 +1119,7 @@ class JobCoordinator:
                 return
             fatal = [e for e in record.state.errors if e.level == ErrorLevel.FATAL]
             if fatal:
-                self._fail_multi(job, "; ".join(e.error_type for e in fatal))
+                self._fault(job, "; ".join(e.error_type for e in fatal))
                 return
             if not self._run_stage(job, job.plan[job.stage], record):
                 return
@@ -1602,6 +1608,9 @@ class JobCoordinator:
             for record in self._fleet.available_robots():
                 if job.robot_id and record.robot_id != job.robot_id:
                     continue
+                if record.robot_id in self._quarantine:
+                    reason = "장애 뒤 옛 오더 취소 확인 대기 로봇"
+                    continue
                 assignment = site.robots.get(record.robot_id)
                 if assignment is None:
                     continue
@@ -1752,8 +1761,13 @@ class JobCoordinator:
 
     @_serialized
     def _on_fleet_event(self, event: FleetEvent) -> None:
+        if event.kind == "connection":
+            if event.record.connection in (ConnectionState.OFFLINE, ConnectionState.CONNECTION_BROKEN):
+                self._on_robot_lost(event.robot_id, event.record.connection.value)
+            return
         if event.kind != "state":
             return
+        self._check_quarantine(event.robot_id, event.record)
         working = [j for j in self._store.jobs_for_robot(event.robot_id)
                    if j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)]
         for job in working:
@@ -1936,7 +1950,7 @@ class JobCoordinator:
 
         fatal = [e for e in state.errors if e.level == ErrorLevel.FATAL]
         if fatal:
-            self._finish(job, JobStatus.FAILED, "; ".join(e.error_type for e in fatal))
+            self._fault(job, "; ".join(e.error_type for e in fatal))
             return
 
         if state.order_id == job.order_id:
@@ -1974,11 +1988,121 @@ class JobCoordinator:
             if state.order_id is not None:
                 self._finish(job, JobStatus.FAILED, "로봇이 다른 오더로 전환됨")
             elif state.state == RobotState.ERROR:
-                self._finish(job, JobStatus.FAILED, "로봇이 ERROR 상태")
+                self._fault(job, "로봇이 ERROR 상태")
             elif state.state in (RobotState.IDLE, RobotState.CHARGING):
                 before, job.done_commands = job.done_commands, len(job.commands)
                 self._commands_done(job, before)   # 진행률에 안 잡힌 마지막 명령까지 (FR-S-19)
                 self._finish(job, JobStatus.SUCCESS, None)
+
+    # -- 장애 재배정 (FR-S-10) -------------------------------------------
+    # 12/5 팀장 결정: 연결 끊김(OFFLINE·LWT)·오류(ERROR·FATAL)만 복제해 재배정한다. STALE(보고 지연)·수신 불명확·
+    # 운영자 취소는 복제하지 않는다. 복제 뒤 원래 로봇은 옛 오더를 CANCEL 하고 취소 확인(orderId 비움) 전까지 배정 제외.
+
+    def _on_robot_lost(self, robot_id: str, connection: str) -> None:
+        for job in self._store.jobs_for_robot(robot_id):
+            if job.status in (JobStatus.ASSIGNED, JobStatus.WORKING):
+                self._fault(job, f"로봇 연결 끊김 ({connection})")
+
+    def _fault(self, job: Job, reason: str) -> None:
+        """로봇 장애로 작업을 끝낸다: 원래 작업 FAILED(사유) + 복제 PENDING(retry_of) 또는 적재 후 장애 복구 대기."""
+        robot_id, order_id = job.robot_id, job.order_id
+        loaded = self._loaded(job)
+        clone = None
+        if job.system is None and loaded is None:
+            # 종료 리스너(미션 상태)가 볼 수 있게 복제를 먼저 만든다. 같은 락 안이라 아직 배정되지 않는다.
+            try:
+                clone = self._store.create(
+                    job.site_id, [c.to_dict() for c in job.commands], auto_assign=True,
+                    resolved_steps=job.resolved_steps, preset_name=job.preset_name, priority=job.priority,
+                    not_before=job.not_before, deadline=job.deadline, robot_group=job.robot_group,
+                    retry_of=job.job_id, external_id=job.external_id)
+            except JobError as exc:
+                log.warning("장애 재배정 복제 실패 %s: %s", job.job_id, exc)
+        if job.plan:
+            self._fail_multi(job, reason)
+        else:
+            self._finish(job, JobStatus.FAILED, reason)
+        if robot_id:
+            self._quarantine[robot_id] = {"order_id": order_id, "job_id": job.job_id, "last_cancel": 0.0}
+        if clone is not None:
+            log.info("장애 재배정: %s -> %s (%s)", job.job_id, clone.job_id, reason)
+            self._event("job.reassigned", job, "warning", new_job_id=clone.job_id, reason=reason)
+        elif loaded is not None and robot_id:
+            container, target = loaded
+            self._pending_drop[robot_id] = {"job_id": job.job_id, "container": container, "target": target}
+            self._event("job.fault_loaded", job, "warning", container_id=container, target=target,
+                        alert_key=job.job_id,
+                        message=f"{robot_id} 가 {container} 를 실은 채 장애 ({reason}) — 복귀하면 {target} 로 내려놓는다,"
+                                " 움직일 수 없으면 운영자 확인 필요")
+
+    @staticmethod
+    def _loaded(job: Job):
+        """PICK 을 마치고 DROP 전에 장애가 났으면 (컨테이너, 내려놓을 곳)."""
+        held = None
+        for index, command in enumerate(job.commands[:job.done_commands]):
+            if command.kind == "pickup":
+                held = (command.params or {}).get("payload_id") or ""
+            elif command.kind == "drop":
+                held = None
+        if held is None:
+            return None
+        target = next((c.target for c in job.commands[job.done_commands:] if c.kind == "drop"), None)
+        return (held, target) if target else None
+
+    def _check_quarantine(self, robot_id: str, record) -> None:
+        q = self._quarantine.get(robot_id)
+        state = record.state if record is not None else None
+        if state is None:
+            return
+        if q is None:
+            # 오더 정리 때 아직 움직일 수 없었던 적재 로봇: 오류가 풀리면 그때 내려놓는다
+            pending = self._pending_drop.get(robot_id)
+            if pending is not None and state.order_id is None and self._healthy(state):
+                self._drop_only(robot_id, pending)
+            return
+        if state.order_id is not None:
+            if state.order_id == q["order_id"] or state.order_id.startswith(q["job_id"] + "-"):
+                now = time.time()
+                if now - q["last_cancel"] >= 2.0 and getattr(self._mqtt, "connected", True):
+                    send_instant(self._mqtt, robot_id, InstantActionType.CANCEL_ORDER)
+                    q["last_cancel"] = now
+                    log.info("복귀 로봇 %s 의 옛 오더 %s 취소 요청", robot_id, state.order_id)
+            return   # 오더가 비워질 때까지 배정 제외
+        del self._quarantine[robot_id]
+        log.info("복귀 로봇 %s 옛 오더 정리 확인 — 배정 대상으로 복귀", robot_id)
+        self._event("robot.fault_cleared", None, site_id=self._site_of(robot_id), robot_id=robot_id,
+                    job_id=q["job_id"])
+        pending = self._pending_drop.get(robot_id)
+        if pending is not None and self._healthy(state):
+            self._drop_only(robot_id, pending)
+
+    @staticmethod
+    def _healthy(state) -> bool:
+        return state.state != RobotState.ERROR and not any(e.level == ErrorLevel.FATAL for e in state.errors)
+
+    def _drop_only(self, robot_id: str, pending: dict) -> None:
+        """적재 후 장애에서 돌아온 로봇에 원래 목적지로 내려놓는 작업 (같은 로봇 지정, retry_of = 원 작업)."""
+        try:
+            original = self._store.get(pending["job_id"])
+            commands = [{"type": "drop", "target": pending["target"], "duration": 5,
+                         "params": {"payload_id": pending["container"]} if pending["container"] else {}}]
+            resolved = resolve_steps([_parse_command(c) for c in commands], original.site_id, self._registry)
+            job = self._store.create(original.site_id, commands, robot_id, auto_assign=True, resolved_steps=resolved,
+                                     priority=original.priority, retry_of=original.job_id)
+        except Exception as exc:
+            log.warning("DROP_ONLY 작업 생성 실패 (%s): %s", robot_id, exc)
+            return
+        del self._pending_drop[robot_id]
+        log.info("DROP_ONLY %s: %s 의 %s -> %s", job.job_id, robot_id, pending["container"], pending["target"])
+        self._event("job.drop_only", job, from_job_id=original.job_id, container_id=pending["container"])
+
+    def _site_of(self, robot_id: str) -> Optional[str]:
+        assignment = self._registry.assignment_for(robot_id)
+        return assignment.site_id if assignment is not None else None
+
+    def quarantined(self) -> dict:
+        """배정 제외 중인 로봇 (관측·시험용)."""
+        return {rid: dict(q) for rid, q in self._quarantine.items()}
 
     def _finish(self, job: Job, status: JobStatus, error: Optional[str]) -> None:
         job.status = status
