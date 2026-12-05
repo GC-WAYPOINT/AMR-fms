@@ -135,3 +135,26 @@ def test_rest_adjust_and_logs(api):
     assert client.get(f"{BASE}/inventory/logs", params={"from": "2000-01-01T00:00:00Z"}).json()["total"] == 3
     assert client.get(f"{BASE}/inventory/logs", params={"to": "2000-01-01T00:00:00Z"}).json()["total"] == 0
     assert client.get(f"{BASE}/inventory/logs", params={"event": "MOVE"}).status_code == 422
+
+
+def test_rest_slots(api):
+    client, env, _ = api
+    env.place(("BOX-1", "BOLT", 5, "S1"))
+    mission = env.planner.create("hq", "SUPPLY", "ST-1", item_code="BOLT")["mission"]
+    saved = app.state.jobs
+    app.state.jobs = env.jobs
+    try:
+        r = client.get(f"{BASE}/inventory/slots")
+    finally:
+        app.state.jobs = saved
+    assert r.status_code == 200, r.text
+    slots = {s["name"]: s for s in r.json()["items"]}
+    assert set(slots) == {"S1", "S2", "S3", "ST-1", "ST-2", "BF-1", "BF-2"}   # 주차 위치(P1) 제외
+    job_id = mission["jobs"][0]["job_id"]
+    assert slots["S1"] == {"name": "S1", "role": "storage", "map_id": "f1", "container_id": "BOX-1",
+                                "item_code": "BOLT", "qty": 5, "status": "STORED",
+                                "reserved_mission_id": mission["mission_id"], "reserved_job_id": job_id}
+    assert slots["ST-1"]["reserved_mission_id"] == mission["mission_id"] and slots["ST-1"]["container_id"] is None
+    assert slots["S2"]["container_id"] is None and slots["S2"]["reserved_job_id"] is None
+    assert client.get(f"{BASE}/inventory/slots", params={"map_id": "other"}).json()["items"] == []
+    assert client.get("/api/v1/sites/nope/inventory/slots").status_code == 404

@@ -23,8 +23,8 @@ from fms_server.appdb import iso
 from datetime import datetime, timezone
 
 from fms_server.auth import resolve_identity
-from fms_server.inventory import (ContainerRow, InventoryConflict, InventoryError, InventoryNotFound, InventoryRowsError,
-                                  InventoryStore)
+from fms_server.inventory import (PLACE_TYPES, ContainerRow, InventoryConflict, InventoryError, InventoryNotFound,
+                                  InventoryRowsError, InventoryStore)
 from fms_server.sites import SiteError, SiteNotFound
 
 router = APIRouter(prefix="/api/v1", tags=["inventory"])
@@ -179,3 +179,39 @@ def list_inventory_logs(request: Request, site_id: str, page: int = 1, size: int
         row["ts"] = iso(row.pop("created_at"))
         row["from"], row["to"] = row.pop("from_place"), row.pop("to_place")
     return result
+
+
+@router.get("/sites/{site_id}/inventory/slots")
+def list_slots(request: Request, site_id: str, map_id: Optional[str] = None):
+    """API-175 슬롯 현황 (FR-U-20): 컨테이너를 두는 자리(보관 슬롯·스테이션·버퍼)마다 놓인 컨테이너와 잠금.
+    reserved_job_id 는 그 자리로 가거나 그 자리에서 드는 끝나지 않은 작업 (가장 먼저 만든 것)."""
+    try:
+        locations = request.app.state.sites.location_store(site_id).list()
+    except SiteNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except SiteError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    slots = [loc for loc in locations
+             if loc.type in PLACE_TYPES and (map_id is None or loc.map_id == map_id)]
+    jobs: dict[str, str] = {}
+    for job in sorted(request.app.state.jobs.list(site_id), key=lambda j: (j.created_at, j.job_id)):
+        if job.status.terminal:
+            continue
+        for command in job.commands:
+            if command.kind in ("pickup", "drop") and command.target:
+                jobs.setdefault(command.target, job.job_id)
+    db = request.app.state.db
+    held = {r[0]: dict(r) for r in db.query(
+        "SELECT c.location_id, c.container_id, i.item_code, c.qty, c.status, c.reserved_mission_id"
+        " FROM container c LEFT JOIN item i ON i.item_id = c.item_id"
+        " WHERE c.site_id = ? AND c.location_id IS NOT NULL", (site_id,))}
+    locks = {r[0]: r[1] for r in db.query("SELECT location_id, mission_id FROM slot_lock WHERE site_id = ?", (site_id,))}
+    items = []
+    for loc in sorted(slots, key=lambda l: (l.type, l.name)):
+        c = held.get(loc.name) or {}
+        items.append({"name": loc.name, "role": loc.type, "map_id": loc.map_id,
+                      "container_id": c.get("container_id"), "item_code": c.get("item_code"),
+                      "qty": c.get("qty"), "status": c.get("status"),
+                      "reserved_mission_id": c.get("reserved_mission_id") or locks.get(loc.name),
+                      "reserved_job_id": jobs.get(loc.name)})
+    return {"items": items}
