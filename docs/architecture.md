@@ -60,8 +60,9 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 ## 미션 분해 (`missions.py`)
 
 - FR-S-18 (설계서 UC-S11 · 6.2-24 · FN-18~21). 운영자는 유형·자재·스테이션·우선순위·납기만 정하고, 꺼낼 컨테이너·놓을 슬롯·작업은 `MissionPlanner` 가 정한다. REST API 는 아직 없다 (미션 요청 FR-U-08). lifespan 이 `app.state.missions` 에 싣는다.
-- 템플릿: 공급(SUPPLY) = 보관 슬롯 PICK → 스테이션 DROP, 반환(RETURN) = 스테이션 PICK → 빈 보관 슬롯 DROP. 회수(RETRIEVE)·교체(EXCHANGE)는 버퍼 용도 location 이 생긴 뒤 붙인다 (지금은 422).
-- 선택 비용(초) = 이동 시간 + λ·혼잡·이동 시간 + μ·대기열. 이동 시간은 그 맵 로봇들의 평균 위치 → PICK → DROP 직선 거리 / 0.5 m/s, 혼잡은 AI-1 예측(연결 전 0), 대기열은 그 location 을 목적지로 가진 끝나지 않은 작업 수. 1·2위 후보와 비용 항목을 `mission.picks` 에 남긴다.
+- 템플릿: 공급(SUPPLY) = 보관 슬롯 PICK → 스테이션 DROP, 회수(RETRIEVE) = 스테이션 PICK → 빈 버퍼(`type=buffer`) DROP, 반환(RETURN) = 스테이션 PICK → 빈 보관 슬롯 DROP, 교체(EXCHANGE) = 회수 → 공급. 공급·교체는 자재 코드가 필요하고, 회수·반환은 스테이션에 놓인 컨테이너를 대상으로 한다.
+- 스테이션 용량은 1이다. 교체는 스테이션이 비어 있으면 회수 없이 공급만 만든다. 공급인데 스테이션에 빈 박스(`EMPTY`)가 있으면 그 박스의 회수를 선행으로 붙이고, 자재가 남은 박스가 있거나 다른 미션이 스테이션을 잡았으면 `NO_FREE_SLOT` 이다. 회수가 붙으면 회수 근거를 `picks.retrieve` 에 남긴다.
+- 선택 비용(초) = 이동 시간 + λ·혼잡·이동 시간 + μ·대기열. 이동 시간은 그 맵 로봇들의 평균 위치 → PICK → DROP 직선 거리 / 0.5 m/s, 혼잡은 AI-1 예측(연결 전 0), 대기열은 그 location 을 목적지로 가진 끝나지 않은 작업 수. 납기까지 300초 미만이면 이동 시간에 2배 가중을 둔다 (UC-S11 ③a, 기준은 설계서에 없어 `URGENT_SEC`·`URGENT_TRAVEL_WEIGHT` 상수). 1·2위 후보와 비용 항목, 가중값(`travel_weight`)을 `mission.picks` 에 남긴다.
 - 잠금(`InventoryStore.lock`/`unlock`): 컨테이너는 `container.reserved_mission_id` 조건부 UPDATE, 빈 슬롯·대상 스테이션은 `slot_lock` 행 INSERT (PRIMARY KEY 가 잠금). 한 트랜잭션이라 하나라도 잡혀 있으면 전부 되돌린다. 충돌하면 그 후보를 빼고 다시 고른다. 잠긴 슬롯에는 컨테이너를 등록할 수 없다.
 - 작업: PICK·DROP 두 명령짜리 게시판 작업을 만들고 `mission_job` 으로 미션에 연결한다. 작업 우선순위는 미션 우선순위(1~5, 클수록 먼저)를 그대로 쓴다. 선행이 있는 작업은 `job_dependency` 를 남기고 `auto_assign=False` 로 둔다 (BLOCKED 상태와 해제는 FR-S-20).
 - 후보가 없으면 미션은 PENDING(사유 `NO_STOCK`·`NO_FREE_SLOT`)으로 남고, allocator tick 이 10초마다 다시 분해한다. 미션 완료·잠금 해제(FR-S-19), 취소(FR-U-11)는 아직 없다.

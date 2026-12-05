@@ -2,12 +2,15 @@
 
 운영자는 유형·자재·대상 스테이션·우선순위·납기만 정한다. 꺼낼 컨테이너, 놓을 슬롯, 작업 순서는 여기서 정한다.
 
-- 템플릿: 공급 = [보관 슬롯 PICK → 스테이션 DROP], 반환 = [스테이션 PICK → 빈 보관 슬롯 DROP].
-  회수(스테이션 → 버퍼)·교체(회수 → 공급)는 버퍼 용도 location 이 생긴 뒤에 붙인다 (#69 승인 요청).
+- 템플릿: 공급 = [보관 슬롯 PICK → 스테이션 DROP], 회수 = [스테이션 PICK → 빈 버퍼 DROP],
+  반환 = [스테이션 PICK → 빈 보관 슬롯 DROP], 교체 = 회수 → 공급 (공급 작업이 회수 작업을 선행으로 가진다).
+  교체에서 스테이션이 비어 있으면 회수를 만들지 않는다. 공급인데 스테이션(용량 1)에 빈 박스(EMPTY)가
+  놓여 있으면 그 박스의 회수를 선행으로 붙인다 (설계서 6.2-24).
 - 선택: 후보마다 비용 = 이동 시간 + λ·혼잡·이동 시간 + μ·대기열(초). 가장 낮은 것을 고르고 1·2위를 `mission.picks` 에 남긴다.
   이동 시간은 현장에서 그 맵에 있는 로봇들의 평균 위치 → PICK → DROP 직선 거리를 평균 속도로 나눈 근사다.
   혼잡(0~1)은 AI-1 예측이다. 연결 전에는 0 이다 (`congestion` 인자).
   대기열은 그 location 을 목적지로 가진 끝나지 않은 작업 수다.
+  납기까지 URGENT_SEC 미만이면 이동 시간에 URGENT_TRAVEL_WEIGHT 를 곱한다 (UC-S11 ③a, 가까운 후보를 더 강하게 선호).
 - 잠금: InventoryStore.lock 으로 컨테이너·슬롯을 한 번에 잡는다. 이미 잡혀 있으면 다시 고른다.
 - 작업: PICK·DROP 두 명령짜리 게시판 작업(auto_assign)을 만들고 `mission_job` 에 연결한다.
   선행이 있는 작업은 `job_dependency` 를 남기고 선행이 끝날 때까지 배정하지 않는다 (auto_assign=False,
@@ -35,11 +38,11 @@ log = logging.getLogger("fms.missions")
 
 SUPPLY, RETRIEVE, RETURN, EXCHANGE = "SUPPLY", "RETRIEVE", "RETURN", "EXCHANGE"
 MISSION_TYPES = (SUPPLY, RETRIEVE, RETURN, EXCHANGE)
-SUPPORTED_TYPES = (SUPPLY, RETURN)   # 회수·교체는 버퍼 용도 location 승인 뒤
 NO_STOCK, NO_FREE_SLOT = "NO_STOCK", "NO_FREE_SLOT"
 
 STORAGE = LocationType.STORAGE.value
 STATION = LocationType.STATION.value
+BUFFER = LocationType.BUFFER.value
 
 # 비용 기본값. 정책 설정(FR-A-12)이 생기면 strategy_config 에서 읽는다.
 ROBOT_SPEED = 0.5           # m/s, 이동 시간 근사용 평균 속도
@@ -48,6 +51,8 @@ QUEUE_SEC = 30.0            # μ: 대기열 작업 1건당 더하는 초
 RETRY_SEC = 10.0            # strategy_config.pending_retry_sec 기본값
 PICK_SEC = DROP_SEC = 5.0   # PICK·DROP action 시간
 LOCK_ATTEMPTS = 3           # 잠금 충돌 때 다시 고르는 횟수
+URGENT_SEC = 300.0          # 납기까지 이 시간 미만이면 촉박 (UC-S11 ③a, 기준은 설계서에 없어 가정값)
+URGENT_TRAVEL_WEIGHT = 2.0  # 촉박할 때 이동 시간 가중치
 
 
 class MissionError(Exception):
@@ -101,6 +106,7 @@ class _Context:
     origin: Optional[tuple]          # 로봇 평균 위치 (없으면 None)
     queue: dict                      # location 이름 -> 끝나지 않은 작업 수
     excluded: set = field(default_factory=set)   # 잠금 충돌로 뺀 후보 이름
+    travel_weight: float = 1.0       # 납기가 촉박하면 URGENT_TRAVEL_WEIGHT
 
 
 @dataclass
@@ -143,8 +149,6 @@ class MissionPlanner:
         """미션을 접수하고 바로 분해한다. 후보가 없으면 PENDING 으로 남는다."""
         if mission_type not in MISSION_TYPES:
             raise MissionError(f"알 수 없는 미션 유형: {mission_type} (가능: {', '.join(MISSION_TYPES)})")
-        if mission_type not in SUPPORTED_TYPES:
-            raise MissionError(f"{mission_type} 미션은 버퍼 용도 location 이 생긴 뒤 지원한다")
         if isinstance(priority, bool) or not isinstance(priority, int) or not 1 <= priority <= 5:
             raise MissionError("우선순위는 1~5 정수여야 한다")
         if due_at is not None and (isinstance(due_at, bool) or not isinstance(due_at, (int, float))
@@ -157,9 +161,9 @@ class MissionPlanner:
         if target.type != STATION:
             raise MissionError(f"{station} 은 스테이션 용도가 아니다 (용도 {target.type})")
         item_id = None
-        if mission_type == SUPPLY:
+        if mission_type in (SUPPLY, EXCHANGE):
             if not item_code:
-                raise MissionError("공급 미션에는 자재 코드가 필요하다")
+                raise MissionError("공급·교체 미션에는 자재 코드가 필요하다")
             rows = self._db.query("SELECT item_id FROM item WHERE item_code = ?", (item_code,))
             if not rows:
                 raise MissionError(f"등록되지 않은 자재 코드: {item_code}")
@@ -197,6 +201,7 @@ class MissionPlanner:
             ctx = self._context(mission)
             for _ in range(LOCK_ATTEMPTS):
                 plan, reason = self._plan(mission, ctx)
+                plan.picks["travel_weight"] = ctx.travel_weight   # 납기 촉박 가중 (UC-S11 ③a)
                 if reason or dry_run:
                     break
                 if self._inventory.lock(mission_id, mission["site_id"], plan.containers, plan.slots):
@@ -206,7 +211,7 @@ class MissionPlanner:
                 ctx.excluded.update(s for s in plan.slots if s != mission["station_location_id"])
             else:
                 # 고를 때마다 다른 미션이 먼저 잡았다. 남은 후보가 없는 것과 같게 본다.
-                reason = NO_STOCK if mission["mission_type"] == SUPPLY else NO_FREE_SLOT
+                reason = NO_STOCK if mission["mission_type"] in (SUPPLY, EXCHANGE) else NO_FREE_SLOT
             if reason:
                 if not dry_run:
                     self._set_pending(mission_id, reason)
@@ -290,30 +295,57 @@ class MissionPlanner:
 
     def _plan(self, mission: dict, ctx: _Context) -> tuple[Optional[_Plan], Optional[str]]:
         station = mission["station_location_id"]
-        if mission["mission_type"] == SUPPLY:
-            if station in self._occupied(ctx.site_id):
-                # 스테이션 용량 1. 빈 박스 회수 선행(UC-S11 ①b)은 버퍼 용도가 생긴 뒤 붙인다.
+        kind = mission["mission_type"]
+        if kind in (RETURN, RETRIEVE):
+            cid = self._station_container(ctx, station)
+            if cid is None:
+                return _Plan([], [], [], {"container": None}), NO_STOCK
+            return self._plan_move_out(ctx, station, cid, STORAGE if kind == RETURN else BUFFER)
+        # SUPPLY · EXCHANGE
+        if self._db.query("SELECT 1 FROM slot_lock WHERE site_id = ? AND location_id = ?", (ctx.site_id, station)):
+            # 다른 미션이 이 스테이션으로 무언가를 가져오는 중
+            return _Plan([], [], [], {"station": "locked"}), NO_FREE_SLOT
+        retrieve: Optional[_Plan] = None
+        if station in self._occupied(ctx.site_id):
+            cid = self._station_container(ctx, station, empty_only=kind == SUPPLY)
+            if cid is None:
+                # 공급인데 자재가 남은 박스이거나, 그 박스가 로봇에 실렸거나 다른 미션이 잡았다
                 return _Plan([], [], [], {"station": "occupied"}), NO_FREE_SLOT
-            choice = self.select_container(mission["item_id"], ctx, drop=station)
-            picks = {"container": choice.to_dict()}
-            if choice.chosen is None:
-                return _Plan([], [], [], picks), NO_STOCK
-            cid = choice.chosen.name
-            step = _Step(cid, pick=choice.chosen.location, drop=station)
-            return _Plan([step], [cid], [station], picks), None
-        # RETURN: 스테이션의 컨테이너를 빈 보관 슬롯으로
-        rows = self._db.query(
-            "SELECT container_id FROM container WHERE site_id = ? AND location_id = ? AND robot_id IS NULL"
-            " AND reserved_mission_id IS NULL", (ctx.site_id, station))
-        if not rows or rows[0][0] in ctx.excluded:
-            return _Plan([], [], [], {"container": None}), NO_STOCK
-        cid = rows[0][0]
-        choice = self.select_slot(STORAGE, ctx, pick=station)
+            retrieve, reason = self._plan_move_out(ctx, station, cid, BUFFER)
+            if reason:
+                return _Plan([], [], [], {"retrieve": retrieve.picks}), reason
+        choice = self.select_container(mission["item_id"], ctx, drop=station)
+        picks = {"container": choice.to_dict()}
+        if retrieve is not None:
+            picks["retrieve"] = retrieve.picks
+        if choice.chosen is None:
+            return _Plan([], [], [], picks), NO_STOCK
+        cid = choice.chosen.name
+        supply = _Step(cid, pick=choice.chosen.location, drop=station)
+        if retrieve is None:
+            return _Plan([supply], [cid], [station], picks), None
+        supply.after = (0,)   # 회수 → 공급 (job_dependency)
+        return _Plan(retrieve.steps + [supply], retrieve.containers + [cid], retrieve.slots + [station], picks), None
+
+    def _plan_move_out(self, ctx: _Context, station: str, cid: str, role: str) -> tuple[_Plan, Optional[str]]:
+        """스테이션의 컨테이너 cid 를 role(보관·버퍼) 용도의 빈 슬롯으로 옮기는 작업 하나."""
+        choice = self.select_slot(role, ctx, pick=station)
         picks = {"container": {"chosen": {"name": cid, "location": station}}, "slot": choice.to_dict()}
         if choice.chosen is None:
             return _Plan([], [], [], picks), NO_FREE_SLOT
         slot = choice.chosen.name
         return _Plan([_Step(cid, pick=station, drop=slot)], [cid], [slot], picks), None
+
+    def _station_container(self, ctx: _Context, station: str, empty_only: bool = False) -> Optional[str]:
+        """스테이션에 놓인, 잠기지 않은 컨테이너 id. empty_only 면 빈 박스(EMPTY)만."""
+        sql = ("SELECT container_id FROM container WHERE site_id = ? AND location_id = ? AND robot_id IS NULL"
+               " AND reserved_mission_id IS NULL")
+        if empty_only:
+            sql += " AND status = 'EMPTY'"
+        rows = self._db.query(sql, (ctx.site_id, station))
+        if not rows or rows[0][0] in ctx.excluded:
+            return None
+        return rows[0][0]
 
     def _context(self, mission: dict) -> _Context:
         site_id, map_id = mission["site_id"], mission["map_id"]
@@ -330,7 +362,9 @@ class MissionPlanner:
                 continue
             for target in {c.target for c in job.commands if getattr(c, "target", None)}:
                 queue[target] = queue.get(target, 0) + 1
-        return _Context(site_id, map_id, locations, origin, queue)
+        urgent = mission["due_at"] is not None and mission["due_at"] - self._clock() < URGENT_SEC
+        return _Context(site_id, map_id, locations, origin, queue,
+                        travel_weight=URGENT_TRAVEL_WEIGHT if urgent else 1.0)
 
     def _candidate(self, ctx: _Context, name: str, *, pick: str, drop: str, target: str) -> Candidate:
         p, d = ctx.locations[pick], ctx.locations[drop]
@@ -342,7 +376,7 @@ class MissionPlanner:
         if self._congestion is not None:
             congestion = CONGESTION_LAMBDA * max(0.0, min(1.0, self._congestion(ctx.site_id, ctx.map_id, target))) * travel
         queue = QUEUE_SEC * ctx.queue.get(target, 0)
-        return Candidate(name, target, travel + congestion + queue, travel, congestion, queue)
+        return Candidate(name, target, ctx.travel_weight * travel + congestion + queue, travel, congestion, queue)
 
     def _on_map(self, ctx: _Context, name: str, role: str) -> bool:
         loc = ctx.locations.get(name)
@@ -365,9 +399,17 @@ class MissionPlanner:
                 {"type": "drop", "target": step.drop, "duration": DROP_SEC, "params": {"payload_id": step.container_id}},
             ]
             prepared.append((step, commands, resolve_steps([_parse_command(c) for c in commands], site_id, self._registry)))
-        return [self._jobs.create(site_id, commands, auto_assign=not step.after, resolved_steps=resolved,
-                                  priority=mission["priority"], deadline=iso(mission["due_at"]))
-                for step, commands, resolved in prepared]
+        created = []
+        try:
+            for step, commands, resolved in prepared:
+                created.append(self._jobs.create(site_id, commands, auto_assign=not step.after, resolved_steps=resolved,
+                                                 priority=mission["priority"], deadline=iso(mission["due_at"])))
+        except Exception:
+            # 앞서 만든 작업(교체의 회수 등)이 미션 없이 남아 배정되지 않게 지운다. 같은 락 안이라 아직 배정 전이다.
+            for job in created:
+                self._jobs.delete(job.job_id)
+            raise
+        return created
 
     def _set_pending(self, mission_id: int, reason: str) -> None:
         with self._db.transaction() as conn:

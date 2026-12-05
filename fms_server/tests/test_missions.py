@@ -15,15 +15,16 @@ from fms_server.fleet import Fleet
 from fms_server.inventory import ContainerRow, InventoryRowsError, InventoryStore
 from fms_server.main import app
 from fms_server.missions import (
-    CONGESTION_LAMBDA, NO_FREE_SLOT, NO_STOCK, QUEUE_SEC, RETRY_SEC, MissionConflict, MissionError, MissionNotFound, MissionPlanner,
+    CONGESTION_LAMBDA, NO_FREE_SLOT, NO_STOCK, QUEUE_SEC, RETRY_SEC, URGENT_TRAVEL_WEIGHT, MissionConflict, MissionError, MissionNotFound, MissionPlanner,
 )
 from fms_server.sites import SiteRegistry
 from fms_server.task import JobStore
 from fms_server.tests.factories import make_state
 
-# 10 m × 10 m 맵. 보관 슬롯 S1(가까움)·S2(멂)·S3, 스테이션 ST-1·ST-2, 그 밖의 용도 P1.
+# 10 m × 10 m 맵. 보관 슬롯 S1(가까움)·S2(멂)·S3, 스테이션 ST-1·ST-2, 버퍼 BF-1·BF-2, 그 밖의 용도 P1.
 LOCATIONS = [("S1", 2, 1, "storage"), ("S2", 9, 9, "storage"), ("S3", 5, 5, "storage"),
-             ("ST-1", 1, 1, "station"), ("ST-2", 9, 1, "station"), ("P1", 1, 9, "parking")]
+             ("ST-1", 1, 1, "station"), ("ST-2", 9, 1, "station"), ("P1", 1, 9, "parking"),
+             ("BF-1", 8, 2, "buffer"), ("BF-2", 2, 6, "buffer")]
 
 
 class Env:
@@ -62,6 +63,14 @@ class Env:
 
     def container(self, cid):
         return dict(self.db.query("SELECT * FROM container WHERE container_id = ?", (cid,))[0])
+
+    def at_station(self, cid, code, qty, station):
+        """스테이션에 컨테이너를 둔다 (등록은 보관 슬롯에만 되므로 그 스테이션을 보관 슬롯으로 속여 등록)."""
+        types = {n: k for n, _, _, k in LOCATIONS} | {station: "storage"}
+        self.inventory.register_containers("hq", [ContainerRow(1, cid, code, qty, station)], types)
+
+    def dependencies(self):
+        return {tuple(r) for r in self.db.query("SELECT job_id, pre_job_id FROM job_dependency")}
 
     def slot_locks(self):
         return {r[0]: r[1] for r in self.db.query("SELECT location_id, mission_id FROM slot_lock")}
@@ -118,6 +127,16 @@ def test_location_queue_adds_cost(env):
     assert picks["runner_up"]["name"] == "BOX-1" and picks["runner_up"]["queue"] == 3 * QUEUE_SEC
 
 
+@pytest.mark.parametrize("due_in, weight, chosen", [(None, 1.0, "BOX-2"), (2000, 1.0, "BOX-2"), (100, URGENT_TRAVEL_WEIGHT, "BOX-1")])
+def test_urgent_due_weights_travel(env, due_in, weight, chosen):
+    # S1(가깝지만 대기열 1건, 이동 2초 + 30초) vs S2(멀고 한가함, 이동 약 22.6초)
+    env.place(("BOX-1", "BOLT", 5, "S1"), ("BOX-2", "BOLT", 5, "S2"))
+    env.jobs.create("hq", [{"type": "move", "target": "S1"}])
+    due_at = None if due_in is None else env.now + due_in
+    picks = env.planner.create("hq", "SUPPLY", "ST-1", item_code="BOLT", due_at=due_at)["mission"]["picks"]
+    assert picks["travel_weight"] == weight and picks["container"]["chosen"]["name"] == chosen   # UC-S11 ③a
+
+
 def test_congestion_hook_used(env):
     env.place(("BOX-1", "BOLT", 5, "S1"), ("BOX-3", "BOLT", 5, "S3"))
     planner = MissionPlanner(env.db, env.registry, env.jobs, env.fleet, threading.RLock(),
@@ -161,11 +180,25 @@ def test_supply_station_occupied_or_locked(env):
     assert env.container("BOX-2")["reserved_mission_id"] is None
 
     env.inventory.unlock(first["mission"]["mission_id"])
-    # 스테이션에 컨테이너가 놓여 있어도 자리가 없다 (빈 박스 회수 선행은 버퍼 용도 이후)
-    types = {n: k for n, _, _, k in LOCATIONS} | {"ST-2": "storage"}
-    env.inventory.register_containers("hq", [ContainerRow(1, "ON-ST2", None, 0, "ST-2")], types)
+    # 스테이션에 자재가 남은 박스가 있으면 자리가 없다 (빈 박스만 회수를 붙인다)
+    env.at_station("FULL", "NUT", 3, "ST-2")
     third = env.planner.create("hq", "SUPPLY", "ST-2", item_code="BOLT")
     assert third["status"] == "PENDING" and third["reason"] == NO_FREE_SLOT
+    assert env.container("FULL")["reserved_mission_id"] is None
+
+
+def test_supply_with_empty_box_at_station_retrieves_first(env):
+    env.place(("BOX-1", "BOLT", 5, "S1"))
+    env.at_station("EMPTY-9", None, 0, "ST-2")
+    result = env.planner.create("hq", "SUPPLY", "ST-2", item_code="BOLT")
+    mission = result["mission"]
+    assert result["status"] == "IN_PROGRESS"
+    retrieve, supply = (env.jobs.get(j["job_id"]) for j in mission["jobs"])
+    assert [(c.kind, c.target) for c in retrieve.commands] == [("pickup", "ST-2"), ("drop", "BF-1")]
+    assert [(c.kind, c.target) for c in supply.commands] == [("pickup", "S1"), ("drop", "ST-2")]
+    assert retrieve.auto_assign and not supply.auto_assign
+    assert env.dependencies() == {(supply.job_id, retrieve.job_id)}
+    assert mission["picks"]["retrieve"]["slot"]["chosen"]["name"] == "BF-1"
 
 
 # -- 반환 -------------------------------------------------------------------
@@ -198,6 +231,77 @@ def test_return_without_free_slot_is_pending(env):
     result = env.planner.create("hq", "RETURN", "ST-1")
     assert result["status"] == "PENDING" and result["reason"] == NO_FREE_SLOT
     assert env.container("BOX-9")["reserved_mission_id"] is None and env.slot_locks() == {}
+
+
+# -- 회수 -------------------------------------------------------------------
+
+def test_retrieve_picks_nearest_free_buffer(env):
+    env.at_station("BOX-9", "NUT", 2, "ST-2")
+    result = env.planner.create("hq", "RETRIEVE", "ST-2")
+    mission = result["mission"]
+    assert result["status"] == "IN_PROGRESS"
+    slot = mission["picks"]["slot"]
+    # ST-2(9,1) 에서 BF-1(8,2) 이 BF-2(2,6) 보다 가깝다. 보관 슬롯은 후보가 아니다
+    assert slot["candidates"] == 2 and slot["chosen"]["name"] == "BF-1" and slot["runner_up"]["name"] == "BF-2"
+    [link] = mission["jobs"]
+    job = env.jobs.get(link["job_id"])
+    assert link["container_id"] == "BOX-9" and job.auto_assign
+    assert [(c.kind, c.target) for c in job.commands] == [("pickup", "ST-2"), ("drop", "BF-1")]
+    assert env.container("BOX-9")["reserved_mission_id"] == mission["mission_id"]
+    assert env.slot_locks() == {"BF-1": mission["mission_id"]}
+
+
+def test_retrieve_without_free_buffer_is_pending(env):
+    env.at_station("BOX-9", None, 0, "ST-1")
+    env.at_station("BOX-8", None, 0, "BF-1")
+    env.at_station("BOX-7", None, 0, "BF-2")
+    result = env.planner.create("hq", "RETRIEVE", "ST-1")
+    assert result["status"] == "PENDING" and result["reason"] == NO_FREE_SLOT
+    assert env.container("BOX-9")["reserved_mission_id"] is None and env.slot_locks() == {}
+
+
+# -- 교체 -------------------------------------------------------------------
+
+def test_exchange_retrieves_then_supplies(env):
+    env.place(("BOX-1", "BOLT", 5, "S1"), ("BOX-2", "BOLT", 5, "S2"))
+    env.at_station("OLD", "BOLT", 1, "ST-1")   # 자재가 남아 있어도 교체는 회수한다
+    result = env.planner.create("hq", "EXCHANGE", "ST-1", item_code="BOLT", priority=5)
+    mission = result["mission"]
+    assert result["status"] == "IN_PROGRESS"
+    assert [(j["seq"], j["container_id"]) for j in mission["jobs"]] == [(1, "OLD"), (2, "BOX-1")]
+    retrieve, supply = (env.jobs.get(j["job_id"]) for j in mission["jobs"])
+    assert [(c.kind, c.target) for c in retrieve.commands] == [("pickup", "ST-1"), ("drop", "BF-2")]
+    assert [(c.kind, c.target) for c in supply.commands] == [("pickup", "S1"), ("drop", "ST-1")]
+    assert retrieve.auto_assign and not supply.auto_assign   # 공급은 회수가 끝날 때까지 배정하지 않는다 (#71)
+    assert retrieve.priority == supply.priority == 5
+    assert env.dependencies() == {(supply.job_id, retrieve.job_id)}
+    mid = mission["mission_id"]
+    assert env.container("OLD")["reserved_mission_id"] == env.container("BOX-1")["reserved_mission_id"] == mid
+    assert env.slot_locks() == {"BF-2": mid, "ST-1": mid}
+    picks = mission["picks"]
+    assert picks["container"]["chosen"]["name"] == "BOX-1" and picks["retrieve"]["container"]["chosen"]["name"] == "OLD"
+
+
+def test_exchange_on_empty_station_only_supplies(env):
+    env.place(("BOX-1", "BOLT", 5, "S1"))
+    mission = env.planner.create("hq", "EXCHANGE", "ST-1", item_code="BOLT")["mission"]
+    [link] = mission["jobs"]
+    assert link["container_id"] == "BOX-1" and env.jobs.get(link["job_id"]).auto_assign
+    assert "retrieve" not in mission["picks"] and env.dependencies() == set()
+
+
+@pytest.mark.parametrize("stock, buffers_full, reason", [(False, False, NO_STOCK), (True, True, NO_FREE_SLOT)])
+def test_exchange_pending_locks_nothing(env, stock, buffers_full, reason):
+    if stock:
+        env.place(("BOX-1", "BOLT", 5, "S1"))
+    if buffers_full:
+        env.at_station("B1", None, 0, "BF-1")
+        env.at_station("B2", None, 0, "BF-2")
+    env.at_station("OLD", None, 0, "ST-1")
+    result = env.planner.create("hq", "EXCHANGE", "ST-1", item_code="BOLT")
+    assert result["status"] == "PENDING" and result["reason"] == reason
+    assert env.slot_locks() == {} and env.jobs.list("hq") == []
+    assert env.db.query("SELECT COUNT(*) FROM container WHERE reserved_mission_id IS NOT NULL")[0][0] == 0
 
 
 # -- 잠금 · 미리보기 · 실패 ----------------------------------------------------
@@ -254,6 +358,24 @@ def test_job_creation_failure_releases_locks(env, monkeypatch):
     assert row[0] == "PENDING"   # 다음 tick 에서 다시 시도한다
 
 
+def test_second_job_failure_removes_first_job(env, monkeypatch):
+    env.place(("BOX-1", "BOLT", 5, "S1"))
+    env.at_station("OLD", None, 0, "ST-1")
+    real, calls = env.jobs.create, []
+
+    def second_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("디스크 오류")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(env.jobs, "create", second_fails)
+    with pytest.raises(RuntimeError):
+        env.planner.create("hq", "EXCHANGE", "ST-1", item_code="BOLT")
+    assert len(calls) == 2 and env.jobs.list("hq") == []   # 회수 작업만 남아 배정되는 일이 없다
+    assert env.slot_locks() == {} and env.container("OLD")["reserved_mission_id"] is None
+
+
 def test_link_failure_removes_jobs_and_locks(env, monkeypatch):
     env.place(("BOX-1", "BOLT", 5, "S1"))
     monkeypatch.setattr(env.planner, "_link", lambda *a: (_ for _ in ()).throw(RuntimeError("DB 오류")))
@@ -274,8 +396,8 @@ def test_decompose_only_pending(env):
 
 @pytest.mark.parametrize("args, kwargs, message", [
     (("hq", "MOVE", "ST-1"), {}, "알 수 없는 미션 유형"),
-    (("hq", "RETRIEVE", "ST-1"), {}, "버퍼"),
-    (("hq", "EXCHANGE", "ST-1"), {"item_code": "BOLT"}, "버퍼"),
+    (("hq", "RETRIEVE", "ST-1"), {}, "가져갈 컨테이너가 없다"),
+    (("hq", "EXCHANGE", "ST-1"), {}, "자재 코드가 필요"),
     (("hq", "SUPPLY", "ST-1"), {"item_code": "BOLT", "priority": 6}, "우선순위"),
     (("hq", "SUPPLY", "ST-1"), {"item_code": "BOLT", "priority": True}, "우선순위"),
     (("hq", "SUPPLY", "ST-1"), {"item_code": "BOLT", "due_at": "내일"}, "납기"),

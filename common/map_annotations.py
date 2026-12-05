@@ -106,6 +106,7 @@ class LocationType(str, Enum):
     PICKUP = "pickup"         # 픽업스테이션 node. site location 의 zone_id 로 pickup zone 과 1:1 연결
     TRAY_RETURN = "tray_return"  # 픽업스테이션 반납 node. 배송 후 빈 트레이를 내려놓는다 (zone_id 로 연결)
     STORAGE = "storage"       # 보관 슬롯. 컨테이너를 두는 자리 (재고·미션 분해의 슬롯 후보)
+    BUFFER = "buffer"         # 버퍼. 스테이션에서 회수한 컨테이너를 잠시 두는 자리 (회수·교체 미션의 DROP 후보)
     OTHER = "other"
 
     @classmethod
