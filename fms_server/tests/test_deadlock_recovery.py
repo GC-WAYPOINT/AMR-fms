@@ -84,3 +84,18 @@ def test_recovery_rebases_only_unissued_calendar_after_canceled_owner_leaves():
     changed=table.rebase_waiting(waiting.site_id,waiting.map_id,waiting.map_version,now=200.)
     assert len(changed)==1 and changed[0].start_at==200 and changed[0].start_at<waiting.start_at
     assert not changed[0].released and not changed[0].held_indices
+
+
+def test_resume_intent_survives_stale_peer_and_manual_pause_wins(env):
+    e=env;a,b=setup(e);c=e['coord'];manager=c.deadlocks
+    state=e['fleet'].get('R2').state
+    e['fleet'].apply_state(state.model_copy(update={'paused':True,'pause_source':PauseSource.FMS}))
+    e['fleet']._robots['R2'].last_state_at=time.time()-10
+    ctx={'map_id':'f1','peers':['R2'],'robots':['R1','R2'],'uid':state.map_id,'at':time.time()}
+    manager._resume_peers(a,ctx)
+    assert a.traffic['deadlock_resume']['peers']==['R2']
+    manager.command_hold('R2','PAUSE')
+    e['fleet'].apply_state(state.model_copy(update={'paused':True,'pause_source':PauseSource.FMS}))
+    before=len(e['mqtt'].instants)
+    manager._resume_peers(a,a.traffic['deadlock_resume'])
+    assert len(e['mqtt'].instants)==before and 'deadlock_resume' not in a.traffic
