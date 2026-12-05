@@ -1703,7 +1703,8 @@ class JobCoordinator:
     def _inbound_full(self, job: Job, limit: int) -> Optional[str]:
         """작업이 가는 location 중 진행 중 작업이 상한 이상인 곳이 있으면 이유 (설계서 FR-S-04 후보 제외 · FR-S-24).
 
-        상한: location.max_inbound 가 있으면 그것(용도 무관), 없으면 스테이션만 현장 기본 limit (0 이하면 제한 없음).
+        상한: location.max_inbound 가 있으면 그것(용도 무관), 없으면 작업 장소(스테이션·보관·버퍼)만 현장 기본 limit
+        (0 이하면 제한 없음). 경유점·주차·충전소는 기본 상한을 두지 않는다.
         """
         from common.map_annotations import LocationType
         try:
@@ -1717,7 +1718,8 @@ class JobCoordinator:
                 loc = locations.get(target)
             except LocationNotFound:
                 continue
-            cap = loc.max_inbound or (limit if loc.type == LocationType.STATION.value else 0)
+            work = (LocationType.STATION.value, LocationType.STORAGE.value, LocationType.BUFFER.value)
+            cap = loc.max_inbound or (limit if loc.type in work else 0)
             if cap <= 0:
                 continue
             count = self._inbound(job.site_id, target, job.job_id)
