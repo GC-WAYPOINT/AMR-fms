@@ -27,7 +27,8 @@ class DeadlockRecovery:
         return self.blocks(job.site_id,job.traffic.get('map_id'))
 
     def command_hold(self,robot_id,action):
-        for job,ctx in self.contexts():
+        pending=[(j,j.traffic['deadlock_resume']) for j in self.c._store.list() if j.traffic.get('deadlock_resume')]
+        for job,ctx in self.contexts()+pending:
             if action=='PAUSE' and robot_id in ctx['peers']:
                 ctx['manual_holds']=list(set(ctx.get('manual_holds',[]))|{robot_id})
                 self.c._store.save(job)
@@ -116,6 +117,9 @@ class DeadlockRecovery:
         c=self.c
         if not getattr(c._mqtt,'connected',True):return
         for job in c._store.list():
+            if job.traffic.get('deadlock_resume'):
+                self._resume_peers(job,job.traffic['deadlock_resume'])
+        for job in c._store.list():
             monitor=job.traffic.get('deadlock_monitor')
             if not monitor or monitor.get('done'):continue
             in_cycle=any(set(d['robots']) & set(monitor['robots']) for d in analysis['deadlocks'])
@@ -192,13 +196,24 @@ class DeadlockRecovery:
     def _resume_peers(self,job,ctx):
         c=self.c
         site=c._registry.get_site(job.site_id)
-        if site.paused_for(ctx['map_id']):return
+        if site.paused_for(ctx['map_id']):
+            job.traffic['deadlock_resume']=ctx;c._store.save(job);return
+        pending=[]
         for rid in ctx['peers']:
             if rid in ctx.get('manual_holds',[]):continue
             r=c._fleet.get(rid)
+            if not c.traffic.fresh(r):pending.append(rid);continue
             if (c.traffic.fresh(r) and r.state.paused and r.state.pause_source
                     and r.state.pause_source.value=='FMS'):
-                send_instant(c._mqtt,rid,InstantActionType.RESUME)
+                pending.append(rid)
+                if time.time()-ctx.get('resume_sent',{}).get(rid,0)>=2:
+                    send_instant(c._mqtt,rid,InstantActionType.RESUME)
+                    ctx.setdefault('resume_sent',{})[rid]=time.time()
+        if pending:
+            job.traffic['deadlock_resume']={**ctx,'peers':pending}
+        else:
+            job.traffic.pop('deadlock_resume',None)
+        c._store.save(job)
 
     def on_state(self,job,state):
         from fms_server.task import JobStatus
