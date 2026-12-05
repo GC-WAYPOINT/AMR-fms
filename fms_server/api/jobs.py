@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from fms_server.sites import SiteError, SiteNotFound
 from fms_server.route import stage_label
-from fms_server.task import Job, JobError, JobNotFound
+from fms_server.task import Job, JobDependencyError, JobError, JobNotFound
 
 log = logging.getLogger("fms.api.jobs")
 
@@ -49,6 +49,7 @@ class CreateJobRequest(BaseModel):
     robot_group: str | None = None
     auto_assign: bool = False          # True 면 게시판에 올려 FMS 가 배정한다 (외부 주문)
     external_id: str | None = Field(default=None, max_length=128)   # 멱등 키: 같은 값 재요청은 기존 작업 반환
+    depends_on: list[str] = Field(default_factory=list, max_length=50)   # 선행 job_id. 하나라도 안 끝났으면 blocked (FR-S-20)
 
 
 class PatchJobRequest(BaseModel):
@@ -88,6 +89,7 @@ class JobOut(BaseModel):
     system: str | None = None
     retry_of: str | None = None
     external_id: str | None = None
+    depends_on: list[str] = []
 
     @classmethod
     def of(cls, job: Job) -> "JobOut":
@@ -111,7 +113,7 @@ class JobOut(BaseModel):
             dispatched_at=job.dispatched_at,
             priority=job.priority, not_before=job.not_before, deadline=job.deadline,
             deadline_missed=job.deadline_missed, robot_group=job.robot_group, system=job.system,
-            retry_of=job.retry_of, external_id=job.external_id,
+            retry_of=job.retry_of, external_id=job.external_id, depends_on=list(job.depends_on),
         )
 
 
@@ -169,8 +171,10 @@ def create_job(site_id: str, body: CreateJobRequest, request: Request) -> JobOut
             job = store.create(
                 site_id, commands, body.robot_id, auto_assign=body.auto_assign, resolved_steps=resolved,
                 priority=body.priority, not_before=body.not_before, deadline=body.deadline,
-                robot_group=body.robot_group, external_id=body.external_id,
+                robot_group=body.robot_group, external_id=body.external_id, depends_on=body.depends_on,
             )
+    except JobDependencyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None   # 설계서 ERR-4012
     except JobError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return JobOut.of(job)

@@ -83,6 +83,28 @@ def test_battery_offline_and_pending_rules(env, alerts):
     assert f"job_pending:{job_id}" not in keys(manager)
 
 
+def test_unblocked_job_pending_measured_from_unblock(env, alerts):
+    c, registry, jobs, coord, mqtt, online = env
+    manager, now = alerts
+    move = [{"type": "move", "target": "a1"}]
+    pre = c.post(BASE + "/jobs", json={"commands": move, "auto_assign": True}).json()["job_id"]
+    after = c.post(BASE + "/jobs", json={"commands": move, "auto_assign": True, "depends_on": [pre]}).json()["job_id"]
+    from datetime import datetime, timezone
+    from fms_server.task import JobStatus
+    # 선행을 오래 기다렸다 (생성 시각을 과거로) — blocked 동안은 배정 대기 알림 대상이 아니다
+    jobs.get(after).created_at = datetime.fromtimestamp(time.time() - 2 * PENDING_AFTER, timezone.utc).isoformat()
+    manager.tick()
+    assert f"job_pending:{after}" not in keys(manager)
+    with coord.lock:
+        coord._finish(jobs.get(pre), JobStatus.SUCCESS, None)   # 풀린 시각이 updated_at 에 남는다
+    now[0] = time.time() + 1   # 풀린 직후: 생성 시각부터 재면 이미 PENDING_AFTER 를 넘었다
+    manager.tick()
+    assert jobs.get(after).status == JobStatus.PENDING and f"job_pending:{after}" not in keys(manager)
+    now[0] += PENDING_AFTER + 1
+    manager.tick()
+    assert f"job_pending:{after}" in keys(manager)
+
+
 def test_job_failure_is_an_event_alert_closed_by_ack(env, alerts):
     c, registry, jobs, coord, mqtt, online = env
     manager, now = alerts

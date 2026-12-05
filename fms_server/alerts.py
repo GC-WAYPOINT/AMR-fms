@@ -252,6 +252,8 @@ class AlertManager:
                         continue
                     from fms_server.task import _epoch
                     start = max(_epoch(job.created_at) or now, _epoch(job.not_before) or 0)
+                    if job.depends_on:   # 선행 대기(blocked)가 풀린 시각부터 잰다 (FR-S-20)
+                        start = max(start, _epoch(job.updated_at) or 0)
                     if now - start >= PENDING_AFTER:
                         wanted[f"job_pending:{job.job_id}"] = dict(
                             site_id=site.site_id, job_id=job.job_id, rule="job_pending", severity="warning",

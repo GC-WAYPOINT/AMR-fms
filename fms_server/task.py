@@ -67,11 +67,16 @@ class JobNotFound(JobError):
     """job 을 못 찾음 (HTTP 404 급)."""
 
 
+class JobDependencyError(JobError):
+    """선행 작업이 없거나 이미 실패·취소 (HTTP 409, 설계서 ERR-4012)."""
+
+
 class JobConflict(JobError):
     """지금 상태로는 할 수 없음 (HTTP 409 급)."""
 
 
 class JobStatus(str, Enum):
+    BLOCKED = "blocked"      # 선행 작업 대기 (FR-S-20). 배정하지 않고, 선행이 모두 success 면 pending 으로 푼다
     PENDING = "pending"
     ASSIGNED = "assigned"
     WORKING = "working"
@@ -83,6 +88,12 @@ class JobStatus(str, Enum):
     @property
     def terminal(self) -> bool:
         return self in (JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.CANCELED)
+
+
+# 선행 작업이 최종 실패·취소됐을 때 후속(blocked) 작업 처리 (FR-S-20). 값은 fms.db strategy_config.on_predecessor_failed 와
+# 같다. 설정 화면·API 는 운영 규칙(FR-A-23)에서 그 컬럼을 읽게 붙인다.
+DEPENDENCY_HOLD, DEPENDENCY_CASCADE = "HOLD", "CASCADE_CANCEL"
+DEPENDENCY_FAILURE_POLICY = DEPENDENCY_HOLD   # HOLD: blocked 로 두고 경고 이벤트(운영자 확인), CASCADE_CANCEL: 후속 작업도 취소
 
 
 def _now_iso() -> str:
@@ -244,6 +255,7 @@ class Job:
     robot_group: Optional[str] = None    # 이 그룹 로봇에만 배정
     system: Optional[str] = None         # 시스템 작업: "charge" | "staging" | "evacuation" | "recover"
     retry_of: Optional[str] = None       # 재시도 원본 job_id
+    depends_on: list[str] = field(default_factory=list)   # 선행 job_id (FR-S-20). 재시도하면 새 job_id 로 옮긴다
     external_id: Optional[str] = None    # 외부 주문 멱등 키
     reroutes: int = 0                    # 막힌 통로 때문에 오더를 다시 만든 횟수 (order_id 접미사 -rN)
     resume_from: int = 0                 # 재경로 뒤 오더가 이어받는 첫 명령 번호 (앞 명령은 이미 끝났다)
@@ -272,6 +284,7 @@ class Job:
             "priority": self.priority, "not_before": self.not_before, "deadline": self.deadline,
             "deadline_missed": self.deadline_missed, "robot_group": self.robot_group,
             "system": self.system, "retry_of": self.retry_of, "external_id": self.external_id,
+            "depends_on": self.depends_on,
             "reroutes": self.reroutes, "resume_from": self.resume_from,
         }
 
@@ -299,6 +312,7 @@ class Job:
             deadline=data.get("deadline"), deadline_missed=bool(data.get("deadline_missed", False)),
             robot_group=data.get("robot_group"), system=data.get("system"),
             retry_of=data.get("retry_of"), external_id=data.get("external_id"),
+            depends_on=list(data.get("depends_on", [])),
             reroutes=int(data.get("reroutes", 0)), resume_from=int(data.get("resume_from", 0)),
         )
 
@@ -364,7 +378,7 @@ class JobStore:
         self, site_id: str, commands: list[dict], robot_id: Optional[str] = None,
         *, auto_assign=False, preset_name=None, resolved_steps=None,
         priority: int = 0, not_before=None, deadline=None, robot_group=None, system=None,
-        retry_of=None, external_id=None,
+        retry_of=None, external_id=None, depends_on=None,
     ) -> Job:
         _check_seg(site_id, "site_id")
         if not commands:
@@ -374,19 +388,52 @@ class JobStore:
             _check_seg(robot_id, "robot_id")
         not_before, deadline = parse_time(not_before, "not_before"), parse_time(deadline, "deadline")
         with self._lock:
+            depends_on = self._check_dependencies(site_id, depends_on or [])
             n = self._seq.get(site_id, 0) + 1
             self._seq[site_id] = n
             job_id = f"{site_id}-J{n:04d}"
+            waiting = any(self._jobs[d].status != JobStatus.SUCCESS for d in depends_on)
             job = Job(job_id=job_id, site_id=site_id, commands=parsed, robot_id=robot_id,
+                      status=JobStatus.BLOCKED if waiting else JobStatus.PENDING,
                       auto_assign=auto_assign, preset_name=preset_name,
                       resolved_steps=copy.deepcopy(resolved_steps or []),
                       priority=int(priority), not_before=not_before, deadline=deadline,
                       robot_group=robot_group or None, system=system, retry_of=retry_of,
-                      external_id=external_id)
+                      external_id=external_id, depends_on=depends_on)
+            if retry_of is not None and retry_of in self._jobs:
+                self._move_dependency(retry_of, job_id)
             self._jobs[job_id] = job
             self._persist_site(site_id)
         log.info("job 생성: %s (명령 %d개, 로봇 %s)", job_id, len(parsed), robot_id or "-")
         return job
+
+    def dependents(self, job_id: str) -> list[Job]:
+        """job_id 를 선행으로 가진 작업들."""
+        with self._lock:
+            return [j for j in self._jobs.values() if job_id in j.depends_on]
+
+    def _check_dependencies(self, site_id: str, depends_on) -> list[str]:
+        """선행 목록 검증 (락 안). 새 작업만 기존 작업을 가리키므로 순환·자기 참조는 생기지 않는다."""
+        if isinstance(depends_on, str) or not all(isinstance(d, str) for d in depends_on):
+            raise JobError("depends_on 은 job_id 문자열 목록이어야 한다")
+        result = list(dict.fromkeys(depends_on))   # 순서 유지 중복 제거
+        for dep in result:
+            pre = self._jobs.get(dep)
+            if pre is None or pre.site_id != site_id:
+                raise JobDependencyError(f"선행 작업 {dep} 이 site {site_id} 에 없다")
+            if pre.status in (JobStatus.FAILED, JobStatus.CANCELED):
+                raise JobDependencyError(f"선행 작업 {dep} 은 이미 {pre.status.value} — 재시도한 작업을 선행으로 지정해라")
+        return result
+
+    def _move_dependency(self, old: str, new: str) -> None:
+        """재시도: old 를 기다리던 작업이 새 작업 new 를 기다리게 한다 (락 안, 영속화는 호출자가 한 번에)."""
+        if self._jobs[old].status == JobStatus.SUCCESS:
+            return   # 이미 풀려 기다리는 작업이 없다
+        for job in self._jobs.values():
+            if old in job.depends_on and job.status == JobStatus.BLOCKED:
+                job.depends_on = [new if d == old else d for d in job.depends_on]
+                job.touch()
+                log.info("선행 이전: %s 는 이제 %s 대신 %s 를 기다린다", job.job_id, old, new)
 
     def create_system(self, site_id: str, robot_id: str, plan: list[dict], system: str, label: str) -> Job:
         """목적지 명령 없이 stage 계획만 가진 시스템 작업 (승강기 칸 내 복구)."""
@@ -434,6 +481,9 @@ class JobStore:
                 raise JobNotFound(f"job {job_id!r} 없음")
             if job.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING):
                 raise JobError(f"job {job_id} 는 수행 중이다 — 먼저 취소해라")
+            waiting = [j.job_id for j in self._jobs.values() if job_id in j.depends_on and not j.status.terminal]
+            if waiting:
+                raise JobError(f"job {job_id} 를 선행으로 기다리는 작업이 있다: {', '.join(waiting)}")
             del self._jobs[job_id]
             self._persist_site(job.site_id)
         log.info("job 삭제: %s", job_id)
@@ -1425,7 +1475,36 @@ class JobCoordinator:
         self._event("job.cancel_requested", job, actor=actor, reason=reason)
         if job.status == JobStatus.CANCELED:
             self._event("job.canceled", job, actor=actor)
+            self._resolve_dependents(job)
         return job
+
+    def _resolve_dependents(self, job: Job) -> None:
+        """job 이 끝났다 — 이 작업을 선행으로 기다리던 blocked 작업을 처리한다 (FR-S-20, 설계서 6.2-26).
+
+        success 면 선행이 모두 success 인 작업을 pending 으로 푼다. failed·canceled 면 정책에 따라
+        HOLD: blocked 로 두고 경고 이벤트(운영자가 선행을 재시도하면 참조가 옮겨진다), CASCADE_CANCEL: 후속도 취소한다.
+        """
+        for other in self._store.dependents(job.job_id):
+            if other.status != JobStatus.BLOCKED:
+                continue
+            if job.status == JobStatus.SUCCESS:
+                if all(self._dependency_done(d) for d in other.depends_on):
+                    other.status = JobStatus.PENDING
+                    other.touch()
+                    self._store.save(other)
+                    log.info("선행 완료: %s blocked -> pending", other.job_id)
+                    self._event("job.unblocked", other, pre_job_id=job.job_id)
+            elif DEPENDENCY_FAILURE_POLICY == DEPENDENCY_CASCADE:
+                self.cancel(other.job_id, actor="system", reason=f"선행 {job.job_id} {job.status.value}")
+            else:
+                self._event("job.dependency_failed", other, "warning", pre_job_id=job.job_id,
+                            pre_status=job.status.value)
+
+    def _dependency_done(self, job_id: str) -> bool:
+        try:
+            return self._store.get(job_id).status == JobStatus.SUCCESS
+        except JobNotFound:
+            return False
 
     def _policy(self, site_id: str) -> Optional[dict]:
         return self.battery.policy(site_id) if self.battery is not None else None
@@ -1861,3 +1940,4 @@ class JobCoordinator:
                     "error" if status == JobStatus.FAILED else "info", error=error,
                     duration=self._since(job.dispatched_at),
                     done_commands=job.done_commands, total_commands=len(job.commands))
+        self._resolve_dependents(job)

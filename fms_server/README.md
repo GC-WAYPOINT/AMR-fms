@@ -258,9 +258,18 @@ UUID 도입 전의 맵(관리자 id 폴더)은 **FMS 서버를 끄고** 리포 �
 - 자동 충전·대기 위치 복귀·칸 내 복구는 FMS 가 만드는 시스템 작업(`system`)이다. 게시판에서는 접혀 있다.
 
 ```text
-pending → assigned → working → success / failed
-                    취소 요청 → canceling → canceled
+(blocked →) pending → assigned → working → success / failed
+                             취소 요청 → canceling → canceled
 ```
+
+#### 선후관계 (FR-S-20)
+
+- `POST /jobs` 의 `depends_on`(선행 job_id 목록)에 끝나지 않은 작업이 있으면 `blocked` 로 만든다. blocked 는 종료 상태가 아니고 자동·수동 배정 대상이 아니며 취소할 수 있다.
+- 선행이 모두 `success` 가 되면 `pending` 으로 풀린다(`job.unblocked` 이벤트). 이미 모두 success 면 처음부터 pending 이다.
+- 없는 작업, 다른 현장 작업, 이미 failed·canceled 인 작업을 선행으로 주면 409. 새 작업만 기존 작업을 가리키므로 순환은 생기지 않는다.
+- 선행이 failed·canceled 가 되면 `task.DEPENDENCY_FAILURE_POLICY`(값은 `strategy_config.on_predecessor_failed` 와 같음)에 따른다. 기본 `HOLD`(운영자 확인)는 후속을 blocked 로 두고 `job.dependency_failed` 경고를 남긴다. `CASCADE_CANCEL` 은 후속(그 후속까지)을 취소한다. 설정 화면은 운영 규칙(FR-A-23)에서 붙인다.
+- 끝나지 않은 선행을 [재시도](../docs/operations.md#실패-작업-재시도)하면 기다리던 작업의 선행이 새 작업으로 옮겨진다. 기다리는 작업이 있는 선행은 삭제할 수 없다.
+- 선후관계는 작업과 같은 `jobs.json` 의 `depends_on` 에 저장한다 (fms.db `job_dependency` 는 쓰지 않는다).
 
 assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/working/canceling 작업은 중복 배정·삭제할 수 없다.
 액션 단계는 노드 도착이 아니라 FINISHED 보고로 진행률을 계산한다.
@@ -288,7 +297,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/containers` | GET·POST | 컨테이너 목록(`page`·`size`·`item_code`·`location_id`·`robot_id`(`*`=로봇에 실린 것)·`status`·`locked`)·일괄 등록 `{containers:[{container_id, item_code?, qty, location}]}`. 틀린 행이 있으면 422 `{detail:{errors:[{row, container_id, reason}]}}` |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |
-| `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign` |
+| `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign`·`depends_on`(선행, [선후관계](#선후관계-fr-s-20)) |
 | `.../jobs/{id}/dispatch`, `/cancel`, `/retry` | POST | 수동 배정·취소·종료된 작업 재시도 |
 | `/sites/{site}/elevators` / `.../elevators/{id}` | GET·POST / GET·PUT·DELETE | 승강기 연결·운행 상태 |
 | `.../elevators/unlinked` | GET | 연결되지 않은 구역 |

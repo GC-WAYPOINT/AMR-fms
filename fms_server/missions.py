@@ -13,8 +13,7 @@
   납기까지 URGENT_SEC 미만이면 이동 시간에 URGENT_TRAVEL_WEIGHT 를 곱한다 (UC-S11 ③a, 가까운 후보를 더 강하게 선호).
 - 잠금: InventoryStore.lock 으로 컨테이너·슬롯을 한 번에 잡는다. 이미 잡혀 있으면 다시 고른다.
 - 작업: PICK·DROP 두 명령짜리 게시판 작업(auto_assign)을 만들고 `mission_job` 에 연결한다.
-  선행이 있는 작업은 `job_dependency` 를 남기고 선행이 끝날 때까지 배정하지 않는다 (auto_assign=False,
-  BLOCKED 상태와 해제는 FR-S-20 #71).
+  선행이 있는 작업은 `depends_on` 으로 만들어 blocked 로 두고, 선행이 success 면 pending 으로 풀린다 (FR-S-20).
 - 후보가 없으면 미션은 PENDING(사유 NO_STOCK·NO_FREE_SLOT)으로 남고 `tick` 이 10초마다 다시 분해한다.
 
 락 순서: JobCoordinator.lock -> LocationStore._lock -> AppDb.lock. location 목록은 먼저 읽고,
@@ -230,7 +229,7 @@ class MissionPlanner:
                 self._link(mission_id, created, plan)
             except Exception:
                 # 같은 락 안이라 아직 배정되지 않았다. 미션 없는 작업이 컨테이너를 옮기지 않게 지운다.
-                for job in created:
+                for job in reversed(created):   # 후속부터 (기다리는 작업이 있는 선행은 지울 수 없다)
                     self._jobs.delete(job.job_id)
                 self._inventory.unlock(mission_id)
                 raise
@@ -239,14 +238,11 @@ class MissionPlanner:
                     "picks": plan.picks}
 
     def _link(self, mission_id: int, created: list, plan: "_Plan") -> None:
-        """작업을 미션에 연결하고 선후관계를 남긴 뒤 미션을 IN_PROGRESS 로."""
+        """작업을 미션에 연결하고 미션을 IN_PROGRESS 로. 선후관계는 작업의 depends_on 에 이미 있다."""
         with self._db.transaction() as conn:
             for seq, (job, step) in enumerate(zip(created, plan.steps), start=1):
                 conn.execute("INSERT INTO mission_job (mission_id, job_id, seq, container_id) VALUES (?, ?, ?, ?)",
                              (mission_id, job.job_id, seq, step.container_id))
-                for before in step.after:
-                    conn.execute("INSERT INTO job_dependency (job_id, pre_job_id) VALUES (?, ?)",
-                                 (job.job_id, created[before].job_id))
             conn.execute(
                 "UPDATE mission SET status = 'IN_PROGRESS', pending_reason = NULL, picks = ?,"
                 " started_at = ((julianday('now') - 2440587.5) * 86400.0) WHERE mission_id = ?",
@@ -324,7 +320,7 @@ class MissionPlanner:
         supply = _Step(cid, pick=choice.chosen.location, drop=station)
         if retrieve is None:
             return _Plan([supply], [cid], [station], picks), None
-        supply.after = (0,)   # 회수 → 공급 (job_dependency)
+        supply.after = (0,)   # 회수 → 공급 (depends_on)
         return _Plan(retrieve.steps + [supply], retrieve.containers + [cid], retrieve.slots + [station], picks), None
 
     def _plan_move_out(self, ctx: _Context, station: str, cid: str, role: str) -> tuple[_Plan, Optional[str]]:
@@ -402,11 +398,12 @@ class MissionPlanner:
         created = []
         try:
             for step, commands, resolved in prepared:
-                created.append(self._jobs.create(site_id, commands, auto_assign=not step.after, resolved_steps=resolved,
-                                                 priority=mission["priority"], deadline=iso(mission["due_at"])))
+                created.append(self._jobs.create(site_id, commands, auto_assign=True, resolved_steps=resolved,
+                                                 priority=mission["priority"], deadline=iso(mission["due_at"]),
+                                                 depends_on=[created[i].job_id for i in step.after]))
         except Exception:
             # 앞서 만든 작업(교체의 회수 등)이 미션 없이 남아 배정되지 않게 지운다. 같은 락 안이라 아직 배정 전이다.
-            for job in created:
+            for job in reversed(created):   # 후속부터
                 self._jobs.delete(job.job_id)
             raise
         return created
