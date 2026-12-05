@@ -289,3 +289,23 @@ def test_unreleased_waiting_order_cannot_retime_the_running_robot(env,monkeypatc
     e['fleet'].apply_state(state)
     assert strategy.table.plans()==before
     assert not any(n.released for n in latest(waiting).nodes)
+
+
+def test_previous_full_route_waiting_snapshot_accepts_propagated_calendar(env,monkeypatch):
+    from dataclasses import replace
+    e=env
+    enable(e)
+    first,order=dispatch(e)
+    waiting,_=dispatch(e,'R2','west')
+    strategy=e['coord'].traffic.reservations
+    old=plan(e,waiting)
+    legacy=replace(old,lookahead_nodes=0,slots=tuple(replace(s,entry_seq=None,exit_seq=None) for s in old.slots))
+    strategy.table.restore(legacy)
+    waiting.traffic['reservation']=legacy.snapshot()
+    e['jobs'].save(waiting)
+    delayed_report(e,first,monkeypatch,paused=True)
+    after=plan(e,waiting)
+    stored=json.loads((e['tmp']/'sites/hq/jobs.json').read_text())['jobs']
+    assert after.start_at>legacy.start_at
+    assert stored[waiting.job_id]['traffic']['reservation']['start_at']==after.start_at
+    assert not any(n.released for n in latest(waiting).nodes)

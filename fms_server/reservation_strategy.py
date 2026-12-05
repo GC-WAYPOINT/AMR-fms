@@ -329,6 +329,7 @@ class ReservationStrategy:
                     if node['released']:
                         continue  # 이미 발행한 노드의 참고 창도 바꾸지 않는다.
                     matches = [s for s in plan.slots if s.kind=='NODE'
+                               and s.entry_seq is not None and s.exit_seq is not None
                                and s.entry_seq <= node['sequence_id'] <= s.exit_seq]
                     if matches:
                         slot = min(matches,key=lambda s:s.expected_enter)
