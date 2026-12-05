@@ -1,5 +1,7 @@
 # FMS 서버와 웹 UI
 
+목적지 대기 지점과 접근 상한 설정은 [목적지 접근](../docs/location-access.md)을 참고한다.
+
 기존 맵 관리의 수동 그래프 편집은 [편집 안내](../docs/roadmap-editing.md)를 참고한다.
 
 200ms 점유 원 겹침 이벤트(#64)는 [겹침 판정](../docs/overlap-detection.md)을 참고한다.

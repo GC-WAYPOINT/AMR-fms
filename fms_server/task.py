@@ -893,6 +893,9 @@ class JobCoordinator:
                 raise JobError('현재 예약 전략은 단일 맵 작업을 지원합니다. 다층 작업은 ZONE을 사용하세요.')
             return self._dispatch_multi(job, target_robot, assignment.map_id, resolved)
 
+        from fms_server.location_access import check_dispatch
+        check_dispatch(self, job)
+
         previous_robot = job.robot_id
         job.robot_id = target_robot
         # 막힌 통로로 오더를 다시 만들 때는 order_id 를 바꾼다 (같은 id 를 다시 보내면 로봇이 끝난 오더로 무시한다).

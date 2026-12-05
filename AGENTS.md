@@ -64,6 +64,8 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 ## 구조
 
+- FR-S-24는 `location_access.py`로 기존 교통 허가에 결합한다. 설정한 대기 위치의 접근 상한 기본값은 2다. [문서](docs/location-access.md).
+
 - FR-A-08 편집은 기존 맵 관리의 `static/roadmap-editor.js`, 저장 전 검사는 `api/roadmaps.py`의 /validate다. [문서](docs/roadmap-editing.md).
 
 - 점유 원 겹침은 `overlaps.py`와 allocator의 빠른 tick을 사용한다. 기존 배정 주기는 1초이며 별도 스레드는 만들지 않는다. [문서](docs/overlap-detection.md).

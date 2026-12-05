@@ -859,6 +859,8 @@ class TrafficController:
         version = store.active_version(map_id)
         zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
         options = self.options(job.site_id, map_id)
+        from fms_server.location_access import insert_waits
+        order, location_sources, location_access = insert_waits(self.registry,job,order)
         reservation_mode = options['traffic_control'] == 'RESERVATION'
         original_order = order
         from fms_server.roadmap_jobs import prepare as prepare_roadmap
@@ -870,7 +872,7 @@ class TrafficController:
             raise TrafficError(str(exc)) from None
         if reservation_mode and roadmap is None:
             raise TrafficError('RESERVATION에는 저장된 로드맵과 use_for_jobs=true가 필요합니다.')
-        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None:
+        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None and not location_access:
             job.traffic = {}
             return order
         record = self.fleet.get(job.robot_id)
@@ -953,6 +955,8 @@ class TrafficController:
                        "route_forecast": route_forecast}
         if roadmap is not None:
             job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
+        job.traffic['sources'] = {key:location_sources[value] for key,value in sources.items() if value in location_sources}
+        job.traffic['location_access'] = location_access
         if reservation_mode:
             from fms_server.reservations import ReservationError
             try:
@@ -1598,7 +1602,9 @@ class TrafficController:
             clear_waiting = True
             if not rolling:
                 self.set_waiting(job, None)
-        through = self.reservations.limit(job,order,s,through,clear_waiting=clear_waiting)
+        from fms_server.location_access import limit as location_limit
+        through = location_limit(self,job,order,s,through)
+        through = self.reservations.limit(job,order,s,through,clear_waiting=clear_waiting and not t.get('blocked_by'))
         changed = False
         for n in order.nodes:
             if n.sequence_id <= through and not n.released:

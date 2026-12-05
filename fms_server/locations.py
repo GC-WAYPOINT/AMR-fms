@@ -72,6 +72,8 @@ class NamedLocation:
     updated_at: str = ""
     zone_id: Optional[str] = None  # type == pickup/tray_return 일 때만. 연결된 pickup zone (불변 스테이션 ID)
     groups: list = field(default_factory=list)  # 충전소·대기 위치를 쓸 수 있는 로봇 그룹 (비면 누구나)
+    waiting_location: Optional[str] = None
+    max_approaching: int = 2
 
     @property
     def pose(self) -> Pose:
@@ -87,6 +89,8 @@ class NamedLocation:
             "type": self.type,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "waiting_location": self.waiting_location,
+            "max_approaching": self.max_approaching,
         }
         if self.zone_id is not None:
             data["zone_id"] = self.zone_id
@@ -107,6 +111,8 @@ class NamedLocation:
             updated_at=data.get("updated_at", ""),
             zone_id=data.get("zone_id"),
             groups=list(data.get("groups") or []),
+            waiting_location=data.get('waiting_location'),
+            max_approaching=int(data.get('max_approaching',2)),
         )
 
 
@@ -276,9 +282,19 @@ class LocationStore:
                 name=target_name, map_id=new_map, x=pose.x, y=pose.y, theta=pose.theta,
                 type=new_type, created_at=loc.created_at, updated_at=_now_iso(),
                 zone_id=loc.zone_id, groups=groups if groups is not None else list(loc.groups),
+                waiting_location=loc.waiting_location, max_approaching=loc.max_approaching,
             )
             del locs[name]
             locs[target_name] = loc
+            if target_name != name:
+                for other in locs.values():
+                    if other.waiting_location == name:
+                        other.waiting_location = target_name
+            for other in locs.values():
+                if other.waiting_location:
+                    waiting = locs.get(other.waiting_location)
+                    if waiting is None or waiting.map_id != other.map_id or waiting.type != 'parking':
+                        raise LocationError('대기 지점은 같은 맵의 대기/주차 위치여야 합니다.')
             self._save(locs)
         log.info("location 수정: %s -> 맵 %s (%.3f, %.3f, %.3f)", name, loc.map_id, loc.x, loc.y, loc.theta)
         return loc, self._pose_warnings(loc.map_id, loc.x, loc.y)
@@ -288,8 +304,27 @@ class LocationStore:
             locs = self._load()
             if name not in locs:
                 raise LocationNotFound(f"location {name!r} 없음")
+            if any(l.waiting_location == name for l in locs.values()):
+                raise LocationError('다른 목적지의 대기 지점으로 사용 중입니다.')
             if locs[name].type in STATION_NODE_TYPES and not allow_pickup:
                 raise LocationError("픽업·반납 지점은 픽업스테이션 삭제로만 지울 수 있다")
             del locs[name]
             self._save(locs)
         log.info("location 삭제: %s", name)
+
+    def configure_approach(self, name, waiting_location, max_approaching=2):
+        if isinstance(max_approaching,bool) or not isinstance(max_approaching,int) or not 1 <= max_approaching <= 100:
+            raise LocationError('접근 상한은 1~100의 정수입니다.')
+        with self._lock:
+            locs = self._load()
+            if name not in locs:
+                raise LocationNotFound(f'location {name!r} 없음')
+            loc = locs[name]
+            if waiting_location is not None:
+                waiting = locs.get(waiting_location)
+                if (waiting is None or waiting_location==name or waiting.type!='parking'
+                        or waiting.map_id!=loc.map_id):
+                    raise LocationError('대기 지점은 같은 맵의 다른 대기/주차 위치여야 합니다.')
+            loc.waiting_location,loc.max_approaching = waiting_location,max_approaching
+            self._save(locs)
+            return loc
