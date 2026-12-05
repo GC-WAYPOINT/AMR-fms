@@ -96,6 +96,18 @@ DEPENDENCY_HOLD, DEPENDENCY_CASCADE = "HOLD", "CASCADE_CANCEL"
 DEPENDENCY_FAILURE_POLICY = DEPENDENCY_HOLD   # HOLD: blocked 로 두고 경고 이벤트(운영자 확인), CASCADE_CANCEL: 후속 작업도 취소
 
 
+def dependency_policy(source, site_id: str) -> str:
+    """현장 정책 (source 는 fn(site_id), 운영 규칙). 없거나 읽기 실패면 모듈 기본값."""
+    if source is not None:
+        try:
+            value = source(site_id)
+            if value is not None:
+                return value
+        except Exception:
+            log.exception("선행 실패 정책 조회 실패 (%s) — 기본값 사용", site_id)
+    return DEPENDENCY_FAILURE_POLICY
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -603,6 +615,8 @@ class JobCoordinator:
         self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
         # 배정 근거 기록 (FR-S-25): fn(job, robot_id, ranked, terms). main 이 assignment_log 저장을 건다.
         self.assignment_recorders: list = []
+        # 현장별 선행 실패 정책 fn(site_id) -> HOLD|CASCADE_CANCEL (운영 규칙 FR-A-23). 없으면 DEPENDENCY_FAILURE_POLICY.
+        self.dependency_policy = None
         # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
         self.command_listeners: list = []   # fn(job, index, command): pickup·drop 명령이 끝났다
         self.finish_listeners: list = []    # fn(job): 작업이 success·failed·canceled 가 됐다
@@ -1524,7 +1538,7 @@ class JobCoordinator:
                     self._store.save(other)
                     log.info("선행 완료: %s blocked -> pending", other.job_id)
                     self._event("job.unblocked", other, pre_job_id=job.job_id)
-            elif DEPENDENCY_FAILURE_POLICY == DEPENDENCY_CASCADE:
+            elif dependency_policy(self.dependency_policy, job.site_id) == DEPENDENCY_CASCADE:
                 self.cancel(other.job_id, actor="system", reason=f"선행 {job.job_id} {job.status.value}")
             else:
                 self._event("job.dependency_failed", other, "warning", pre_job_id=job.job_id,

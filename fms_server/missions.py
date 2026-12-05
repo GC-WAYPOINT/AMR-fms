@@ -150,6 +150,8 @@ class MissionPlanner:
         self._events = events
         self._next_retry = 0.0
         self.cancel_job: Optional[Callable] = None   # JobCoordinator.cancel (main 이 건다, 미션 취소 FR-U-11)
+        self.dependency_policy: Optional[Callable] = None   # fn(site_id) 선행 실패 정책 (운영 규칙 FR-A-23)
+        self.retry_sec: Optional[Callable] = None          # fn() PENDING 재분해 주기 초 (운영 규칙)
 
     # -- 미션 ----------------------------------------------------------------
 
@@ -347,7 +349,11 @@ class MissionPlanner:
         now = self._clock() if now is None else now
         if now < self._next_retry:
             return
-        self._next_retry = now + RETRY_SEC
+        try:
+            period = float(self.retry_sec()) if self.retry_sec is not None else RETRY_SEC
+        except Exception:
+            period = RETRY_SEC
+        self._next_retry = now + period
         pending = [r[0] for r in self._db.query(
             "SELECT mission_id FROM mission WHERE status = 'PENDING' ORDER BY priority DESC, created_at, mission_id")]
         for mission_id in pending:
@@ -400,7 +406,7 @@ class MissionPlanner:
         if all(s == JobStatus.SUCCESS for s in states):
             self._close(mission_id, "COMPLETED", "info")
         elif job.status in (JobStatus.FAILED, JobStatus.CANCELED):
-            if task_module.DEPENDENCY_FAILURE_POLICY == task_module.DEPENDENCY_CASCADE:
+            if task_module.dependency_policy(self.dependency_policy, job.site_id) == task_module.DEPENDENCY_CASCADE:
                 self._close(mission_id, "FAILED", "error", job_id=job.job_id)
             elif status != "ON_HOLD":
                 self._set_status(mission_id, "ON_HOLD")

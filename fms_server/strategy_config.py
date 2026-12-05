@@ -1,0 +1,109 @@
+"""운영 규칙·정책 설정 (FR-A-23, 설계서 TB-30 strategy_config · API-084·085).
+
+현장마다 활성 행 하나(`is_active=1`). 바꿀 때마다 새 행을 넣고 이전 행을 비활성으로 돌려 이력을 남긴다.
+행이 없으면 스키마 기본값을 쓴다 (`DEFAULTS`).
+
+지금 동작에 반영되는 값:
+- on_predecessor_failed: 선행 작업 최종 실패·취소 시 후속 처리 (HOLD 운영자 확인 / CASCADE_CANCEL 연쇄 취소, FR-S-20)
+  — 작업 선후관계와 미션 상태(ON_HOLD·FAILED)가 같이 따른다.
+- pending_retry_sec: PENDING 미션 재분해 주기 (FR-S-18).
+나머지(preassign·reassign_*·opt_*·default_max_inbound)는 저장만 한다 — 사전 배정·재배치(FR-S-21)·OPT(FR-S-23)·
+스테이션 동시 접근 상한이 구현되면 여기서 읽는다.
+"""
+from __future__ import annotations
+
+import time
+from typing import Optional
+
+from fms_server.appdb import AppDb
+
+# 설계서 API-085 범위. (최소, 최대) 또는 허용값.
+DISPATCH_RULES = {
+    "preassign": bool,
+    "reassign_threshold_pct": (5, 50),
+    "reassign_max": (0, 5),
+    "reassign_lock_sec": (0, 10),
+    "opt_period_sec": (2, 30),
+    "opt_limit_sec": (0.2, 3),
+    "default_max_inbound": (1, 5),
+    "on_predecessor_failed": ("HOLD", "CASCADE_CANCEL"),
+    "pending_retry_sec": (5, 60),
+}
+INT_FIELDS = {"reassign_max", "default_max_inbound", "pending_retry_sec"}
+DEFAULTS = {"allocator": "GREEDY", "preassign": True, "reassign_threshold_pct": 10.0, "reassign_max": 2,
+            "reassign_lock_sec": 2.0, "opt_period_sec": 5.0, "opt_limit_sec": 1.0, "default_max_inbound": 2,
+            "on_predecessor_failed": "HOLD", "pending_retry_sec": 10}
+CACHE_SEC = 1.0   # 배정 루프에서 자주 읽는다. 바꾸면 캐시를 지운다.
+
+
+class StrategyConfigError(ValueError):
+    """범위 밖 값 (422, 설계서 ERR-2003)."""
+
+
+class StrategyConfig:
+    def __init__(self, db: AppDb) -> None:
+        self._db = db
+        self._cache: dict[str, tuple[float, dict]] = {}
+
+    def dispatch(self, site_id: str) -> dict:
+        """현장의 운영 규칙 (활성 행, 없으면 기본값) + updated_at·updated_by."""
+        hit = self._cache.get(site_id)
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < CACHE_SEC:
+            return dict(hit[1])
+        rows = self._db.query("SELECT * FROM strategy_config WHERE site_id = ? AND is_active = 1"
+                              " ORDER BY config_id DESC LIMIT 1", (site_id,))
+        out = dict(DEFAULTS)
+        out["updated_at"] = out["updated_by"] = None
+        if rows:
+            row = dict(rows[0])
+            for key in DISPATCH_RULES:
+                out[key] = bool(row[key]) if DISPATCH_RULES[key] is bool else row[key]
+            out["allocator"] = row["allocator"]
+            out["updated_at"], out["updated_by"] = row["created_at"], row["updated_by"]
+        self._cache[site_id] = (now, out)
+        return dict(out)
+
+    def update_dispatch(self, site_id: str, values: dict, user_id: Optional[int] = None) -> dict:
+        """주어진 값만 바꾼다 (나머지는 지금 값). 범위 밖이면 StrategyConfigError, 아무것도 바꾸지 않는다."""
+        unknown = set(values) - set(DISPATCH_RULES)
+        if unknown:
+            raise StrategyConfigError(f"알 수 없는 항목: {', '.join(sorted(unknown))}")
+        for key, value in values.items():
+            rule = DISPATCH_RULES[key]
+            if rule is bool:
+                if not isinstance(value, bool):
+                    raise StrategyConfigError(f"{key} 는 true/false")
+            elif isinstance(rule[0], str):
+                if value not in rule:
+                    raise StrategyConfigError(f"{key} 는 {' | '.join(rule)}")
+            else:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not rule[0] <= value <= rule[1]:
+                    raise StrategyConfigError(f"{key} 는 {rule[0]}~{rule[1]}")
+                if key in INT_FIELDS and value != int(value):
+                    raise StrategyConfigError(f"{key} 는 정수")
+        with self._db.transaction() as conn:
+            row = conn.execute("SELECT * FROM strategy_config WHERE site_id = ? AND is_active = 1"
+                               " ORDER BY config_id DESC LIMIT 1", (site_id,)).fetchone()
+            if row is None:
+                base = {"allocator": DEFAULTS["allocator"]}
+                base.update({k: DEFAULTS[k] for k in DISPATCH_RULES})
+            else:
+                # 다른 정책 항목(가중치·교통 등)은 이전 행 그대로 가져간다
+                base = {k: row[k] for k in row.keys()
+                        if k not in ("config_id", "site_id", "is_active", "updated_by", "created_at")}
+            base.update(values)
+            for key in INT_FIELDS:
+                base[key] = int(base[key])
+            base["preassign"] = int(bool(base["preassign"]))
+            conn.execute("UPDATE strategy_config SET is_active = 0 WHERE site_id = ? AND is_active = 1", (site_id,))
+            columns = ["site_id", "is_active", "updated_by", *base]
+            conn.execute(f"INSERT INTO strategy_config ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+                         [site_id, 1, user_id, *base.values()])
+        self._cache.pop(site_id, None)
+        return self.dispatch(site_id)
+
+    def predecessor_policy(self, site_id: str) -> Optional[str]:
+        """설정한 적이 있으면 그 값, 없으면 None (호출자가 모듈 기본값 task.DEPENDENCY_FAILURE_POLICY 를 쓴다)."""
+        values = self.dispatch(site_id)
+        return values["on_predecessor_failed"] if values["updated_at"] is not None else None
