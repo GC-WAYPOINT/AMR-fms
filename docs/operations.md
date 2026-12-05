@@ -38,6 +38,25 @@
 - 비상정지(`EMERGENCY_STOP`)는 로봇의 e-stop 래치를 건다. 로봇은 EMERGENCY 로 보고하고, 오더·작업·교통 예약은 그대로 남는다. 교통 제어는 EMERGENCY 동안 통행권을 늘리지 않는다.
 - 해제(`RELEASE_ESTOP`)하면 로봇이 현재 위치에서 다시 계획해 남은 노드를 이어 간다. FMS 는 다음 State 부터 통행권 확장을 다시 한다.
 - `reason` 은 이벤트 로그(`robot.command`)에 남고, 비상정지면 로봇에도 `params.reason` 으로 간다.
+
+### 장애 주입 API (API-067) — 시험용 (FR-A-22)
+
+`POST /api/v1/robots/{id}/faults` 로 로봇 시뮬레이터에 장애를 넣고 뺀다. **admin 권한**이다 (인증을 켰을 때). 실험 러너와 장애 주입 화면(SC-A16, `/react/#/admin/faults`)이 쓴다. 로봇 쪽 동작은 AMR-simulator `robot/include/faults.hpp` (SIM-10).
+
+| `fault` | 파라미터 (생략 시 기본값) | 로봇 동작 |
+|---|---|---|
+| `SPEED_DEGRADE` | `factor` (0,1], 기본 0.6 | 최고 속도를 factor 배로 |
+| `BATTERY_DRAIN` | `factor` [1,20], 기본 3 | 배터리 소모를 factor 배로 |
+| `POSE_NOISE` | `sigma` [0,5] m, 기본 0.3 | 보고 위치에 가우시안 잡음 (실제 주행은 그대로) |
+| `STALL` | `prob` [0,1] 기본 0.1, `stall_sec` > 0 기본 2 | 움직이는 중 초당 prob 확률로 stall_sec 동안 멈춤 |
+| `FATAL` | `error_type` (기본 `INJECTED_FATAL`) | 즉시 FATAL 오류, 오더 폐기. 해제는 `RESET_ERROR`(API-065) |
+| `CLEAR` | `target` (없으면 점진 이상 전부) | `CLEAR_FAULT` |
+
+- 점진 이상 4종은 공통으로 `ramp_sec`(램프, 0 = 바로 최대)·`duration_sec`(지속, 없거나 0 = 해제할 때까지, 최대 86400)을 받는다.
+- 응답 202 `{robot_id, fault_id, fault, action_id, cleared}`. 404 `ERR-3003`(state 없음), 409 `ERR-4004`(ONLINE 아님), 422 `ERR-2001`(값 범위·유형에 안 맞는 파라미터).
+- 주입마다 `fault_id`(`F-0001`…, 서버 재시작 때 다시 1부터)를 매기고 이벤트 `fault.injected`·`fault.cleared`(reason `CLEARED`·`EXPIRED`·`REPLACED`)를 남긴다. 설계서의 FAULT_INJECTED·FAULT_CLEARED 이고, AI-3 이상 탐지 평가 라벨의 원본이다. 로봇은 점진 이상을 State 로 보고하지 않는다.
+- 같은 로봇에 같은 유형을 다시 넣으면 로봇이 덮어쓰므로 앞의 주입은 `REPLACED` 로 닫힌다. `duration_sec` 이 지나면 로봇이 스스로 풀고 FMS 는 1초 tick 에서 `EXPIRED` 를 남긴다.
+- `GET /api/v1/robots/faults` 는 진행 중 점진 이상 목록 `{faults: [{fault_id, robot_id, fault, params, started_at, ends_at, remaining_sec, …}]}` 이다 (설계서 API 표에 없는 화면 보조 API).
 - 비상정지 뒤 2초 안에 EMERGENCY 보고가 없으면 `estop_timeout` 알림을 연다 (MSG-032, 아래 알림 표).
 - 전체 비상정지(API-066, FR-U-14)는 아직 없다. 현장 단위로는 아래 현장 정지(`PAUSE`)를 쓴다.
 

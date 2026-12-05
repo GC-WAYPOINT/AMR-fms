@@ -40,6 +40,7 @@ _ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX,
                    "/api/v1/experiments",                     # 실험 = 관리자 (FR-A-18)
                    "/api/v1/ai/reload", "/api/v1/ai/models")
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
+_FAULTS = re.compile(r"^/api/v1/robots/(?:[^/]+/)?faults$")   # 장애 주입 = 관리자 (FR-A-22, API-067)
 _USER_ROLE_TO_API_ROLE = {"ADMIN": "admin", "OPERATOR": "operator", "TRAINER": "viewer"}
 
 
@@ -188,7 +189,7 @@ class AuthStore:
 def required_role(method: str, path: str) -> str:
     if path.startswith("/api/v1/ai/predict/"):
         return "viewer"
-    if any(path.startswith(prefix) for prefix in _ADMIN_PREFIXES):
+    if any(path.startswith(prefix) for prefix in _ADMIN_PREFIXES) or _FAULTS.match(path):
         return "admin"
     if method in ("GET", "HEAD", "OPTIONS"):
         return "viewer"
