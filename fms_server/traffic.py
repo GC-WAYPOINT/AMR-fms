@@ -513,6 +513,8 @@ class TrafficController:
                      else {"limits": {}, "leases": {}})
         self.data.setdefault("options", {})
         self.planners = {}
+        from fms_server.reservation_strategy import ReservationStrategy
+        self.reservations = ReservationStrategy(self)
 
     def _event(self, kind, lease, resource, **data):
         if self.events is None:
@@ -686,8 +688,10 @@ class TrafficController:
         self.save()
 
     def options(self, site, map_id):
-        """맵별 선택 기능. 예전 traffic.json 에도 안전한 기본값을 채운다."""
-        return dict({"conflict_pause": False, "route_policy": "distance", "assign_wait": False},
+        """맵별 선택 기능. 예전 traffic.json 에도 안전한 기본값을 채운다.
+        conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔)."""
+        return dict({"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5, "lookahead_nodes": 3,
+                     "route_policy": "distance", "assign_wait": False},
                     **self.data["options"].get(self.key(site, map_id), {}))
 
     def set_options(self, site, map_id, **options):
@@ -737,6 +741,9 @@ class TrafficController:
                 forecast_by_gate[(row.get("zone_id"), row.get("gate_id"))] = dict(row)
         return {"max_moving_robots": self.limit(site, map_id),
                 "conflict_pause": options["conflict_pause"],
+                "traffic_control": options["traffic_control"],
+                "safety_margin_sec": options["safety_margin_sec"],
+                "lookahead_nodes": options["lookahead_nodes"],
                 "route_policy": options["route_policy"],
                 "assign_wait": options["assign_wait"],
                 "forecast": list(forecast_by_gate.values()),
@@ -851,18 +858,24 @@ class TrafficController:
         store = self.registry.map_store(job.site_id)
         version = store.active_version(map_id)
         zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
+        options = self.options(job.site_id, map_id)
+        reservation_mode = options['traffic_control'] == 'RESERVATION'
+        original_order = order
         from fms_server.roadmap_jobs import prepare as prepare_roadmap
         from fms_server.roadmaps import RoadmapError
         try:
-            order, roadmap = prepare_roadmap(self.registry, job, order, map_id, state, app_db=self.app_db)
+            order, roadmap = prepare_roadmap(self.registry, job, order, map_id, state, app_db=self.app_db,
+                                            full_path=reservation_mode)
         except RoadmapError as exc:
             raise TrafficError(str(exc)) from None
+        if reservation_mode and roadmap is None:
+            raise TrafficError('RESERVATION에는 저장된 로드맵과 use_for_jobs=true가 필요합니다.')
         if not zones and self.limit(job.site_id, map_id) is None and roadmap is None:
             job.traffic = {}
             return order
         record = self.fleet.get(job.robot_id)
         supported = record.traffic_control if record is not None and record.factsheet is not None else state.traffic_control
-        if zones and not supported:
+        if (zones or reservation_mode) and not supported:
             raise TrafficError("이 로봇은 점유 존 제어를 지원하지 않습니다. 클라이언트를 갱신하세요")
         planner = self._planner(store, job.site_id, map_id, version, zones, state) if zones else None
         obstacles = self.obstacles.rects(job.site_id, map_id) if planner else []
@@ -940,6 +953,13 @@ class TrafficController:
                        "route_forecast": route_forecast}
         if roadmap is not None:
             job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
+        if reservation_mode:
+            from fms_server.reservations import ReservationError
+            try:
+                self.reservations.prepare(job, original_order, roadmap, state, options, nodes)
+            except ReservationError as exc:
+                job.traffic = {}
+                raise TrafficError(str(exc)) from None
         if self.events is not None and route_forecast and not str(job.order_id or "").endswith("-ai-probe"):
             self.events.record("route.choice", site_id=job.site_id, robot_id=job.robot_id,
                                job_id=job.job_id, map_id=map_id,
@@ -1217,6 +1237,7 @@ class TrafficController:
 
     def reconcile(self):
         """새 상태로만 예약을 해제한다. 종료 작업의 남은 점유도 확인한다."""
+        self.reservations.reconcile()
         changed = False
         for key, lease in list(self.data["leases"].items()):
             r = self.fleet.get(lease["robot"])
@@ -1453,12 +1474,16 @@ class TrafficController:
             self.set_waiting(job, "맵·위치 확인 대기", phase="map")
             return None
         order = Order.model_validate(job.order_snapshot)
+        if not self.reservations.ready(job):
+            return None
         if self.limit(job.site_id, t["map_id"]) is not None and self._yield_floor_at_automatic_zone(job, order, s):
             return None
         if not self.acquire_floor(job, t["map_id"]):
             self.set_waiting(job, "층별 동시 이동 대수 제한", phase="floor")
             return None
         through = len(order.nodes)-1
+        rolling = bool(t.get('reservation',{}).get('lookahead_nodes'))
+        clear_waiting = False
         leases = self.data["leases"]
         t.pop("blocked_by", None)
         reached = s.last_node_id in {n.node_id for n in order.nodes}
@@ -1480,7 +1505,9 @@ class TrafficController:
                 continue
             if own:
                 through = end_seq
-                self.set_waiting(job, None)
+                clear_waiting = True
+                if not rolling:
+                    self.set_waiting(job, None)
                 break
             wait = order.nodes[c["wait"]] if c["wait"] is not None else None
             door = c.get("door")
@@ -1560,18 +1587,25 @@ class TrafficController:
                             queued_s=round(now - c["arrived"], 2) if c.get("arrived") else None)
                 self._zone_entered(zk, now)
                 through = end_seq
-                self.set_waiting(job, None)
+                clear_waiting = True
+                if not rolling:
+                    self.set_waiting(job, None)
             else:
                 through = c["wait"] if wait is not None else -1
                 self.set_waiting(job, "점유 존 진입 허가 대기", c, "at_wait" if at_wait else "approach")
             break
         else:
-            self.set_waiting(job, None)
+            clear_waiting = True
+            if not rolling:
+                self.set_waiting(job, None)
+        through = self.reservations.limit(job,order,s,through,clear_waiting=clear_waiting)
         changed = False
         for n in order.nodes:
             if n.sequence_id <= through and not n.released:
                 n.released, changed = True, True
         if not changed:
+            if t.get('reservation'):
+                return None  # 같은 허가를 State마다 재발행하지 않는다. MQTT QoS 전송은 기존 계층이 담당한다.
             if s.order_id == order.order_id and s.order_update_id < order.order_update_id:
                 # 기존 오더의 미수신 갱신만 재전송한다. 신규 오더·다른 로봇 재배정은 하지 않는다.
                 return order

@@ -9,7 +9,7 @@
 
 ## 로봇 즉시 명령
 
-실시간 맵에서 로봇을 눌러 여는 상세 창에 **일시정지 / 재개 / 오류 해제** 버튼이 있다.
+실시간 맵에서 로봇을 눌러 여는 상세 창에 **일시정지 / 재개 / 오류 해제 / 비상정지 / 비상정지 해제** 버튼이 있다.
 
 | API | 로봇에 보내는 명령 | 거절 |
 |---|---|---|
@@ -20,6 +20,26 @@
 - 일시정지는 작업을 유지한다. 재개하면 이어서 간다.
 - 로봇 화면·버튼으로 건 일시정지(LOCAL)는 FMS 가 풀 수 없다. 로봇에서 해제한다 (프로토콜 규칙).
 - 응답은 발행 여부뿐이다. 결과는 로봇 State 로 확인한다.
+
+### 로봇 명령 API (API-065) — 비상정지·해제 (FR-U-13)
+
+`POST /api/v1/robots/{id}/actions {action, reason?}` 하나로 `PAUSE`·`RESUME`·`EMERGENCY_STOP`·`RELEASE_ESTOP`·`RESET_ERROR` 를 보낸다.
+상세 창의 비상정지·해제 버튼이 이 API 를 쓴다 (비상정지는 확인 대화상자 MSG-031 뒤).
+위 개별 경로는 예전 호환용으로 남겨 두었고, 이 API 만 연결·상태 검사를 더 한다.
+
+| 응답 | 경우 |
+|---|---|
+| 202 `{action_id, robot_id, action, accepted_at}` | 즉시 명령 발행 (MQ-02, QoS 1). `action_id` 는 `ESTOP-…`·`RELESTOP-…` 처럼 명령별 접두어 |
+| 404 `ERR-3003` | state 를 못 받은 로봇 |
+| 409 `ERR-4004` | ONLINE 이 아님 (OFFLINE·STALE·LOST) |
+| 409 `ERR-4007` | 이미 같은 상태 (비상정지 중 비상정지, 비상정지 아닌데 해제, 이미 일시정지) 또는 `RESUME` 거절 조건(위 표) |
+| 422 | 모르는 `action`·필드 |
+
+- 비상정지(`EMERGENCY_STOP`)는 로봇의 e-stop 래치를 건다. 로봇은 EMERGENCY 로 보고하고, 오더·작업·교통 예약은 그대로 남는다. 교통 제어는 EMERGENCY 동안 통행권을 늘리지 않는다.
+- 해제(`RELEASE_ESTOP`)하면 로봇이 현재 위치에서 다시 계획해 남은 노드를 이어 간다. FMS 는 다음 State 부터 통행권 확장을 다시 한다.
+- `reason` 은 이벤트 로그(`robot.command`)에 남고, 비상정지면 로봇에도 `params.reason` 으로 간다.
+- 비상정지 뒤 2초 안에 EMERGENCY 보고가 없으면 `estop_timeout` 알림을 연다 (MSG-032, 아래 알림 표).
+- 전체 비상정지(API-066, FR-U-14)는 아직 없다. 현장 단위로는 아래 현장 정지(`PAUSE`)를 쓴다.
 
 ## 현장 정지
 
@@ -120,6 +140,7 @@
 | `deadlock` | 교착(대기 순환) | 자동 |
 | `elevator_stale` / `elevator_fault` / `elevator_attention` | 승강기 상태 끊김 / 장애 / 칸 안 로봇 확인 필요 | 자동 |
 | `job_failed` / `deadline_missed` | 작업 실패 / 마감 초과 | 운영자 확인(ack) |
+| `estop_timeout` | 비상정지 명령(API-065) 뒤 2초 안에 EMERGENCY 보고 없음 | 운영자 확인(ack), 또는 늦게라도 EMERGENCY 보고 |
 
 실시간은 WebSocket `GET /api/v1/events/stream?site=` — 기록된 이벤트를 그대로 흘린다 (`robot.usage` 제외). 알림은 `alert.opened` / `alert.resolved` / `alert.acked` 이벤트로 온다.
 
@@ -156,6 +177,12 @@
 - 키는 `{FMS_DATA_ROOT}/auth.json` 에 sha256 해시로만 저장한다. 원문은 발급 응답에서 한 번만 볼 수 있다.
 - 켰는데 키가 없으면 시작할 때 admin 키를 만든다. `FMS_ADMIN_KEY` 가 있으면 그 값을 쓰고, 없으면 무작위 키를 서버 로그에 한 번 찍는다.
 - 키 관리: 현장 설정 화면 또는 `/api/v1/auth/keys` (GET·POST, `/{name}` DELETE). 마지막 admin 키는 지울 수 없다. `GET /api/v1/auth/me` 는 키 없이도 열려 있다.
+- `POST /api/v1/auth/login`은 `FMS_AUTH=1`일 때 아이디·비밀번호를 확인하고, 해시만 저장하는 bearer 액세스 토큰을 발급한다. 토큰은 8시간 유효하며 요청마다 계정의 활성 여부와 현재 역할을 확인한다. `ADMIN`은 admin, `OPERATOR`는 operator, `TRAINER`는 viewer 권한으로 매핑한다.
+- 비밀번호를 5회 연속 틀리면 계정을 5분간 잠그며, 잠금 만료 후 다시 로그인할 수 있다. 정상 로그인이나 관리자의 비밀번호 초기화는 실패 횟수와 잠금을 초기화한다.
+- 계정 관리는 `FMS_AUTH=1`일 때 admin API 키로 `/api/v1/users` (GET·POST), `/{user_id}` (GET·PATCH·DELETE), `/{user_id}/password` (POST)를 사용한다. 첫 활성 ADMIN도 이 API로 만든다. `Data.sql`에 기본 계정이나 기본 비밀번호는 넣지 않는다.
+- 사용자 역할은 스키마에 맞춰 `ADMIN`, `OPERATOR`, `TRAINER`를 쓴다. 비밀번호는 bcrypt cost 12로 저장하며 8자 이상, UTF-8 기준 72바이트 이하여야 한다. 초기화하면 로그인 실패 횟수와 잠금을 지운다.
+- 첫 계정은 활성 ADMIN이어야 하며, 계정이 만들어진 뒤에는 활성 ADMIN을 최소 한 명 유지한다. 다른 업무 기록이 외래키로 참조 중인 계정은 삭제할 수 없으며 409를 돌려준다. 이런 계정은 `is_active=false`로 비활성화한다.
+- 로그인 화면은 이번 작업 범위에서 제외한다. React `/login` 화면은 보류 상태다.
 - 열린 경로: `/`, `/static`, `/health`, `/docs`.
 - 로봇은 API 키가 없다. 맵 번들(`.../maps/{map}/bundle`)은 `FMS_ROBOT_TOKEN` 을 정하면 `?token=` 이 맞아야 내려주고(FMS 가 SET_MAP URL 에 붙인다), 정하지 않으면 인증 없이 열어 둔다.
 - 웹 UI 는 키를 브라우저 localStorage 에 둔다. 공용 PC 에서는 쓰고 나서 "API 키 바꾸기"로 지운다.

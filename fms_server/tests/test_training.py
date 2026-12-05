@@ -83,3 +83,19 @@ def test_cleanup_marks_only_stale_running_runs_failed(tmp_path):
     finally:
         db.close()
         events.stop()
+
+
+def test_training_times_epoch_in_db_iso_in_api(tmp_path):
+    """INF-01: ai_training_run 시각은 epoch 초(REAL), API 응답은 ISO 8601 UTC."""
+    from fms_server.appdb import AppDb
+    from fms_server.training import TrainingRunStore
+
+    db = AppDb(tmp_path)
+    try:
+        store = TrainingRunStore(db, clock=lambda: 1_700_000_000.25)
+        run = store.create(kind="congestion", model_name="m", dataset_sha256="b" * 64, total_epochs=2)
+        row = db.query("SELECT started_at, last_report_at FROM ai_training_run")[0]
+        assert row["started_at"] == 1_700_000_000.25 and isinstance(row["last_report_at"], float)
+        assert run["created_at"].startswith("2023-11-14T22:13:20.25") and run["created_at"].endswith("+00:00")
+    finally:
+        db.close()

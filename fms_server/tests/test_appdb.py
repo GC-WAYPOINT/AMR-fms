@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 import sqlite3
 import threading
+import time
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
 import fms_server.main as main
-from fms_server.appdb import DB_NAME, SCHEMA_PATH, SCHEMA_VERSION, AppDb, AppDbError
+from fms_server.appdb import DB_NAME, SCHEMA_PATH, SCHEMA_VERSION, AppDb, AppDbError, now
 
 TABLES = {
     "user", "roadmap_node", "roadmap_edge", "roadmap_metadata", "experiment_scenario", "experiment_run", "experiment_metric",
@@ -286,3 +289,116 @@ def test_concurrent_writes_from_threads(db):
         t.join()
     assert errors == []
     assert db.query("SELECT count(*) FROM item")[0][0] == 400
+
+
+# -- 시각 형식 (팀장 리뷰: events.db ts 와 같은 단위) -------------------------------
+
+NOW_SQL = "((julianday('now') - 2440587.5) * 86400.0)"
+
+
+def test_time_columns_are_utc_epoch_seconds(db):
+    """모든 시각 컬럼은 REAL(UTC epoch 초)이다. events.db 의 ts 와 바로 비교할 수 있다."""
+    conn = sqlite3.connect(db.path)
+    try:
+        for table in _tables(conn):
+            for _, col, kind, *_ in conn.execute(f'PRAGMA table_info("{table}")'):
+                if re.search(r"(_at|locked_until)$", col):
+                    assert kind == "REAL", (table, col, kind)
+    finally:
+        conn.close()
+    before = time.time()
+    with db.transaction() as c:
+        c.execute("INSERT INTO item (item_code, name) VALUES ('BOLT', '볼트')")
+    row = db.query("SELECT created_at, typeof(created_at), updated_at FROM item")[0]
+    assert row[1] == "real"
+    assert before - 1 <= row[0] <= now() + 1 and row[2] == row[0]
+
+
+def test_updated_at_trigger(db):
+    with db.transaction() as c:
+        c.execute("INSERT INTO container (container_id, site_id, status, location_id, updated_at)"
+                  " VALUES ('C-1', 'hq', 'EMPTY', 'S1', 100.0)")
+        c.execute("UPDATE container SET qty = 0, status = 'EMPTY' WHERE container_id = 'C-1'")
+    assert db.query("SELECT updated_at FROM container")[0][0] > time.time() - 5   # UPDATE 하면 갱신된다
+    with db.transaction() as c:
+        c.execute("UPDATE container SET location_id = 'S2', updated_at = 200.0 WHERE container_id = 'C-1'")
+    assert db.query("SELECT updated_at FROM container")[0][0] == 200.0             # 직접 넣은 값은 그대로
+    triggers = {r[0] for r in db.query("SELECT name FROM sqlite_master WHERE type='trigger'")}
+    assert triggers == {f"trg_{t}_updated_at" for t in ("user", "experiment_scenario", "tuning_study", "item", "container")}
+
+
+def _v1_schema() -> str:
+    """#119 의 v1 스키마 (시각 컬럼 TEXT, 트리거 없음)를 현재 Data.sql 에서 되돌려 만든다."""
+    sql = SCHEMA_PATH.read_text(encoding="utf-8").split("-- updated_at 자동 갱신")[0]
+    sql = re.sub(r"^(\s+(?:\w+_at|locked_until)\s+)REAL", r"\1TEXT", sql, flags=re.M)
+    return sql.replace(NOW_SQL, "(strftime('%Y-%m-%d %H:%M:%f','now'))")
+
+
+def _epoch(text: str) -> float:
+    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc).timestamp()
+
+
+def test_migrate_v1_file_keeps_data(tmp_path):
+    """#119 로 이미 만들어진 v1 fms.db 를 열면 시각을 epoch 초로 바꾸고 나머지는 그대로 둔다."""
+    path = tmp_path / DB_NAME
+    conn = sqlite3.connect(path)
+    conn.executescript(_v1_schema())
+    conn.executescript("""
+        INSERT INTO user (login_id, password_hash, name, role, created_at, updated_at)
+          VALUES ('op1', 'h', '운영자', 'OPERATOR', '2026-12-03 12:00:00.500', '2026-12-03 13:00:00.000');
+        INSERT INTO item (item_code, name, created_at, updated_at)
+          VALUES ('BOLT', '볼트', '2026-12-03 12:00:01.000', '2026-12-03 12:00:01.000');
+        INSERT INTO container (container_id, site_id, item_id, qty, status, location_id)
+          VALUES ('C-001', 'hq', 1, 10, 'STORED', 'S1');
+        INSERT INTO inventory_log (container_id, event, to_place) VALUES ('C-001', 'REGISTER', 'S1');
+        INSERT INTO roadmap_node (map_id, map_version, node_id, x, y, node_type, source)
+          VALUES ('m1', 'v1', 'n1', 1.0, 2.0, 'JUNCTION', 'AUTO');
+        PRAGMA user_version = 1;
+    """)
+    conn.close()
+
+    db = AppDb(tmp_path)
+    try:
+        user = db.query("SELECT created_at, updated_at, last_login_at, typeof(created_at) FROM user")[0]
+        assert user[0] == pytest.approx(_epoch("2026-12-03 12:00:00.500"), abs=1e-3)
+        assert user[1] == pytest.approx(_epoch("2026-12-03 13:00:00.000"), abs=1e-3)   # 변환이 트리거로 덮이지 않는다
+        assert user[2] is None and user[3] == "real"
+        assert tuple(db.query("SELECT container_id, item_id, qty FROM container")[0]) == ("C-001", 1, 10)
+        assert db.query("SELECT typeof(created_at) FROM inventory_log")[0][0] == "real"
+        assert len(db.query("SELECT * FROM roadmap_node")) == 1
+        assert db.query("PRAGMA foreign_key_check") == []
+        assert db.query("PRAGMA user_version")[0][0] == SCHEMA_VERSION == 2
+        names = {r[0] for r in db.query("SELECT name FROM sqlite_master WHERE type IN ('index', 'trigger')")}
+        assert {"idx_container_status", "idx_inv_container", "trg_container_updated_at"} <= names
+        assert not any(n.endswith("__v1") for n in _tables(db._db))
+        with pytest.raises(sqlite3.IntegrityError):   # 외래키가 새 테이블을 가리킨다
+            with db.transaction() as c:
+                c.execute("INSERT INTO inventory_log (container_id, event) VALUES ('NONE', 'REGISTER')")
+    finally:
+        db.close()
+    before = _dump(path)
+    AppDb(tmp_path).close()   # 다시 열어도 두 번 변환하지 않는다
+    assert _dump(path) == before
+
+
+def test_lifespan_closes_db_when_startup_fails(tmp_path, monkeypatch):
+    """lifespan 초기화가 중간에 실패해도 업무 DB 는 닫힌다 (팀장 리뷰)."""
+    opened = []
+
+    class Recording(AppDb):
+        def __init__(self, data_root):
+            super().__init__(data_root)
+            opened.append(self)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("초기화 실패")
+
+    monkeypatch.setattr(main, "settings", dataclasses.replace(main.settings, data_root=str(tmp_path)))
+    monkeypatch.setattr(main, "AppDb", Recording)
+    monkeypatch.setattr(main, "SiteRegistry", broken)
+    with pytest.raises(RuntimeError, match="초기화 실패"):
+        with TestClient(main.app):
+            pass
+    assert len(opened) == 1
+    with pytest.raises(AppDbError):
+        opened[0].query("SELECT 1")

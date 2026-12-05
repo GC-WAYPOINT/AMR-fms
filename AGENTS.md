@@ -32,7 +32,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11+
 .venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000   # UI: / , API 문서: /docs , 상태: /health
-.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (428개, 최근 약 20분)
+.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (486개, 최근 약 23분)
 .venv/bin/python -m pytest fms_server/tests/test_task.py -q          # 파일 하나
 .venv/bin/python -m pytest fms_server/tests/test_task.py::test_이름 -q   # 테스트 하나 (-k 패턴도 가능)
 node --test fms_server/tests/zone-geometry.test.js                   # JS 기하 테스트
@@ -69,10 +69,11 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `main.py` lifespan: 저장소·MQTT·맵 코디네이터·작업 코디네이터·승강기 제어기/내장 시뮬레이터·배정 루프를 만들어 `app.state` 에 싣는다. `api/` 라우터는 전역 객체 대신 `request.app.state.*` 로 꺼내 쓴다.
 - `task.py`(작업 상태·Order·다층 stage), `route.py`(층간 계획), `allocator.py`(1초 배정), `traffic.py`(맵별 정원·점유 존 예약, `traffic.json`).
 - `mapkit/`: `store.py` 버전 저장, `ingest.py` 검증, `bake.py` 주행금지 굽기, `chargers.py`.
-- `events.py`(이벤트 로그 `events.db`) 위에 `robot_events.py`·`kpi.py`·`alerts.py`·`webhooks.py`. `auth.py`(API 키, 기본 꺼짐).
-- `appdb.py`(업무 DB `fms.db`, `app.state.db`): 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 여기에 만든다. 스키마 원본은 `sql/Data.sql` ([docs/architecture.md](docs/architecture.md#업무-db-fmsdb)).
+- `events.py`(이벤트 로그 `events.db`) 위에 `robot_events.py`·`kpi.py`·`alerts.py`·`webhooks.py`. `auth.py`(API 키, 기본 꺼짐)와 `users.py`/`api/users.py`(fms.db 계정·bcrypt 비밀번호, admin API 키 보호).
+- `appdb.py`(업무 DB `fms.db`, `app.state.db`): 새 데이터(사용자·미션·재고·예약·로드맵·실험·AI 기록)는 여기에 만든다. 스키마 원본은 `sql/Data.sql` ([docs/architecture.md](docs/architecture.md#업무-db-fmsdb)). 재고(자재·컨테이너)는 `inventory.py`.
+- `experiments.py`·`api/experiments.py`: 실험 시나리오 YAML 검증(줄 번호)·저장 (FR-A-18, `experiment_scenario`, [docs/experiments.md](docs/experiments.md)). `/api/v1/experiments` 는 admin 권한.
 - `assign.py`(로봇 비용 순위), `battery.py`·`charger_pool.py`(자동 충전·대기 복귀, 기본 꺼짐), `scheduler.py`(예약 실행), `api/ops.py`(현장 정지·대피). 사용법은 [docs/operations.md](docs/operations.md)·[docs/charging.md](docs/charging.md).
-- 웹 UI 는 `static/` 의 순수 HTML/JS (빌드·CDN 없음). `tests/zone-geometry.test.js` 는 node 로 돈다.
+- 기존 관제 UI 는 `static/` 의 순수 HTML/JS 이며 `/`에서 계속 제공한다. 신규 React 화면은 `frontend/`에서 빌드해 `/react/`로 제공한다. `tests/zone-geometry.test.js` 는 node 로 돈다.
 - 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고.
 
 ### 스레드와 락
@@ -101,3 +102,11 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - #32는 생성 초안, 저장 API는 #33의 일부다. 수동 편집 완료 전에는 #33을 닫지 않는다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다.
 - API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
 - 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
+- 작업 배정의 활성화 확인은 `RoadmapStore.is_enabled_for_jobs()`로 메타데이터만 조회한다. 비활성/메타데이터 없음이면 전체 그래프·격자를 읽지 않는다. 서버는 공유 AppDb를 주입하며 미주입/경로 불일치의 독립 연결은 시험·CLI용이다.
+
+### 시공간 예약·연속 통행권 (FR-S-06/07)
+
+- `reservations.py`는 메모리 시간표·원자적 예약 계산, `reservation_strategy.py`는 실제 사용권·복원·스냅샷을 담당한다. 설정과 API는 [docs/spatiotemporal-reservations.md](docs/spatiotemporal-reservations.md).
+- 기본 ZONE을 유지한다. RESERVATION은 기본 다음 3노드(lookahead_nodes 1~5)의 연속 허가를 진행 보고로 확장한다. 변경 때만 order_update_id를 1 증가시키고 발행하며 기존 허가는 축소하지 않는다. 시간 만료로 사용권을 해제하지 않고 #59 지연 재계산은 별도다.
+- 자원별 진입·이탈 오더 순번과 허가·보유·해제 경계를 저장한다. 통로 전체와 양끝 연결선은 함께 확보하고, 유효한 새 State와 차체 이탈을 확인한 자원만 해제한다. 복원은 #57 전체 경로 스냅샷도 지원하며 새 보고 전에는 허가를 확장하지 않는다.
+- 예약 경계는 경유점 축소로 없애지 않는다. 미해제 사용권이 있으면 맵/로봇 배정 편집·작업 삭제를 차단한다. 새 State의 같은 맵·정지 증거와 기존 작업 스냅샷을 사용한다.

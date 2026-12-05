@@ -6,11 +6,16 @@
 직접 확인할 때는 [로드맵 로컬 확인 체크리스트](../docs/roadmap-validation.md)를 따른다.
 큰 맵의 보수적 격자 축소와 연결 복원 범위는 위 구현 문서에 명시한다.
 로드맵 저장·경로 조회는 INF-01의 공용 `fms.db`·`sql/Data.sql`·`AppDb`를 사용한다.
+비활성 로드맵은 작업 배정 시 메타데이터만 조회한다. 공유 연결과 시험·CLI 연결의 차이는
+[로드맵 경로 계획](../docs/roadmap-planning.md)에 설명한다.
+
+노드·엣지 시공간 예약(#57)과 연속 통행권(#58)의 설정·예약 조회 API는
+[시공간 예약](../docs/spatiotemporal-reservations.md)을 참고한다. 기본 교통 전략은 ZONE이다.
 
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
-웹 UI는 서버의 `/`, API 문서는 `/docs`에서 제공한다. 프런트엔드 빌드나 외부 CDN은 필요 없다.
+기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`, ADMIN 전용 계정 관리는 `/react/#/users`에서 제공한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
 실행에 다른 리포를 가져올 필요는 없다.
 
 ## 실행과 설정
@@ -24,6 +29,19 @@
 `http://localhost:8000/`에서 UI를 연다. 개발 중 코드 재시작이 필요하면 `--reload`를 추가한다.
 파일 저장소·메모리 예약·MQTT 클라이언트를 사용하므로 **worker 1개의 단일 FMS 프로세스**로 실행한다.
 브로커는 AMR-simulator 리포의 `broker/mosquitto.conf`로 띄운다 (`mosquitto -c broker/mosquitto.conf`).
+
+## 신규 React 기본 화면
+
+기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있으며, 기능 화면이 추가되기 전까지 기본 안내 화면만 표시한다.
+빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
+
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
+빌드 결과는 `frontend/dist/`에 생성되고, 실행 중인 FastAPI 서버가 `/react/`에서 이를 제공한다. 빌드 전에도 FMS와 기존 관제 화면은 정상 실행된다. 프런트엔드 개발 서버는 `npm run dev`로 실행하며 `http://127.0.0.1:5173/react/`에서 확인한다.
 
 | 환경변수 | 기본값 | 의미 |
 |---|---|---|
@@ -152,6 +170,16 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
   반납 지점이 없는 스테이션(반납 지점 도입 전)도 `broken`이다. 이 경우만 구역 선택 → **반납 지점 추가**로 편집할 수 있다.
 - 일반 작업의 `pickup` 명령은 아직 스테이션 참조를 강제하지 않는다.
 
+### 재고 (자재·컨테이너)
+
+- 자재 코드와 컨테이너(로봇이 싣는 박스·카트, `container_id` 가 action 의 payload_id)를 API 로 등록하고 보관 슬롯에 처음 배치한다 (FR-A-24). 데이터는 업무 DB `fms.db` 의 `item`·`container`·`inventory_log` 에 있다. 재고 웹 화면은 신규 화면이라 `frontend/` React 로 만든다 (INF-02, 아직 없다).
+- 보관 슬롯은 용도가 「보관 슬롯」(`type=storage`)인 목적지다. 컨테이너는 컨테이너가 없는 보관 슬롯에만 놓을 수 있다.
+- 자재 코드는 현장과 무관하게 유일하다. 컨테이너는 현장에 속하고 `container_id` 는 전체에서 유일하다 (영문·숫자로 시작, 영문·숫자·`_.-`, 64자 이하).
+- 자재가 있으면 수량 1 이상·`STORED`, 자재가 없으면 수량 0·`EMPTY`(빈 컨테이너)로 등록한다. 등록마다 `inventory_log` 에 `REGISTER` 가 남는다.
+- 일괄 등록의 행은 CSV `container_id, item_code, qty, location` 과 같은 열이다 (실험 시나리오의 초기 재고와 같은 형식). 행마다 자재 존재·슬롯 용도·빈 슬롯·중복을 검사하고, 틀린 행이 하나라도 있으면 아무것도 등록하지 않고 행 번호와 원인을 돌려준다.
+- 응답의 `created_at`·`updated_at` 은 다른 API 처럼 ISO 8601 UTC 문자열이다 (DB 에는 epoch 초로 저장). `qty` 는 JSON 정수만 받는다.
+- 보정(위치·상태 수정)과 이력 조회는 아직 없다 (FR-A-25). 보관 슬롯 목적지를 지우거나 이름을 바꿔도 컨테이너의 위치는 따라 바뀌지 않는다.
+
 ## 맵 입력과 버전
 
 | 입력 | 필수 파일 | 좌표계 기준 |
@@ -255,6 +283,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `.../maps/{map}/zones` / `.../zones/{id}` | POST / PUT·DELETE | 사각형 구역, base_version 검사 |
 | `/sites/{site}/pickup-stations` | GET | 픽업스테이션 목록과 연결 상태(ok/broken) |
 | `.../maps/{map}/pickup-stations` / `.../pickup-stations/{id}` | POST / PUT·DELETE | 구역+픽업·반납 지점 동시 편집 (`node`, `return_node` 필수), base_version 검사 |
+| `/items` | GET·POST | 자재 목록(`with_stock`, `site_id` 로 상태별 수량)·등록 (중복 409) |
+| `/sites/{site}/containers` | GET·POST | 컨테이너 목록(`page`·`size`·`item_code`·`location_id`·`robot_id`(`*`=로봇에 실린 것)·`status`·`locked`)·일괄 등록 `{containers:[{container_id, item_code?, qty, location}]}`. 틀린 행이 있으면 422 `{detail:{errors:[{row, container_id, reason}]}}` |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |
 | `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign` |
@@ -265,6 +295,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/robots`, `/robots/{id}`, `/robots/stream` | GET, GET, WebSocket | 플릿 상태와 변경 스트림 |
 | `/robots/{id}/init-position` | POST | 위치 힌트 |
 | `/robots/{id}/pause`, `/resume`, `/reset-error` | POST | 로봇 즉시 명령 |
+| `/robots/{id}/actions` | POST | 로봇 명령 API-065: `{action: PAUSE·RESUME·EMERGENCY_STOP·RELEASE_ESTOP·RESET_ERROR, reason?}` → 202. 비상정지·해제 ([운영 제어](../docs/operations.md#로봇-명령-api-api-065--비상정지해제-fr-u-13)) |
+| `/experiments/scenarios`, `/{id}`, `/validate` | GET, POST, PUT, DELETE | 실험 시나리오 YAML 검증·저장 (FR-A-18, ADMIN, [실험 시나리오](../docs/experiments.md)) |
 | `/sites/{site}/ops`, `/pause`, `/resume`, `/evacuation` | GET, POST | 현장 정지·대피 |
 | `/sites/{site}/charging`, `/charging/spots` | GET·PUT, GET | 자동 충전 정책 / 충전소·주차 지점 점유 |
 | `/sites/{site}/schedules` / `.../schedules/{id}` | GET·POST / PUT·DELETE | 프리셋 예약 실행 |
@@ -273,7 +305,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/kpi` | GET | 통계 |
 | `/alerts`, `/alerts/{id}/ack` | GET, POST | 알림 |
 | `/webhooks` / `/webhooks/{id}` | GET·POST / PUT·DELETE | 외부 통지 (admin) |
-| `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | GET, GET·POST, DELETE | API 키 (admin) |
+| `/auth/login`, `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | POST, GET, GET·POST, DELETE | 로그인 (`FMS_AUTH=1`)·API 키 (admin) |
+| `/users`, `/users/{id}`, `/users/{id}/password` | GET·POST, GET·PATCH·DELETE, POST | 계정 관리·비밀번호 초기화 (admin API 키) |
 | `/ai/status`, `/ai/models`, `/ai/datasets` | GET | AI 상태·모델·데이터셋 |
 | `/ai/models/reload`, `/activate`, `/rollback` | POST | 모델 재로드·활성화·롤백 (admin) |
 | `/ai/training-runs` | GET·POST·PATCH | 학습 실행과 epoch 진행 기록 |
@@ -337,7 +370,9 @@ sites/{site_id}/
 | `elevators.py`, `elevator_ctl.py`, `elevator_sim.py` | 승강기 연결·제어(임대 영속화·대기열)·시뮬레이션 |
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
 | `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
+| `inventory.py` | 자재·컨테이너 등록과 초기 배치 ([재고](#재고-자재컨테이너)) |
 | `auth.py` | API 키와 역할 |
+| `users.py`, `api/users.py` | `fms.db` 계정 CRUD, bcrypt 비밀번호와 관리자 권한 검사 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |
 | `api/`, `static/` | REST/WebSocket과 웹 UI |
 
@@ -357,5 +392,6 @@ sites/{site_id}/
 `task 85%`, `traffic 85%`, `assign 91%`, `battery 82%`, `ai_adapter 85%`다.
 
 맵별 동시 이동 대수 제한과 점유 존의 한 대씩 통과는 [교통 제어](../docs/traffic.md)를 따른다.
-전체 경로의 중앙 예약은 제공하지 않으며, 교착은 감지·알림하되 자동 해소 범위가 좁다.
+기본 ZONE은 점유 존을 사용하며, 별도 RESERVATION 전략은 로드맵 시간창과 연속 통행권을 사용한다.
+교착은 감지·알림하되 자동 해소 범위가 좁다.
 전체 제약과 해결 기록은 [알려진 문제](../docs/known-issues.md)에 모아 둔다.

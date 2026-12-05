@@ -5,6 +5,8 @@
 - 상태 알림: `tick()` 이 현재 상태로 조건을 다시 본다. 조건이 사라지면 스스로 닫힌다 (resolved).
   로봇 ERROR/EMERGENCY, LOST/STALE 지속, 배터리 critical, pending 장기화, 교착, 승강기 STALE·장애·확인 필요, 배송 차단.
 - 사건 알림: 이벤트가 열고, 운영자가 확인(ack)하면 닫힌다. 작업 실패, 마감 초과.
+- 비상정지 무응답: `expect_estop()` 으로 등록한 로봇이 2초 안에 EMERGENCY 를 보고하지 않으면 연다 (MSG-032).
+  운영자가 확인하거나, 나중에라도 EMERGENCY 보고가 오면 닫힌다.
 
 열림·해소·확인은 이벤트 로그에도 남긴다 (`alert.*`) — 실시간 스트림과 webhook 이 그걸 받는다.
 """
@@ -23,6 +25,7 @@ log = logging.getLogger("fms.alerts")
 
 OFFLINE_AFTER = 30.0      # LOST/STALE 이 이만큼 이어지면 알린다 (초)
 PENDING_AFTER = 600.0     # 게시판 작업이 이만큼 배정되지 않으면 알린다 (초)
+ESTOP_CONFIRM_SEC = 2.0   # 비상정지 명령 뒤 이 안에 EMERGENCY 보고가 없으면 알린다 (FR-U-13, MSG-032)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS alerts(
@@ -56,6 +59,8 @@ class AlertManager:
         self._clock = clock
         self._lock = threading.RLock()
         self._offline_since: dict[str, float] = {}
+        self._estop_wait: dict[str, dict] = {}      # robot_id -> {deadline, site_id, action_id}
+        self._estop_open: dict[str, str] = {}       # 열린 무응답 알림 key -> robot_id
         with events.db_lock:
             events.db.executescript(_SCHEMA)
             events.db.commit()
@@ -96,7 +101,7 @@ class AlertManager:
         return True
 
     def ack(self, alert_id: int, actor: str) -> Optional[dict]:
-        """확인. 사건 알림(작업 실패·마감 초과)은 확인하면 닫힌다. 상태 알림은 조건이 사라질 때 닫힌다."""
+        """확인. 사건 알림(작업 실패·마감 초과·비상정지 무응답)은 확인하면 닫힌다. 상태 알림은 조건이 사라질 때 닫힌다."""
         with self._lock, self.events.db_lock:
             row = self.events.db.execute("SELECT rule, key, resolved_at FROM alerts WHERE id = ?",
                                          (alert_id,)).fetchone()
@@ -105,7 +110,7 @@ class AlertManager:
             now = self._clock()
             self.events.db.execute("UPDATE alerts SET acked_by = ?, acked_at = ? WHERE id = ?",
                                    (actor, now, alert_id))
-            if row[0] in EVENT_RULES.values() and row[2] is None:
+            if (row[0] in EVENT_RULES.values() or row[0] == "estop_timeout") and row[2] is None:
                 self.events.db.execute("UPDATE alerts SET resolved_at = ? WHERE id = ?", (now, alert_id))
             self.events.db.commit()
         self.events.record("alert.acked", alert_id=alert_id, rule=row[0], key=row[1], actor=actor)
@@ -145,10 +150,54 @@ class AlertManager:
                   severity="error" if rule == "job_failed" else "warning",
                   job_id=job, robot_id=event["robot_id"])
 
+    # -- 비상정지 확인 (FR-U-13) ---------------------------------------------
+
+    def expect_estop(self, robot_id: str, *, site_id=None, action_id: str = "",
+                     timeout: float = ESTOP_CONFIRM_SEC) -> None:
+        """EMERGENCY_STOP 을 보냈다. timeout 안에 EMERGENCY 보고가 없으면 tick 이 알림을 연다."""
+        with self._lock:
+            self._estop_wait[robot_id] = {"deadline": self._clock() + timeout, "site_id": site_id,
+                                          "action_id": action_id}
+
+    def _check_estop(self, now: float) -> None:
+        fleet = self.coordinator._fleet
+
+        def stopped(robot_id: str) -> bool:
+            record = fleet.get(robot_id)
+            return bool(record and record.state and record.state.state == RobotState.EMERGENCY)
+
+        with self._lock:
+            waiting = list(self._estop_wait.items())
+            opened = list(self._estop_open.items())
+        for robot_id, wait in waiting:
+            if stopped(robot_id):
+                with self._lock:
+                    self._estop_wait.pop(robot_id, None)
+            elif now >= wait["deadline"]:
+                with self._lock:
+                    self._estop_wait.pop(robot_id, None)
+                key = f"estop_timeout:{robot_id}:{wait['action_id']}"
+                if self.open("estop_timeout", key,
+                             f"{robot_id}이(가) 비상정지 명령에 응답하지 않습니다. 현장을 확인해 주세요.",
+                             site_id=wait["site_id"], severity="error", robot_id=robot_id,
+                             action_id=wait["action_id"]) is not None:
+                    with self._lock:
+                        self._estop_open[key] = robot_id
+        still_open = self._open_keys() if opened else {}
+        for key, robot_id in opened:
+            if key not in still_open or stopped(robot_id):   # 확인(ack)됐거나 늦게라도 멈췄다
+                self.resolve(key)
+                with self._lock:
+                    self._estop_open.pop(key, None)
+
     # -- 상태 알림 (배정 루프, 1초) ------------------------------------------
 
     def tick(self) -> None:
         now = self._clock()
+        try:
+            self._check_estop(now)
+        except Exception:
+            log.exception("비상정지 확인 실패")
         try:
             wanted = self._evaluate(now)
         except Exception:

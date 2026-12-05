@@ -14,6 +14,12 @@
 --   mission·container 에 site_id 추가 : location 이름은 현장마다 따로라 현장 없이는 가리킬 수 없다.
 --   CREATE ... IF NOT EXISTS : 재시작 때마다 실행한다.
 --   관리자 시드 INSERT 제거 : 해시 자리 표시자('$2b$12$<설치 시 생성>')로는 로그인할 수 없다. 계정 생성은 사용자 관리 기능에서 한다.
+--   시각 컬럼(*_at, locked_until) DATETIME → REAL : UTC 기준 Unix epoch 초(소수 = 밀리초 이하). events.db 의 ts 와 같은 단위라
+--                            이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 기본값은 (julianday('now') - 2440587.5) * 86400.0
+--                            (unixepoch('subsec') 과 같은 값, sqlite 3.42 미만에서도 동작).
+--                            REST 응답의 *_at 은 기존 API(jobs·locations)처럼 ISO 8601 UTC 문자열로 바꿔 내보낸다 (appdb.iso).
+--   updated_at             : 행을 UPDATE 하면 트리거(trg_<테이블>_updated_at)가 현재 시각으로 바꾼다.
+--                            쓰는 쪽이 updated_at 을 직접 넣으면 그 값을 그대로 둔다.
 --
 -- 이 파일에 없는 v1.0 테이블:
 --   site           → sites/{site_id}/site.json
@@ -35,10 +41,10 @@ CREATE TABLE IF NOT EXISTS user (
   role                   TEXT NOT NULL CHECK (role IN ('ADMIN','OPERATOR','TRAINER')),
   is_active              INTEGER NOT NULL DEFAULT 1,
   fail_count             INTEGER NOT NULL DEFAULT 0,
-  locked_until           TEXT NULL,
-  last_login_at          TEXT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  locked_until           REAL NULL,
+  last_login_at          REAL NULL,
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  updated_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT uq_user_login_id UNIQUE (login_id)
 );
 
@@ -94,8 +100,8 @@ CREATE TABLE IF NOT EXISTS experiment_scenario (
   yaml_text              TEXT NOT NULL,
   yaml_sha256            CHAR(64) NOT NULL,
   created_by             INTEGER NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  updated_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT uq_experiment_scenario_name UNIQUE (name),
   CONSTRAINT fk_experiment_scenario_created_by FOREIGN KEY (created_by) REFERENCES user(user_id)
 );
@@ -110,8 +116,8 @@ CREATE TABLE IF NOT EXISTS experiment_run (
   cpu_max                REAL NULL,
   commits                TEXT NOT NULL,
   log_prefix             TEXT NULL,
-  started_at             TEXT NULL,
-  finished_at            TEXT NULL,
+  started_at             REAL NULL,
+  finished_at            REAL NULL,
   PRIMARY KEY (run_id),
   CONSTRAINT fk_experiment_run_scenario_id FOREIGN KEY (scenario_id) REFERENCES experiment_scenario(scenario_id)
 );
@@ -137,8 +143,8 @@ CREATE TABLE IF NOT EXISTS tuning_study (
   validation             TEXT NULL,
   applied_config_id      INTEGER NULL,
   created_by             INTEGER NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  updated_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT fk_tuning_study_scenario_id FOREIGN KEY (scenario_id) REFERENCES experiment_scenario(scenario_id),
   CONSTRAINT fk_tuning_study_created_by FOREIGN KEY (created_by) REFERENCES user(user_id)
 );
@@ -148,8 +154,8 @@ CREATE TABLE IF NOT EXISTS item (
   item_id                INTEGER PRIMARY KEY AUTOINCREMENT,
   item_code              TEXT NOT NULL,
   name                   TEXT NOT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  updated_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT uq_item_item_code UNIQUE (item_code)
 );
 
@@ -163,15 +169,15 @@ CREATE TABLE IF NOT EXISTS mission (
   item_id                INTEGER NULL,
   station_location_id    TEXT NOT NULL,
   priority               INTEGER NOT NULL DEFAULT 3,
-  due_at                 TEXT NULL,
+  due_at                 REAL NULL,
   status                 TEXT NOT NULL CHECK (status IN ('PENDING','IN_PROGRESS','ON_HOLD','COMPLETED','FAILED','CANCELED')),
   pending_reason         TEXT NULL CHECK (pending_reason IN ('NO_STOCK','NO_FREE_SLOT')),
   picks                  TEXT NULL,
   requested_by           INTEGER NULL,
   run_id                 TEXT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  started_at             TEXT NULL,
-  finished_at            TEXT NULL,
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  started_at             REAL NULL,
+  finished_at            REAL NULL,
   CONSTRAINT fk_mission_item_id FOREIGN KEY (item_id) REFERENCES item(item_id),
   CONSTRAINT fk_mission_requested_by FOREIGN KEY (requested_by) REFERENCES user(user_id),
   CONSTRAINT fk_mission_run_id FOREIGN KEY (run_id) REFERENCES experiment_run(run_id)
@@ -190,8 +196,8 @@ CREATE TABLE IF NOT EXISTS container (
   location_id            TEXT NULL,
   robot_id               TEXT NULL,
   reserved_mission_id    INTEGER NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  updated_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  updated_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   PRIMARY KEY (container_id),
   CONSTRAINT fk_container_item_id FOREIGN KEY (item_id) REFERENCES item(item_id),
   CONSTRAINT fk_container_reserved_mission_id FOREIGN KEY (reserved_mission_id) REFERENCES mission(mission_id),
@@ -204,7 +210,7 @@ CREATE INDEX IF NOT EXISTS idx_container_status ON container (status);
 CREATE TABLE IF NOT EXISTS job_dependency (
   job_id                 TEXT NOT NULL,
   pre_job_id             TEXT NOT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   PRIMARY KEY (job_id, pre_job_id),
   CONSTRAINT chk_dep_self CHECK (job_id <> pre_job_id)
 );
@@ -219,7 +225,7 @@ CREATE TABLE IF NOT EXISTS inventory_log (
   job_id                 TEXT NULL,
   user_id                INTEGER NULL,
   reason                 TEXT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT fk_inventory_log_container_id FOREIGN KEY (container_id) REFERENCES container(container_id),
   CONSTRAINT fk_inventory_log_user_id FOREIGN KEY (user_id) REFERENCES user(user_id)
 );
@@ -236,7 +242,7 @@ CREATE TABLE IF NOT EXISTS assignment_log (
   total                  REAL NOT NULL,
   rank_no                INTEGER NOT NULL,
   chosen                 INTEGER NOT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0)
 );
 CREATE INDEX IF NOT EXISTS idx_assign_job ON assignment_log (job_id, created_at);
 
@@ -251,7 +257,7 @@ CREATE TABLE IF NOT EXISTS order_log (
   released_count         INTEGER NOT NULL,
   reason                 TEXT NOT NULL CHECK (reason IN ('NEW','EXTEND','REPLAN','DETOUR','CANCEL')),
   payload                TEXT NOT NULL,
-  sent_at                TEXT NOT NULL
+  sent_at                REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_order_log_order_id ON order_log (order_id);
 
@@ -292,7 +298,7 @@ CREATE TABLE IF NOT EXISTS strategy_config (
   min_remaining_min      REAL NOT NULL DEFAULT 15,
   is_active              INTEGER NOT NULL,
   updated_by             INTEGER NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT fk_strategy_config_updated_by FOREIGN KEY (updated_by) REFERENCES user(user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_cfg_active ON strategy_config (site_id, is_active);
@@ -311,7 +317,7 @@ CREATE TABLE IF NOT EXISTS ai_dataset (
   gcs_uri                TEXT NOT NULL,
   sha256                 CHAR(64) NOT NULL,
   created_by             INTEGER NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   PRIMARY KEY (dataset_id),
   CONSTRAINT fk_ai_dataset_created_by FOREIGN KEY (created_by) REFERENCES user(user_id)
 );
@@ -330,10 +336,10 @@ CREATE TABLE IF NOT EXISTS ai_training_run (
   curve_uri              TEXT NULL,
   random_seed            INTEGER NOT NULL,
   error                  TEXT NULL,
-  last_report_at         TEXT NOT NULL,
+  last_report_at         REAL NOT NULL,
   started_by             INTEGER NULL,
-  started_at             TEXT NOT NULL,
-  finished_at            TEXT NULL,
+  started_at             REAL NOT NULL,
+  finished_at            REAL NULL,
   CONSTRAINT fk_ai_training_run_dataset_id FOREIGN KEY (dataset_id) REFERENCES ai_dataset(dataset_id),
   CONSTRAINT fk_ai_training_run_started_by FOREIGN KEY (started_by) REFERENCES user(user_id)
 );
@@ -356,8 +362,8 @@ CREATE TABLE IF NOT EXISTS ai_model (
   threshold              REAL NULL,
   status                 TEXT NOT NULL DEFAULT 'REGISTERED' CHECK (status IN ('REGISTERED','ACTIVE','RETIRED')),
   created_by             INTEGER NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
-  activated_at           TEXT NULL,
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
+  activated_at           REAL NULL,
   CONSTRAINT uq_ai_model_version UNIQUE (version),
   CONSTRAINT fk_ai_model_dataset_id FOREIGN KEY (dataset_id) REFERENCES ai_dataset(dataset_id),
   CONSTRAINT fk_ai_model_train_id FOREIGN KEY (train_id) REFERENCES ai_training_run(train_id),
@@ -376,7 +382,7 @@ CREATE TABLE IF NOT EXISTS ai_prediction_log (
   actual                 REAL NULL,
   is_fallback            INTEGER NOT NULL,
   run_id                 TEXT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT fk_ai_prediction_log_model_id FOREIGN KEY (model_id) REFERENCES ai_model(model_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ai_prediction_log_run_id ON ai_prediction_log (run_id);
@@ -391,6 +397,33 @@ CREATE TABLE IF NOT EXISTS copilot_log (
   evidence               TEXT NULL,
   latency_ms             INTEGER NULL,
   error                  TEXT NULL,
-  created_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+  created_at             REAL NOT NULL DEFAULT ((julianday('now') - 2440587.5) * 86400.0),
   CONSTRAINT fk_copilot_log_user_id FOREIGN KEY (user_id) REFERENCES user(user_id)
 );
+
+-- updated_at 자동 갱신 (UPDATE 문이 updated_at 을 바꾸지 않았을 때만. recursive_triggers 가 꺼져 있어 다시 불리지 않는다)
+CREATE TRIGGER IF NOT EXISTS trg_user_updated_at AFTER UPDATE ON "user"
+FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+  UPDATE "user" SET updated_at = ((julianday('now') - 2440587.5) * 86400.0) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_experiment_scenario_updated_at AFTER UPDATE ON experiment_scenario
+FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+  UPDATE experiment_scenario SET updated_at = ((julianday('now') - 2440587.5) * 86400.0) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_tuning_study_updated_at AFTER UPDATE ON tuning_study
+FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+  UPDATE tuning_study SET updated_at = ((julianday('now') - 2440587.5) * 86400.0) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_item_updated_at AFTER UPDATE ON item
+FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+  UPDATE item SET updated_at = ((julianday('now') - 2440587.5) * 86400.0) WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_container_updated_at AFTER UPDATE ON container
+FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+  UPDATE container SET updated_at = ((julianday('now') - 2440587.5) * 86400.0) WHERE rowid = NEW.rowid;
+END;

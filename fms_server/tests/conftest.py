@@ -12,3 +12,11 @@ import tempfile
 
 os.environ.setdefault("FMS_MQTT_PORT", "18859")
 os.environ.setdefault("FMS_DATA_ROOT", tempfile.mkdtemp(prefix="fms_test_"))
+
+# macOS: torch 와 lightgbm 이 각자 libomp 를 싣는다. torch 가 먼저 올라온 뒤 lightgbm 이 학습하면
+# OpenMP 충돌로 segfault 가 난다 (test_ai_anomaly_lstm → test_ai_training_pipeline 순서).
+# lightgbm 을 먼저 import 해 두면 같은 프로세스에서 둘 다 돈다. 설치돼 있지 않으면 건너뛴다.
+try:
+    import lightgbm  # noqa: F401
+except ImportError:
+    pass

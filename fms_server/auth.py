@@ -3,6 +3,7 @@
 `FMS_AUTH=1` 일 때만 켜진다 (기본 꺼짐 — 개발·테스트는 그대로 동작).
 
 - `{data_root}/auth.json`: `{"keys": [{name, hash, role, created_at}]}`. 키 원문은 저장하지 않는다 (sha256).
+- 사용자 액세스 토큰도 해시로 저장하며 발급 후 8시간 동안 유효하다.
 - 역할: `viewer`(조회) < `operator`(운영 조작) < `admin`(키·webhook·현장 삭제).
 - 켜져 있는데 키가 하나도 없으면 시작할 때 admin 키를 만든다. `FMS_ADMIN_KEY` 가 있으면 그 값을 쓰고,
   없으면 무작위 키를 만들어 로그에 **한 번** 찍는다.
@@ -30,13 +31,16 @@ log = logging.getLogger("fms.auth")
 
 AUTH_FILE = "auth.json"
 ROLES = ("viewer", "operator", "admin")
-_OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth/me")
+ACCESS_TOKEN_TTL_SECONDS = 8 * 60 * 60
+_LOGIN_PATH = "/api/v1/auth/login"
+_OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth/me", _LOGIN_PATH)
 _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
-_ADMIN_PREFIXES = (
-    "/api/v1/auth/keys", "/api/v1/webhooks",
-    "/api/v1/ai/reload", "/api/v1/ai/models",
-)
+_USER_ADMIN_PREFIX = "/api/v1/users"
+_ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX,
+                   "/api/v1/experiments",                     # 실험 = 관리자 (FR-A-18)
+                   "/api/v1/ai/reload", "/api/v1/ai/models")
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
+_USER_ROLE_TO_API_ROLE = {"ADMIN": "admin", "OPERATOR": "operator", "TRAINER": "viewer"}
 
 
 class AuthError(ValueError):
@@ -47,21 +51,40 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
+def _now_epoch() -> int:
+    return int(time.time())
+
+
 class AuthStore:
     def __init__(self, data_root) -> None:
         self.path = Path(data_root) / AUTH_FILE
         self._lock = threading.RLock()
         self._keys: list[dict] = []
+        self._access_tokens: list[dict] = []
         if self.path.is_file():
             try:
-                self._keys = list(json.loads(self.path.read_text(encoding="utf-8")).get("keys") or [])
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                self._keys = list(data.get("keys") or [])
+                self._access_tokens = [
+                    entry
+                    for entry in list(data.get("access_tokens") or [])
+                    if isinstance(entry, dict)
+                ]
             except (ValueError, OSError, AttributeError):
                 log.exception("auth.json 을 읽을 수 없다 — 키 없이 시작")
 
     def _write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"keys": self._keys}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.write_text(
+            json.dumps(
+                {"keys": self._keys, "access_tokens": self._access_tokens},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         tmp.replace(self.path)
         try:
             self.path.chmod(0o600)
@@ -101,11 +124,53 @@ class AuthStore:
 
     def verify(self, key: str) -> Optional[dict]:
         digest = _hash(key)
+        now = _now_epoch()
         with self._lock:
             for entry in self._keys:
                 if hmac.compare_digest(entry["hash"], digest):
                     return {"name": entry["name"], "role": entry["role"]}
-        return None
+            active_tokens = []
+            identity = None
+            for entry in self._access_tokens:
+                if not isinstance(entry, dict):
+                    continue
+                expires_at = entry.get("expires_at")
+                user_id = entry.get("user_id")
+                token_hash = entry.get("hash")
+                if type(expires_at) is not int or type(user_id) is not int or not isinstance(token_hash, str):
+                    continue
+                if expires_at <= now:
+                    continue
+                active_tokens.append(entry)
+                if hmac.compare_digest(token_hash, digest):
+                    identity = {"user_id": user_id}
+            if len(active_tokens) != len(self._access_tokens):
+                self._access_tokens = active_tokens
+                self._write()
+            return identity
+
+    def issue_access_token(self, user_id: int) -> str:
+        if type(user_id) is not int or user_id < 1:
+            raise ValueError("사용자 ID는 양의 정수여야 한다")
+        token = secrets.token_urlsafe(32)
+        now = _now_epoch()
+        with self._lock:
+            self._access_tokens = [
+                entry
+                for entry in self._access_tokens
+                if isinstance(entry, dict)
+                and type(entry.get("expires_at")) is int
+                and entry["expires_at"] > now
+            ]
+            self._access_tokens.append(
+                {
+                    "hash": _hash(token),
+                    "user_id": user_id,
+                    "expires_at": now + ACCESS_TOKEN_TTL_SECONDS,
+                }
+            )
+            self._write()
+        return token
 
     def bootstrap(self, admin_key: str = "") -> None:
         """인증이 켜져 있는데 admin 키가 없으면 하나 만든다."""
@@ -140,18 +205,44 @@ def _token(conn: HTTPConnection) -> str:
     return conn.query_params.get("api_key", "")
 
 
+def resolve_identity(conn: HTTPConnection) -> Optional[dict]:
+    token = _token(conn)
+    if not token:
+        return None
+    identity = conn.app.state.auth.verify(token)
+    if identity is None or "user_id" not in identity:
+        return identity
+
+    from fms_server.users import UserNotFound, UserStore
+
+    try:
+        user = UserStore(conn.app.state.db).get(identity["user_id"])
+    except UserNotFound:
+        return None
+    if not user["is_active"]:
+        return None
+    return {
+        "name": user["login_id"],
+        "role": _USER_ROLE_TO_API_ROLE[user["role"]],
+        "user_id": user["user_id"],
+    }
+
+
 def authorize(conn: HTTPConnection) -> None:
     """라우터마다 거는 dependency. REST 와 WebSocket 을 같이 본다."""
     app = conn.app
     settings = app.state.settings
-    if not getattr(settings, "auth", False):
-        return
     path = conn.url.path
+    if not getattr(settings, "auth", False):
+        if path == _LOGIN_PATH:
+            raise HTTPException(503, "로그인 API를 쓰려면 FMS_AUTH=1 이어야 한다")
+        if path == _USER_ADMIN_PREFIX or path.startswith(_USER_ADMIN_PREFIX + "/"):
+            raise HTTPException(503, "사용자 관리 API를 쓰려면 FMS_AUTH=1 이어야 한다")
+        return
     if path in _OPEN_PATHS or path.startswith("/static"):
         return
     method = conn.scope.get("method", "GET")
-    store: AuthStore = app.state.auth
-    identity = store.verify(_token(conn)) if _token(conn) else None
+    identity = resolve_identity(conn)
     if method == "GET" and _BUNDLE.match(path):
         robot_token = getattr(settings, "robot_token", "")
         if not robot_token or hmac.compare_digest(conn.query_params.get("token", ""), robot_token) or identity:
