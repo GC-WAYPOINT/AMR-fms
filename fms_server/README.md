@@ -32,7 +32,15 @@
 
 ## 신규 React 기본 화면
 
-기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있으며, 기능 화면이 추가되기 전까지 기본 안내 화면만 표시한다.
+기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다.
+
+| 경로 | 화면 |
+|---|---|
+| `/react/#/ai/policy` | 현장별 배정 정책 가중치 조회·직접 적용·튜닝 seed 기반 추천값 계산 |
+| `/react/#/ai/models` | 모델 버전별 데이터셋·하이퍼파라미터·지표·학습 곡선 비교 |
+| `/react/#/ai/training` | 학습 실행 진행·결과 조회와 멈춘 실행 정리 |
+| `/react/#/ai/datasets` | 데이터셋 원천 실행·seed 분할·샘플 수·특징 목록 조회 |
+| `/react/#/experiments/compare` | `ai.experiment_report`의 `summary.json` 표·그래프 비교 |
 빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
 
 ```bash
@@ -42,6 +50,8 @@ npm run build
 ```
 
 빌드 결과는 `frontend/dist/`에 생성되고, 실행 중인 FastAPI 서버가 `/react/`에서 이를 제공한다. 빌드 전에도 FMS와 기존 관제 화면은 정상 실행된다. 프런트엔드 개발 서버는 `npm run dev`로 실행하며 `http://127.0.0.1:5173/react/`에서 확인한다.
+
+프런트엔드의 순수 데이터 변환 시험은 `npm test`, 배포 빌드 검증은 `npm run build`로 실행한다.
 
 | 환경변수 | 기본값 | 의미 |
 |---|---|---|
