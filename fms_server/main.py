@@ -52,6 +52,8 @@ from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
 from fms_server.api.inventory import router as inventory_router
+from fms_server.api.missions import router as missions_router
+from fms_server.api.config import router as config_router
 from fms_server.api.experiments import router as experiments_router
 from fms_server.api.training import router as training_router
 from fms_server.api.ai_management import router as ai_management_router
@@ -66,6 +68,8 @@ from fms_server.scheduler import ScheduleStore, Scheduler
 from fms_server.events import EventLog
 from fms_server.appdb import AppDb
 from fms_server.missions import MissionPlanner
+from fms_server.assignment_log import AssignmentLog, recorder as assignment_recorder
+from fms_server.strategy_config import StrategyConfig
 from fms_server.robot_events import RobotEventRecorder
 from fms_server.training import TrainingRunStore
 from fms_server.dataset_catalog import DatasetCatalog
@@ -147,7 +151,17 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     webhooks = WebhookManager(events, settings.data_root)
     event_stream = EventStream(events)
     allocator.ticks.append(("alerts", alerts.tick))
-    missions = MissionPlanner(appdb, registry, jobs, fleet, job_coordinator.lock)   # 미션 분해 (FR-S-18)
+    missions = MissionPlanner(appdb, registry, jobs, fleet, job_coordinator.lock, events=events)   # 미션 분해 (FR-S-18)
+    job_coordinator.command_listeners.append(missions.on_command_done)   # 재고 추적 (FR-S-19)
+    job_coordinator.finish_listeners.append(missions.on_job_finished)    # 미션 완료·보류
+    missions.cancel_job = job_coordinator.cancel                         # 미션 취소 (FR-U-11)
+    job_coordinator.assignment_recorders.append(assignment_recorder(AssignmentLog(appdb)))   # 배정 근거 (FR-S-25)
+    strategy_config = StrategyConfig(appdb)   # 운영 규칙 (FR-A-23)
+    job_coordinator.dependency_policy = missions.dependency_policy = strategy_config.predecessor_policy
+    missions.retry_sec = lambda: min((strategy_config.dispatch(s.site_id)["pending_retry_sec"]
+                                      for s in registry.list_sites()), default=10)
+    app.state.strategy_config = strategy_config
+    job_coordinator.allocation_strategy = strategy_config.allocation   # 할당 전략 GREEDY/COST (FR-S-04)
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions
     allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))
@@ -239,6 +253,8 @@ app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
+app.include_router(missions_router, dependencies=_AUTH)
+app.include_router(config_router, dependencies=_AUTH)
 app.include_router(experiments_router, dependencies=_AUTH)
 app.include_router(training_router, dependencies=_AUTH)
 app.include_router(ai_management_router, dependencies=_AUTH)

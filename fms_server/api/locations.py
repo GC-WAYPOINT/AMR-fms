@@ -136,7 +136,7 @@ def _update_with_references(request, site_id, store, old_name, body):
                 presets._write(site_id, rows)
             changed_jobs = False
             for job in jobs.list(site_id):
-                if job.status.value != 'pending' or job.resolved_steps:
+                if job.status.value not in ('pending', 'blocked') or job.resolved_steps:
                     continue
                 for command in job.commands:
                     if command.target == old_name:
