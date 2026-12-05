@@ -77,9 +77,13 @@ def test_second_robot_waits_at_wait_point_until_location_frees(station):
 
 def test_idle_robot_on_location_is_asked_to_move_aside(station):
     e = station
-    e['report']('R2', 8, 5.3)                                                   # 작업 없이 S 위에 서 있다
+    e['report']('R2', 8, 5.3, velocity=0.6)                                     # 지나가는 중이면 막지 않는다
     a = go(e, 'R1')
-    assert released(a) == [True, False]
+    assert released(a) == [True, True]
+    finish(e, a)
+    e['report']('R2', 8, 5.3)                                                   # 작업 없이 S 위에 서 있다
+    b = go(e, 'R3')
+    assert released(b) == [True, False] and b.traffic['blocked_by'] == 'R2'
     assert ('hq', 'R2') in e['coord'].traffic.aside_requests
 
 

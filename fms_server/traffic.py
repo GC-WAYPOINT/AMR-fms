@@ -36,7 +36,8 @@ BEFORE_WAIT = ("대기 node 사용 중", "대기 node 주변 확인 대기")
 GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 PASS_THROUGH_DISTANCE = 1.5  # m. 줄 맨 앞 로봇이 대기 node 에 이만큼 가까워지면 서지 않고 존에 들어가게 허가한다
 STATION_MATCH_M = 0.05      # 오더 node 와 location 좌표가 이만큼 가까우면 그 location 으로 가는 node (FR-S-24)
-STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 서 있으면 사용 중으로 본다
+STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 멈춰 서 있으면 사용 중으로 본다
+STATION_MOVING_V = 0.05     # 이 속도(m/s) 이상이면 지나가는 로봇으로 본다
 STOP_CLEARANCE = 0.12  # 도착 허용 오차를 포함해 임시 정차 위치가 경계 밖에 있도록 한다.
 
 
@@ -1634,7 +1635,7 @@ class TrafficController:
 
     # -- location 대기 지점 · 동시 접근 (FR-S-24) ------------------------------------
     # 대기 지점(wait_point)이 지정된 location 으로 가는 오더는 그 location node 바로 앞에 대기 지점 node 를 넣는다.
-    # 그 location 을 다른 작업이 쓰고 있거나(임대) 다른 로봇이 서 있으면 대기 지점까지만 허가한다.
+    # 그 location 을 다른 작업이 쓰고 있거나(임대) 다른 로봇이 멈춰 서 있으면 대기 지점까지만 허가한다.
     # 임대는 로봇이 그 location node 를 지나면(last_node_sequence_id 가 더 크면) 또는 작업이 끝나면 푼다.
     # 서 있는 로봇이 작업 없는 로봇이면 비켜 달라고 요청한다 (유휴 대기 위치 복귀, battery.move_aside).
 
@@ -1684,8 +1685,7 @@ class TrafficController:
                 owner = leases.get(f'zone:{t["map"]}:{c["zone"]}')
                 if not (owner and owner.get("job") == job.job_id):
                     return None, None
-            pose = Pose(x=st["pose"]["x"], y=st["pose"]["y"], theta=0.0)
-            standing = self._standing_on(job, pose, STATION_CLEAR_M)
+            standing = self._stopped_near(job, st["pose"]["x"], st["pose"]["y"], STATION_CLEAR_M)
             if lease is None and standing is None:
                 self.station_leases[key] = {"job": job.job_id, "robot": job.robot_id, "at": time.time(),
                                             "site_id": job.site_id, "location": st["location"]}
@@ -1703,6 +1703,17 @@ class TrafficController:
                                 "at_wait" if at_wait else "approach")
         t.pop("location_wait", None)
         return None, None
+
+    def _stopped_near(self, job, x, y, margin):
+        """location 위에 멈춰 선 다른 로봇 (지나가는 로봇은 곧 비키므로 보지 않는다). 작업 없는 로봇이면 비켜 달라고 요청한다."""
+        for r in self._peers(job):
+            if r is None or r.state is None or abs(r.state.velocity) >= STATION_MOVING_V:
+                continue
+            if math.hypot(r.state.pose.x - x, r.state.pose.y - y) < margin:
+                if r.available_for_job(self.fleet.stale_after):
+                    self.aside_requests.add((job.site_id, r.robot_id))
+                return r.robot_id
+        return None
 
     def _clear_or_station_wait(self, job, station_wait):
         if station_wait is None:
