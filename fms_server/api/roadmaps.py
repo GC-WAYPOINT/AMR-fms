@@ -125,6 +125,33 @@ def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
         raise _error(exc) from None
 
 
+@router.post('/validate')
+def validate_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
+    """저장 없이 연결성과 주행 영역을 검사한다. 권한·버전 검사는 저장과 같다."""
+    _admin(request)
+    try:
+        store, version = _context(request, site_id, map_id, body.map_version)
+        errors = []
+        model = store.load_map_model(map_id, version)
+        if body.map_id != map_id:
+            errors.append('경로의 map_id와 그래프 map_id가 다릅니다.')
+        try:
+            validate_geometry(body, model)
+        except RoadmapError as exc:
+            errors.append(str(exc))
+        positions = {n.node_id:model.world_to_pixel(n.x,n.y) for n in body.nodes}
+        locations = [l for l in request.app.state.sites.location_store(site_id).list() if l.map_id==map_id]
+        for loc in locations:
+            if positions.get(body.locations.get(loc.name)) != model.world_to_pixel(loc.x,loc.y):
+                errors.append(f'목적지 연결을 확인하세요: {loc.name}')
+        if set(body.locations)-{l.name for l in locations}:
+            errors.append('삭제되거나 다른 맵의 목적지가 그래프에 남아 있습니다.')
+        _context(request,site_id,map_id,version)
+        return {'valid':not errors,'errors':errors,'components':[sorted(c) for c in components(body)]}
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None
+
+
 @router.post('/plan')
 def plan_roadmap(site_id: str, map_id: str, body: PlanRequest, request: Request):
     """경로 계산만 수행한다. 예약 확보나 MQTT 명령 발행은 하지 않는다."""

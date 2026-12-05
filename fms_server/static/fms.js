@@ -311,6 +311,7 @@ function renderMaps() {
       showPage('map',{site:site.site_id,map:m.map_id});
     }),button('다운로드',()=>downloadMap(m,base)),
        button('로드맵 생성·저장',()=>window.fmsRoadmap.generate(base,m)),
+       button('로드맵 수동 편집',()=>window.fmsRoadmapEditor.open(base,m)),
        button('로드맵 경로 전환',()=>window.fmsRoadmap.toggle(base,m))]]);
     }
   }
