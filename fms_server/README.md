@@ -15,7 +15,7 @@
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
-기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`, ADMIN 전용 계정 관리는 `/react/#/users`에서 제공한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
+기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`이고, ADMIN 전용으로 계정 관리 `/react/#/users`, 실험 시나리오 `/react/#/admin/experiments/scenarios`([실험 시나리오](../docs/experiments.md)), 장애 주입 `/react/#/admin/faults`([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22))를 제공한다. 사용자 관리 API 를 쓰려면 `FMS_AUTH=1` 이어야 한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
 실행에 다른 리포를 가져올 필요는 없다.
 
 ## 실행과 설정
@@ -32,7 +32,7 @@
 
 ## 신규 React 기본 화면
 
-기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있으며, 기능 화면이 추가되기 전까지 기본 안내 화면만 표시한다.
+기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. 관리자 화면 목록은 `frontend/src/App.jsx` 의 `ADMIN_PAGES` 한 곳에 있다 (경로 → 화면, 상단 메뉴도 여기서 만든다).
 빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
 
 ```bash
