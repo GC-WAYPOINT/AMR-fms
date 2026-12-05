@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import LoginPage from './LoginPage.jsx'
 import UsersPage from './UsersPage.jsx'
 import FaultsPage from './FaultsPage.jsx'
+import ScenariosPage from './ScenariosPage.jsx'
 import { clearSession, getStoredUser, storeSession } from './api.js'
 import './App.css'
 
@@ -48,6 +49,7 @@ function App() {
 // 관리자 화면 (경로 → 화면). 관리자가 아니면 홈으로 보인다.
 const ADMIN_PAGES = {
   '/users': { label: '사용자 관리', page: UsersPage },
+  '/admin/experiments/scenarios': { label: '실험 시나리오', page: ScenariosPage },
   '/admin/faults': { label: '장애 주입', page: FaultsPage },
 }
 

@@ -97,15 +97,16 @@
   color: var(--muted);
 }
 
+/* 페이지 폭(1120px)에서 폼과 YAML 을 나란히 두면 좁아서 위아래로 쌓는다 */
 .scenario-editor {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 
 .yaml-editor {
   width: 100%;
-  min-height: 440px;
+  min-height: 360px;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -143,4 +144,12 @@
   .scenario-editor {
     grid-template-columns: 1fr;
   }
+}
+
+.scenario-layout > .panel {
+  padding: clamp(1rem, 2.4vw, 1.4rem);
+}
+
+.scenario-layout > .panel h2 {
+  margin: 0 0 0.75rem;
 }
