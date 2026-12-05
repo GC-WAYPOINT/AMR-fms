@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import LoginPage from './LoginPage.jsx'
 import UsersPage from './UsersPage.jsx'
+import FaultsPage from './FaultsPage.jsx'
 import { clearSession, getStoredUser, storeSession } from './api.js'
 import './App.css'
 
@@ -39,11 +40,24 @@ function App() {
 
   return (
     <Shell user={user} onLogout={onLogout}>
-      {route === '/users' && user?.role === 'ADMIN'
-        ? <UsersPage />
-        : <HomePage user={user} />}
+      <Page route={route} user={user} />
     </Shell>
   )
+}
+
+// 관리자 화면 (경로 → 화면). 관리자가 아니면 홈으로 보인다.
+const ADMIN_PAGES = {
+  '/users': { label: '사용자 관리', page: UsersPage },
+  '/admin/faults': { label: '장애 주입', page: FaultsPage },
+}
+
+function Page({ route, user }) {
+  const admin = ADMIN_PAGES[route]
+  if (admin && user?.role === 'ADMIN') {
+    const Component = admin.page
+    return <Component />
+  }
+  return <HomePage user={user} />
 }
 
 function Shell({ user, onLogout, children }) {
@@ -58,11 +72,11 @@ function Shell({ user, onLogout, children }) {
         </a>
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
-          {isAdmin && (
-            <a href="#/users" aria-current={currentRoute() === '/users' ? 'page' : undefined}>
-              사용자 관리
+          {isAdmin && Object.entries(ADMIN_PAGES).map(([path, item]) => (
+            <a key={path} href={`#${path}`} aria-current={currentRoute() === path ? 'page' : undefined}>
+              {item.label}
             </a>
-          )}
+          ))}
         </nav>
         <div className="account-menu">
           <span className="account-name">{user?.name || user?.login_id}</span>
