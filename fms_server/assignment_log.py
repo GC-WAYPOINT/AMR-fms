@@ -61,6 +61,7 @@ class AssignmentLog:
 
 def recorder(store: AssignmentLog, trigger: Optional[str] = None):
     """JobCoordinator.assignment_recorders 에 거는 함수."""
-    def _record(job, robot_id, ranked, terms, strategy=STRATEGY):
-        store.record(job, robot_id, list(ranked), terms, strategy=strategy, trigger=trigger or "ASSIGN")
+    def _record(job, robot_id, ranked, terms, strategy=STRATEGY, trigger_kind=None):
+        store.record(job, robot_id, list(ranked), terms, strategy=strategy,
+                     trigger=trigger_kind or trigger or "ASSIGN")
     return _record

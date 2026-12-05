@@ -261,9 +261,11 @@ UUID 도입 전의 맵(관리자 id 폴더)은 **FMS 서버를 끄고** 리포 �
 - 자동 충전·대기 위치 복귀·칸 내 복구는 FMS 가 만드는 시스템 작업(`system`)이다. 게시판에서는 접혀 있다.
 
 ```text
-(blocked →) pending → assigned → working → success / failed
+(blocked →) pending (⇄ planned) → assigned → working → success / failed
                              취소 요청 → canceling → canceled
 ```
+
+- `planned`(사전 배정, FR-S-21): COST·OPT 전략이고 운영 규칙 `preassign` 이 켜졌을 때, 비는 로봇이 없어 남은 작업을 작업 중인 로봇에 미리 정한 상태다 (`planned_robot`, 로봇당 1건, 오더는 아직 없음). 그 로봇이 비면 바로 오더를 보낸다. 재배치·로봇 장애 때 pending 으로 돌아간다 ([설명](../docs/architecture.md)). 취소할 수 있고 우선순위 변경은 pending 만 된다.
 
 #### 선후관계 (FR-S-20)
 
