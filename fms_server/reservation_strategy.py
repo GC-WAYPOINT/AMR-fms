@@ -334,8 +334,10 @@ class ReservationStrategy:
                         slot = min(matches,key=lambda s:s.expected_enter)
                         node['reserved_window'] = {'enter':slot.enter,'exit':slot.exit}
             jobs.append(job)
-        for job in jobs:
-            self.traffic.jobs.save(job)
+        if jobs:
+            # get()은 저장소의 동일 Job 객체를 돌려준다. 같은 현장의 모든 변경은
+            # 이미 반영됐으므로 현장 JSON 전체를 한 번만 기록한다.
+            self.traffic.jobs.save(jobs[0])
 
     def _advance(self, job, plan, record):
         if not plan.lookahead_nodes or not self.traffic.fresh(record) or not job.order_snapshot:
@@ -377,15 +379,20 @@ class ReservationStrategy:
             expected_at = self._expected_at(plan,order,sequence)
         plan = self.table.progress(plan.order_id,sequence,state.timestamp,cleared,expected_at=expected_at)
         delay = self._delay_seconds(plan,order,state,sequence)
-        if delay > .5 or job.traffic.get('reschedule_error'):
+        now = time.time()
+        recalculate = (now >= job.traffic.get('reschedule_retry_at',0.) if job.traffic.get('reschedule_error')
+                       else delay > .5 and now-plan.rescheduled_at >= 1.)
+        if recalculate:
             try:
-                plans = self.table.delay(plan.order_id,max(delay,1e-6),now=time.time())
+                plans = self.table.delay(plan.order_id,max(delay,1e-6),now=now)
                 job.traffic.pop('reschedule_error',None)
+                job.traffic.pop('reschedule_retry_at',None)
                 self._save_retimed(plans)
             except ReservationError as exc:
                 # 기존 사용권을 철회하지 않는다. 다음 유효 State에서 다시 계산하기
                 # 전까지 추가 허가를 막되 이미 발행한 허가는 유지한다.
                 job.traffic['reschedule_error'] = str(exc)
+                job.traffic['reschedule_retry_at'] = now+1.
                 job.traffic['reservation'] = plan.snapshot()
                 self.traffic.jobs.save(job)
             return

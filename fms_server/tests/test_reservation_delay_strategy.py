@@ -132,13 +132,18 @@ def test_failed_recalculation_keeps_permissions_and_blocks_extension_until_retry
     job,initial=dispatch(e)
     strategy=e['coord'].traffic.reservations
     original=strategy.table.delay
+    attempts=[]
     def failure(*args,**kwargs):
+        attempts.append(args)
         raise ReservationError('시간표 확인 필요')
     monkeypatch.setattr(strategy.table,'delay',failure)
     before=plan(e,job)
     at=delayed_report(e,job,monkeypatch)
     assert job.traffic['reschedule_error'] and plan(e,job).slots==before.slots
     assert latest(job).model_dump()==initial.model_dump()
+    for timestamp in (at+.2,at+.6):
+        delayed_report(e,job,monkeypatch,at=timestamp)
+    assert len(attempts)==1
     monkeypatch.setattr(strategy.table,'delay',original)
     delayed_report(e,job,monkeypatch,at=at+1)
     assert 'reschedule_error' not in job.traffic
@@ -242,3 +247,26 @@ def test_inserted_zone_gate_without_graph_node_can_still_recalculate_a_pause(env
     after=plan(e,job)
     assert after.reschedule_count==1 and after.progress_expected_at>0
     assert after.grant_end==before.grant_end
+
+
+def test_related_jobs_are_persisted_once_per_site_and_delay_updates_are_rate_limited(env,monkeypatch):
+    e=env
+    enable(e)
+    first,order=dispatch(e)
+    waiting,_=dispatch(e,'R2','west')
+    e['report']('R1',order.nodes[0].position.x,order.nodes[0].position.y,order=order,node=0)
+    writes=[]
+    original=e['jobs'].save
+    def save(job):
+        writes.append(job.job_id)
+        original(job)
+    monkeypatch.setattr(e['jobs'],'save',save)
+    at=delayed_report(e,first,monkeypatch,paused=True)
+    assert len(writes)==1
+    assert plan(e,first).reschedule_count==plan(e,waiting).reschedule_count==1
+    before=plan(e,first)
+    for timestamp in (at+.6,at+.8):
+        delayed_report(e,first,monkeypatch,at=timestamp,paused=True)
+    assert plan(e,first).slots==before.slots and len(writes)==1
+    delayed_report(e,first,monkeypatch,at=at+1.1,paused=True)
+    assert plan(e,first).reschedule_count==2 and len(writes)==2
