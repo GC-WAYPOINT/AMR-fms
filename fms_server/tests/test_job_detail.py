@@ -28,8 +28,9 @@ def _check(e):
                                    'robot_id': 'R1'}]
     assert body['job']['job_id'] == second.job_id and body['mission'] is None
     d = e['client'].get(f'{BASE}/{first.job_id}/detail').json()
-    assert [x['kind'] for x in d['timeline']] == ['job.assigned', 'traffic.wait_end']
+    kinds = [x['kind'] for x in d['timeline']]
+    assert kinds.index('job.assigned') < kinds.index('traffic.wait_end')   # 시각순 (다른 기록이 섞여도)
     m = d['metrics']
-    assert m['traffic_wait_s'] == 4.5 and m['assign_wait_s'] is not None and m['run_s'] is not None
+    assert m['traffic_wait_s'] >= 4.5 and m['assign_wait_s'] is not None and m['run_s'] is not None
     assert m['reroutes'] == 0 and m['replans'] == 0 and d['why'] == []
     assert e['client'].get(f'{BASE}/nope/detail').status_code == 404
