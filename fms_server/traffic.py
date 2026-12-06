@@ -921,6 +921,11 @@ class TrafficController:
         zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
         options = self.options(job.site_id, map_id)
         reservation_mode = options['traffic_control'] == 'RESERVATION'
+        # FR-S-24 (RESERVATION): 시공간 예약은 로드맵 경로의 node 를 직접 예약하므로, 대기 지점 node 를 로드맵 확장 전에
+        # 명령 node 사이에 넣어 경로가 대기 지점을 지나게 한다. ZONE 은 아래 반복문에서 넣는다.
+        reserve_stations, command_of = [], None
+        if reservation_mode:
+            order, reserve_stations, command_of = self._reservation_station_waits(job, map_id, order)
         original_order = order
         from fms_server.roadmap_jobs import prepare as prepare_roadmap
         from fms_server.roadmaps import RoadmapError
@@ -931,9 +936,9 @@ class TrafficController:
             raise TrafficError(str(exc)) from None
         if reservation_mode and roadmap is None:
             raise TrafficError('RESERVATION에는 저장된 로드맵과 use_for_jobs=true가 필요합니다.')
-        # FR-S-24: 대기 지점이 있는 location 으로 가는 node. RESERVATION 은 시공간 예약이 node 를 직접 다뤄 아직 넣지 않는다.
+        # FR-S-24: 대기 지점이 있는 location 으로 가는 node. RESERVATION 은 위 _reservation_station_waits 가 이미 넣었다.
         gated = {} if reservation_mode else self._station_gates(job, map_id, order)
-        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None and not gated:
+        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None and not gated and not reserve_stations:
             job.traffic = {}
             return order
         record = self.fleet.get(job.robot_id)
@@ -1020,7 +1025,11 @@ class TrafficController:
             elif roadmap is None:
                 sources[n.node_id] = original.sequence_id - detour_shift
             elif original.sequence_id in roadmap['sources']:
-                sources[n.node_id] = roadmap['sources'][original.sequence_id]
+                src = roadmap['sources'][original.sequence_id]
+                if command_of is not None:
+                    src = command_of.get(src)   # 대기 지점 node 는 명령이 아니다
+                if src is not None:
+                    sources[n.node_id] = src
             nodes.append(n)
             previous = next_start
         job.traffic = {"map": self.key(job.site_id, map_id), "map_id": map_id,
@@ -1028,6 +1037,13 @@ class TrafficController:
                        "sources": sources, "waiting": "층별 이동 허가 대기",
                        "route_policy": self.options(job.site_id, map_id)["route_policy"],
                        "route_forecast": route_forecast}
+        if reserve_stations:
+            seq_of = {n.node_id: n.sequence_id for n in nodes}
+            for draft in reserve_stations:
+                st = {k: v for k, v in draft.items() if k not in ("wait_id", "node_id")}
+                st["wait"] = seq_of.get(draft["wait_id"]) if draft["wait_id"] else None
+                st["node"] = seq_of[draft["node_id"]]
+                stations.append(st)
         if stations:
             job.traffic["stations"] = stations
         if roadmap is not None:
@@ -1702,6 +1718,31 @@ class TrafficController:
     # 그 location 을 다른 작업이 쓰고 있거나(임대) 다른 로봇이 멈춰 서 있으면 대기 지점까지만 허가한다.
     # 임대는 로봇이 그 location node 를 지나면(last_node_sequence_id 가 더 크면) 또는 작업이 끝나면 푼다.
     # 서 있는 로봇이 작업 없는 로봇이면 비켜 달라고 요청한다 (유휴 대기 위치 복귀, battery.move_aside).
+
+    def _reservation_station_waits(self, job, map_id, order):
+        """RESERVATION 용 FR-S-24. (대기 node 를 넣은 오더, station 초안 목록, 새 seq -> 원래 명령 seq).
+
+        ZONE 과 같은 규칙: 배정할 때 location 이 사용 중일 때만 대기 지점 node 를 넣는다. station 초안의 node 번호는
+        로드맵 확장 뒤 node_id 로 찾는다 (prepare 끝에서 wait·node 로 바꾼다).
+        """
+        gated = self._station_gates(job, map_id, order)
+        if not gated:
+            return order, [], None
+        nodes, command_of, drafts = [], {}, []
+        for original in order.nodes:
+            if original.sequence_id in gated:
+                loc, wait_loc = gated[original.sequence_id]
+                wait_id = None
+                if self._station_busy(job, map_id, loc):
+                    wait_id = f"{original.node_id}-station-wait"
+                    nodes.append(OrderNode(node_id=wait_id, sequence_id=len(nodes), released=False,
+                                           position=Pose(x=wait_loc.x, y=wait_loc.y, theta=wait_loc.theta)))
+                drafts.append({"location": loc.name, "wait_point": wait_loc.name, "wait_id": wait_id,
+                               "node_id": original.node_id, "pose": {"x": loc.x, "y": loc.y},
+                               "wait_pose": {"x": wait_loc.x, "y": wait_loc.y}, "done": False})
+            command_of[len(nodes)] = original.sequence_id
+            nodes.append(original.model_copy(update={"sequence_id": len(nodes)}, deep=True))
+        return order.model_copy(update={"nodes": nodes}), drafts, command_of
 
     def _station_gates(self, job, map_id, order):
         """{원래 node sequence_id: (location, 대기 지점 location)}. node 좌표가 location 좌표와 같은 것만."""

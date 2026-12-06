@@ -155,3 +155,33 @@ def test_zone_before_location_without_wait_node_does_not_crash(station):
     e['coord'].traffic.station_leases.clear()
     through, wait = e['coord'].traffic._station_limit(job, latest(job), e['fleet'].get('R1').state)
     assert (through, wait) == (None, None)          # 앞 존 허가가 먼저 — 임대를 일찍 잡지 않는다
+
+
+def test_reservation_wait_point_inserted_before_roadmap_and_held(env, monkeypatch):
+    """RESERVATION 에서도 FR-S-24: location 이 사용 중이면 대기 지점 node 를 로드맵 확장 전에 넣고 거기까지만 허가한다."""
+    from common.schemas import Order
+    from fms_server.tests.test_reservation_strategy import advance_clock, enable
+    e = env
+    enable(e)
+    e['registry'].location_store('hq').create('EW', 'f1', 13, 7, 0, 'waypoint')   # 로드맵 node c
+    r = e['client'].put(LOC + '/east', json={'wait_point': 'EW'})
+    assert r.status_code == 200, r.text
+    e['report']('R1', 3, 3)
+    e['report']('R2', 3, 7)                                                   # 로드맵 node d (R1 경로 밖)
+    a = go(e, 'R1', 'east')
+    assert not any(n.node_id.endswith('-station-wait') for n in Order.model_validate(a.order_snapshot).nodes)
+    advance_clock(e, monkeypatch)       # 예약 출발 시각이 지나야 허가(와 location 임대)를 계산한다
+    e['coord'].tick_traffic()
+    assert [l['robot'] for l in e['coord'].traffic.station_lease_list('hq')] == ['R1']
+    b = go(e, 'R2', 'east')
+    order = Order.model_validate(b.order_snapshot)
+    ids = [n.node_id for n in order.nodes]
+    wait = next(i for i, n in enumerate(ids) if n.endswith('-station-wait'))
+    st = b.traffic['stations'][0]
+    assert (st['location'], st['wait']) == ('east', wait) and st['node'] > wait
+    assert (order.nodes[wait].position.x, order.nodes[wait].position.y) == (13, 7)
+    assert not order.nodes[st['node']].released                              # location node 는 아직
+    e['coord'].tick_traffic()
+    held = Order.model_validate(b.order_snapshot)
+    assert max((n.sequence_id for n in held.nodes if n.released), default=-1) <= wait   # 대기 지점까지만
+    assert list(b.traffic['sources'].values()) == [0]                        # 대기 node 는 명령 진행률에 안 센다
