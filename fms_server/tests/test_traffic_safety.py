@@ -186,3 +186,66 @@ def test_route_policy_options_api_keeps_limit(env):
     assert response.json()["assign_wait"] is True
     assert response.json()["forecast"] == []
     assert c.put("/api/v1/sites/hq/maps/f1/traffic", json={"route_policy": "unknown"}).status_code == 422
+
+
+def _waiting_robot(e, job, x, y):
+    """job 의 오더를 물고 서 있는 로봇 (남은 원래 명령 node 하나)."""
+    from common.schemas import NodeProgress
+    job.traffic["sources"] = {f"{job.job_id}-n0": 0}
+    e["jobs"].save(job)
+    order = type("O", (), {"order_id": job.order_id, "order_update_id": 1})()
+    e["report"](job.robot_id, x, y, order=order,
+                node_states=[NodeProgress(node_id=f"{job.job_id}-n0", sequence_id=1, released=False)])
+
+
+def test_deadlock_sends_lowest_priority_robot_to_detour_node(safety, monkeypatch):
+    """FR-S-09: 교착이 이어지면 존 밖에서 기다리는 최저 우선순위 로봇을 가까운 빈 주차 위치로 보낸다."""
+    from fms_server import task as task_module
+    from fms_server.task import compile_to_order
+    e, coord, events = safety
+    e["mqtt"].connected = True
+    e["registry"].location_store("hq").create("park-1", "f1", 11, 8, 0, "parking")
+    e["registry"].location_store("hq").create("park-far", "f1", 1, 9, 0, "parking")
+    a = working(e, "R1", "대기 node 사용 중")
+    b = working(e, "R2", "점유 존 진입 허가 대기", gate="g2")
+    a.priority, b.priority = 5, 1
+    lease(coord, f"wait:{KEY}:z1:g1", "R2", b, "wait", pose={"x": 5, "y": 3, "theta": 0}, radius=0.5)
+    lease(coord, f"zone:{KEY}:z1", "R1", a, "zone", bounds=BOUNDS)
+    _waiting_robot(e, a, 3, 3)
+    _waiting_robot(e, b, 13, 7)
+    now = time.time()
+    coord.tick_safety(now)
+    assert not events.query(kind="traffic.deadlock_resolve")              # 바로 풀지 않는다
+    coord.tick_safety(now + task_module.DEADLOCK_RESOLVE_AFTER + 1)
+    done = events.query(kind="traffic.deadlock_resolve")
+    assert len(done) == 1 and done[0]["robot_id"] == "R2" and done[0]["data"]["detour"] == "park-1"
+    assert e["mqtt"].instants[-1].action_type == InstantActionType.CANCEL_ORDER
+    rr = e["jobs"].get(b.job_id).traffic["rerouting"]
+    assert rr["reason"] == "deadlock" and rr["from"] == 0 and rr["detour"]["name"] == "park-1"
+    coord.tick_safety(now + task_module.DEADLOCK_RESOLVE_AFTER + 2)
+    assert len(events.query(kind="traffic.deadlock_resolve")) == 1         # 같은 순환은 쿨다운 동안 다시 안 보낸다
+    # 새 오더는 회피 노드에서 잠시 머문 뒤 원래 명령을 잇는다
+    job = e["jobs"].get(b.job_id)
+    job.order_id = f"{job.job_id}-r1"
+    order = compile_to_order(job, e["registry"])
+    assert [n.node_id for n in order.nodes] == [f"{job.order_id}-detour", f"{job.order_id}-n0"]
+    assert order.nodes[0].action.action_type.value == "WAIT" and (order.nodes[0].position.x, order.nodes[0].position.y) == (11, 8)
+    assert [n.sequence_id for n in order.nodes] == [0, 1]
+
+
+def test_robot_inside_zone_is_never_detoured(safety):
+    e, coord, events = safety
+    e["mqtt"].connected = True
+    e["registry"].location_store("hq").create("park-1", "f1", 11, 8, 0, "parking")
+    a = working(e, "R1", "대기 node 사용 중")
+    b = working(e, "R2", "점유 존 진입 허가 대기", gate="g2")
+    lease(coord, f"wait:{KEY}:z1:g1", "R2", b, "wait", pose={"x": 5, "y": 3, "theta": 0}, radius=0.5)
+    lease(coord, f"zone:{KEY}:z1", "R1", a, "zone", bounds=BOUNDS)
+    lease(coord, f"zone:{KEY}:z2", "R2", b, "zone", bounds=BOUNDS)         # 둘 다 존 예약을 가졌다
+    _waiting_robot(e, a, 3, 3)
+    _waiting_robot(e, b, 13, 7)
+    now = time.time()
+    coord.tick_safety(now)
+    coord.tick_safety(now + 10)
+    assert not events.query(kind="traffic.deadlock_resolve")
+    assert events.query(kind="traffic.deadlock_unresolved")

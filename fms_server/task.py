@@ -61,6 +61,9 @@ class RouteBlocked(JobError):
         self.robot_specific = robot_specific
 
 
+DEADLOCK_RESOLVE_AFTER = 5.0     # FR-S-09: 교착이 이 시간(초) 이어지고 예약 회수로 안 풀리면 희생 로봇을 회피 노드로 보낸다
+DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에 기다리는 시간(초)
+DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
 
@@ -549,6 +552,16 @@ def compile_to_order(job: Job, registry: SiteRegistry) -> Order:
                                 Pose(**step["pose"]), command.params["entry"])
         nodes.append(OrderNode(node_id=f"{order_id}-n{i}", sequence_id=len(nodes),
                                released=True, position=Pose(**step["pose"]), action=action))
+
+    # FR-S-09 교착 해소: 회피 노드에 먼저 들러 잠시 머문 뒤 남은 명령을 잇는다 (원래 명령 번호에는 세지 않는다).
+    detour = ((job.traffic or {}).get("rerouting") or {}).get("detour")
+    if detour:
+        wait = Action(action_id=f"{order_id}-detour-wait", action_type=ActionType.WAIT,
+                      duration=float(detour.get("wait", DETOUR_WAIT_S)))
+        nodes.insert(0, OrderNode(node_id=f"{order_id}-detour", sequence_id=0, released=True, action=wait,
+                                  position=Pose(x=detour["x"], y=detour["y"], theta=detour.get("theta", 0.0))))
+        for k, n in enumerate(nodes):
+            n.sequence_id = k
 
     return Order(
         header_id=0,
@@ -1780,7 +1793,8 @@ class JobCoordinator:
         traffic.obstacles.update(now)
         self.tick_reroute(now)
         if analysis["deadlocks"]:
-            traffic.revoke_safe(analysis)
+            if not traffic.revoke_safe(analysis):
+                self._resolve_deadlocks(analysis, now)
         # 길을 막고 선 유휴 로봇을 대기 위치로 보낸다 (자동 충전·대기 관리자가 있을 때만).
         requests, traffic.aside_requests = traffic.aside_requests, set()
         if self.battery is not None:
@@ -1883,6 +1897,89 @@ class JobCoordinator:
     # -- 막힌 통로 재경로 -----------------------------------------------
 
     @_serialized
+    def _resolve_deadlocks(self, analysis: dict, now: float) -> list[str]:
+        """FR-S-09: 이어지는 교착 순환마다 최저 우선순위 로봇 하나를 회피 노드(가까운 빈 주차 위치)로 보낸다.
+
+        희생 로봇은 점유 존 밖에서 기다리는(존 예약이 없는) 단일 맵 ZONE 작업만 고른다 — 존 안의 로봇은 퇴장
+        증거 없이 오더를 바꾸지 않는다. 오더를 취소한 뒤 재경로와 같은 길(`_continue_reroute`)로 회피 노드를 앞에
+        넣은 새 오더를 보낸다. 우선순위가 같으면 나중에 배정된(진행이 덜 된) 로봇. 보낸 로봇 목록을 돌려준다.
+        """
+        if not getattr(self._mqtt, "connected", True):
+            return []
+        from fms_server.config import settings
+        traffic = self.traffic
+        tried = traffic.__dict__.setdefault("deadlock_tried", {})
+        sent = []
+        for deadlock in analysis["deadlocks"]:
+            key = frozenset(deadlock["robots"])
+            if now - deadlock["since"] < DEADLOCK_RESOLVE_AFTER or now - tried.get(key, -1e9) < DEADLOCK_RESOLVE_COOLDOWN:
+                continue
+            tried[key] = now
+            candidates = []
+            for robot_id in deadlock["robots"]:
+                job = next((j for j in self._store.jobs_for_robot(robot_id) if j.status == JobStatus.WORKING), None)
+                pick = self._detour_candidate(job, settings.reroute_max)
+                if pick is not None:
+                    candidates.append((job.priority, -(_epoch(job.dispatched_at) or 0), robot_id, job, pick))
+            if not candidates:
+                self._event("traffic.deadlock_unresolved", severity="warning", site_id=deadlock["site_id"],
+                            robots=deadlock["robots"], reason="회피 노드로 보낼 수 있는 로봇이 없다")
+                continue
+            _, _, robot_id, job, (done, state) = min(candidates, key=lambda c: c[:3])
+            spot = self._detour_spot(job, state, set(deadlock["robots"]))
+            if spot is None:
+                self._event("traffic.deadlock_unresolved", job, "warning", robots=deadlock["robots"],
+                            reason="빈 회피 노드(주차 위치)가 없다")
+                continue
+            current = [(c["zone"], None if c.get("automatic") else c["gate"])
+                       for c in job.traffic.get("crossings", []) if not c["done"]]
+            job.traffic["rerouting"] = {"at": now, "from": done, "gates": [list(g) for g in current],
+                                        "reason": "deadlock",
+                                        "detour": {"x": spot["x"], "y": spot["y"], "theta": spot.get("theta", 0.0),
+                                                   "name": spot["name"], "wait": DETOUR_WAIT_S}}
+            self._store.save(job)
+            send_instant(self._mqtt, robot_id, InstantActionType.CANCEL_ORDER)
+            self._event("traffic.deadlock_resolve", job, "warning", robots=deadlock["robots"],
+                        resources=deadlock["resources"], detour=spot["name"],
+                        reason=f"교착 해소 — 최저 우선순위 {robot_id} 를 회피 노드 {spot['name']} 로 보낸다")
+            sent.append(robot_id)
+        return sent
+
+    def _detour_candidate(self, job: Optional[Job], reroute_max: int):
+        """회피 노드로 보내도 되는 작업이면 (이어받을 명령 번호, State), 아니면 None."""
+        if (job is None or job.plan or not job.robot_id or not job.traffic or job.traffic.get("rerouting")
+                or job.traffic.get("reservation") or job.traffic.get("roadmap") or job.reroutes >= reroute_max):
+            return None
+        if any(v["job"] == job.job_id and v["kind"] == "zone" for v in self.traffic.data["leases"].values()):
+            return None   # 존 안에 있거나 진입 허가를 받았다
+        record = self._fleet.get(job.robot_id)
+        if not self.traffic.fresh(record):
+            return None
+        s = record.state
+        if (s.order_id != job.order_id or s.paused or s.state != RobotState.BUSY
+                or any(a.status == ActionStatus.RUNNING for a in s.action_states)):
+            return None
+        sources = job.traffic.get("sources", {})
+        remaining = [job.resume_from + sources[n.node_id] for n in s.node_states if n.node_id in sources]
+        return (min(remaining), s) if remaining else None
+
+    def _detour_spot(self, job: Job, state: State, members: set[str]) -> Optional[dict]:
+        """희생 로봇에서 가장 가까운 빈 주차 위치. 순환의 다른 로봇 바로 옆(1 m 안)은 뺀다."""
+        from fms_server import charger_pool
+        assignment = self._registry.assignment_for(job.robot_id)
+        if assignment is None:
+            return None
+        pool = charger_pool.free_parkings(self._registry, self._fleet, self._store, job.site_id, job.robot_id,
+                                          robot_groups=assignment.groups, map_id=assignment.map_id)
+        others = [r.state.pose for r in (self._fleet.get(m) for m in members if m != job.robot_id)
+                  if r is not None and r.state is not None]
+        pool = [p for p in pool if all(math.hypot(p["x"] - o.x, p["y"] - o.y) > 1.0 for o in others)
+                and math.hypot(p["x"] - state.pose.x, p["y"] - state.pose.y) > 0.3]
+        if not pool:
+            return None
+        return charger_pool.sort_by_distance(self._registry, job.site_id, pool, assignment.map_id,
+                                             (state.pose.x, state.pose.y))[0]
+
     def tick_reroute(self, now: Optional[float] = None) -> None:
         """장애물에 막혀 서 있는 작업이 맵 전역 장애물을 피하는 다른 통로(자동문 등)로 갈 수 있으면 오더를 다시 만든다.
 

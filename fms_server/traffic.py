@@ -887,6 +887,7 @@ class TrafficController:
         planner = self._planner(store, job.site_id, map_id, version, zones, state) if zones else None
         obstacles = self.obstacles.rects(job.site_id, map_id) if planner else []
         nodes, crossings, sources, stations = [], [], {}, []
+        detour_shift = 1 if order.nodes and order.nodes[0].node_id.endswith("-detour") else 0
         route_forecast = []
         previous = state.pose
         open_crossing = None
@@ -953,8 +954,10 @@ class TrafficController:
             n.sequence_id, n.released = len(nodes), False
             if open_crossing is not None:
                 n.allowed_zone_ids = [open_crossing["zone"]]
-            if roadmap is None:
-                sources[n.node_id] = original.sequence_id
+            if n.node_id.endswith("-detour"):
+                pass   # FR-S-09 회피 노드: 원래 명령이 아니다
+            elif roadmap is None:
+                sources[n.node_id] = original.sequence_id - detour_shift
             elif original.sequence_id in roadmap['sources']:
                 sources[n.node_id] = roadmap['sources'][original.sequence_id]
             nodes.append(n)
