@@ -28,6 +28,8 @@ window.trafficView = (() => {
       assignWaitBox.checked = !!result.assign_wait;
     }
     const box = $('#trafficStatus'); box.replaceChildren();
+    const overlay = window.reservationOverlay?.status();
+    if (overlay) box.append(el('p', overlay, 'muted'));
     // 교착(진짜 순환)과 정체(안 움직임)를 구분해 보인다. 자동 해소는 탑승 전 도착 층 예약 회수뿐이다.
     for (const d of result.deadlocks || []) box.append(el('p', `교착: ${d.robots.join(' ↔ ')} · ${d.resources.map(r => r.split(':').at(-1)).join(', ')} · 운영자 확인 필요`, 'bad'));
     for (const s of result.stalls || []) if (!s.in_deadlock) box.append(el('p', `정체: ${s.robot_id} · ${s.kind === 'moving' ? '이동 중인데 제자리' : '통행 대기 장기화'} ${Math.round(s.seconds)}초${s.reason ? ' · ' + s.reason : ''}`, 'warn'));

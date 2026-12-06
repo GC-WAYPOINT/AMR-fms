@@ -52,7 +52,8 @@ def test_spot_vm_creation_uses_restartable_ubuntu_runtime(tmp_path):
     command = calls.read_text(encoding="utf-8")
     assert "compute instances create amr-ai-train" in command
     assert "--provisioning-model=SPOT" in command
-    assert "--instance-termination-action=DELETE" in command
+    assert "--instance-termination-action=STOP" in command          # 선점돼도 디스크를 남겨 다시 켜면 잇는다 (AIS-17)
+    assert "sync_sec=60" in command and "keep_on_failure=false" in command
     assert "--image-family=ubuntu-2404-lts-amd64" in command
     assert "--boot-disk-size=50GB" in command
     assert "--service-account=trainer@demo-project.iam.gserviceaccount.com" in command

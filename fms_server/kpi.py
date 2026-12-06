@@ -17,7 +17,7 @@ from fms_server import kpi_intervals
 BUCKETS = {"hour": 3600, "day": 86400}
 KINDS = ("job.assigned", "job.success", "job.failed", "job.canceled", "job.deadline_missed",
          "robot.usage", "robot.charging_started", "traffic.wait_end", "traffic.deadlock", "traffic.stall",
-         "elevator.lease", "OVERLAP", "robot.error")
+         "elevator.lease", "OVERLAP", "traffic.overlap", "robot.error")
 STATUSES = ("working", "idle", "charging", "manual", "service", "error", "offline")
 
 
@@ -108,7 +108,7 @@ def _apply(b: dict, event: dict) -> None:
         b["deadlocks"] += 1
     elif kind == "traffic.stall":
         b["stalls"] += 1
-    elif kind == "OVERLAP":
+    elif kind in ("OVERLAP", "traffic.overlap"):
         b["overlaps"] += 1
     elif kind == "robot.error" and data.get("error_type") == "COLLISION":
         b["collisions"] += 1
@@ -155,7 +155,7 @@ def compute(events, site_id: str, start: float, end: float, bucket: str = "hour"
             (site_id, start, end)).fetchall()]
 
     def selected(event):
-        if map_id is not None and event["data"].get("map_id") not in (None, map_id):
+        if map_id is not None and event["data"].get("map_id",event["data"].get("map_uid")) not in (None, map_id):
             return False
         if robot_ids is None and job_ids is None:
             return True
@@ -181,7 +181,7 @@ def compute(events, site_id: str, start: float, end: float, bucket: str = "hour"
                                                    "traffic.wait_end", "robot.error"):
             r = robots.setdefault(event["robot_id"], _empty(start))
             _apply(r, event)
-        if event["kind"] == "OVERLAP":
+        if event["kind"] in ("OVERLAP", "traffic.overlap"):
             for robot_id in set(event["data"].get("robots", [])):
                 _apply(robots.setdefault(robot_id, _empty(start)), event)
     timing, robot_timing = kpi_intervals.measure(intervals, start, end)

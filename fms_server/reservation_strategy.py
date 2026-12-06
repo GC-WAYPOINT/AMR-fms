@@ -16,6 +16,8 @@ from fms_server.reservations import Reservation, ReservationError, ReservationTa
 
 log = logging.getLogger('fms.reservations')
 
+REPLAN_THRESHOLD_S = 2.0   # FR-S-08: 다음 자원 진입 예정보다 이만큼(초) 늦으면 뒤 예약을 미룬다
+
 
 def geometry_distance(a, b):
     """점/선분 사이 최단 거리. 임시 연결선과 다른 ID의 겹친 물리 경로도 차단한다."""
@@ -388,7 +390,14 @@ class ReservationStrategy:
                 plans = self.table.delay(plan.order_id,max(delay,1e-6),now=now)
                 job.traffic.pop('reschedule_error',None)
                 job.traffic.pop('reschedule_retry_at',None)
+                updated = next((p for p in plans if p.order_id==plan.order_id),None)
+                if updated is not None:
+                    job.traffic['replans'] = job.traffic.get('replans',0)+1
                 self._save_retimed(plans)
+                if updated is not None and self.traffic.events is not None:
+                    self.traffic.events.record('traffic.reservation_replanned', site_id=job.site_id,
+                        robot_id=job.robot_id, job_id=job.job_id, severity='warning', shift_s=round(delay,2),
+                        progress=updated.last_progress, grant_end=updated.grant_end)
             except ReservationError as exc:
                 # 기존 사용권을 철회하지 않는다. 다음 유효 State에서 다시 계산하기
                 # 전까지 추가 허가를 막되 이미 발행한 허가는 유지한다.
@@ -413,7 +422,10 @@ class ReservationStrategy:
             record = self.traffic.fleet.get(plan.robot_id)
             if not job.status.terminal:
                 if job.status.value in ('assigned','working'):
-                    self._advance(job,plan,record)
+                    if plan.lookahead_nodes:
+                        self._advance(job,plan,record)
+                    else:
+                        self._replan(job,plan.order_id,now)
                 continue
             if not self.traffic.fresh(record):
                 continue
@@ -427,6 +439,24 @@ class ReservationStrategy:
             job.traffic['reservation_cleared'] = True
             self.traffic.jobs.save(job)
         self.record_snapshot(now)
+
+    def _replan(self, job, order_id, now):
+        """FR-S-08: 예약보다 늦은 로봇의 뒤 예약을 다시 계산한다. 통행권 범위는 그대로(늘리지 않는다)."""
+        try:
+            result = self.table.replan(order_id, now, threshold=REPLAN_THRESHOLD_S)
+        except ReservationError:
+            log.exception('지연 재계산 실패: %s', order_id)
+            return
+        if result is None:
+            return
+        plan, shift = result
+        job.traffic['reservation'] = plan.snapshot()
+        job.traffic['replans'] = job.traffic.get('replans', 0) + 1
+        self.traffic.jobs.save(job)
+        if self.traffic.events is not None:
+            self.traffic.events.record('traffic.reservation_replanned', site_id=plan.site_id, robot_id=plan.robot_id,
+                                       job_id=plan.job_id, severity='warning', shift_s=round(shift,2),
+                                       progress=plan.last_progress, grant_end=plan.grant_end)
 
     def record_snapshot(self, now):
         if now-self.last_snapshot < 1. or not self.table.plans():

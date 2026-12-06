@@ -66,13 +66,13 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 - FR-S-13의 대기/BUSY 구간 적분은 `kpi_intervals.py`, 기존 KPI 확장은 `kpi.py`, 실행별 TB-20/21 연결은 `run_metrics.py`다. 실행 등록·중지는 #46 담당 범위이며, 범위가 섞인 실행은 저장을 거부한다. [문서](docs/kpi.md).
 
-- FR-S-09 회피 상태는 `deadlock_recovery.py`와 기존 작업 JSON에 둔다. 새 State로 취소·정지·실제 이탈을 확인하고 작업을 재개한다. [문서](docs/deadlock-recovery.md).
+- FR-S-09 일반 ZONE 회피는 main의 `task.py` 경로를 사용한다. 예약·로드맵 회피와 이미 진행 중인 회피 상태 정리는 `deadlock_recovery.py`와 기존 작업 JSON에 둔다. 두 경로는 신규 회피를 중복 발행하지 않는다. 새 State로 취소·정지·실제 이탈을 확인하고 작업을 재개한다. [문서](docs/deadlock-recovery.md).
 
 - FR-S-24는 main의 `wait_point/max_inbound`를 사용한다. ZONE은 `traffic.py`의 location 임대, RESERVATION은 `location_access.py`의 대기 경계를 사용하고 상한 계산은 `_inbound_full()`로 공유한다. #61은 팀장이 main에서 완료했다. [문서](docs/location-access.md).
 
-- FR-A-08 편집은 기존 맵 관리의 `static/roadmap-editor.js`, 저장 전 검사는 `api/roadmaps.py`의 /validate다. [문서](docs/roadmap-editing.md).
+- FR-A-08 편집은 React `/react/#/admin/roadmap` 하나를 사용한다. 기존 맵 관리 버튼은 이 화면으로 이동한다. 저장 전 검사는 `api/roadmaps.py`의 /validate다. [문서](docs/roadmap-editing.md).
 
-- 점유 원 겹침은 `overlaps.py`와 allocator의 빠른 tick을 사용한다. 기존 배정 주기는 1초이며 별도 스레드는 만들지 않는다. [문서](docs/overlap-detection.md).
+- 점유 원 겹침은 main의 `overlap.py` Fleet 리스너 하나를 사용한다(최소 판정 간격 200ms). 예전 `overlaps.py`는 서버에 연결하지 않으며 KPI는 이전 OVERLAP과 신규 traffic.overlap 이력을 읽는다. [문서](docs/overlap-detection.md).
 
 세부는 [docs/architecture.md](docs/architecture.md), 기능별로 [docs/traffic.md](docs/traffic.md)·[docs/autodoor.md](docs/autodoor.md)·[docs/elevators.md](docs/elevators.md)·[docs/pickup-station.md](docs/pickup-station.md), 제약은 [docs/known-issues.md](docs/known-issues.md), 미구현 기능 계획은 [docs/roadmap.md](docs/roadmap.md). 요약:
 
@@ -109,7 +109,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 ### 로드맵 (FR-A-07 / FR-A-08 / FR-S-05)
 
 - 생성/저장/경로 계산은 `api/roadmaps.py`, 골격화는 `mapkit/roadmap.py`, sqlite는 `roadmaps.py`, A*는 `planner.py`다.
-- #32는 생성 초안, #33은 저장 API와 기존 맵 화면의 수동 편집이다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다. 수동 편집 검증은 [문서](docs/roadmap-editing.md)에 기록한다.
+- #32는 생성 초안, 저장 API·저장 전 검사(`/validate`)·수동 편집 화면(React `/admin/roadmap`)은 #33이다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다.
 - API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
 - 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
 - 작업 배정의 활성화 확인은 `RoadmapStore.is_enabled_for_jobs()`로 메타데이터만 조회한다. 비활성/메타데이터 없음이면 전체 그래프·격자를 읽지 않는다. 서버는 공유 AppDb를 주입하며 미주입/경로 불일치의 독립 연결은 시험·CLI용이다.

@@ -1,0 +1,176 @@
+/* 운영자 화면 공통 (미션 SC-U04·05·12, 작업 상세 SC-U06, 재고 SC-U10, 정책 SC-A09). 기본 패널·폼·표는 UsersPage.css */
+
+.heading-actions,
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.filters select,
+.filters input {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.site-picker {
+  min-width: 160px;
+}
+
+.back-link {
+  display: inline-block;
+  margin-bottom: 4px;
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.status-pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #edf1f6;
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 650;
+  vertical-align: middle;
+}
+
+.status-in_progress,
+.job-working,
+.job-assigned { background: #e5effa; color: var(--blue-dark); }
+.status-completed,
+.job-success { background: #e4f4ea; color: #1f6b3a; }
+.status-failed,
+.job-failed { background: #fbe7e7; color: #a12a2a; }
+.status-on_hold,
+.status-pending,
+.job-blocked { background: #fdf3dc; color: #8a5a00; }
+.status-canceled,
+.job-canceled { background: #eef0f3; color: var(--muted); }
+
+.sub {
+  display: block;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.muted { color: var(--muted); }
+.danger,
+td.danger { color: #a12a2a; }
+tr.danger td { background: #fff5f5; }
+tr.warn-row td { background: #fffaf0; }
+tr.chosen-row td { background: #f1f6fc; font-weight: 600; }
+tr.muted-row td { color: var(--muted); }
+
+.feedback.warning {
+  border: 1px solid #f1d58f;
+  background: #fff8e6;
+  color: #7a5100;
+}
+
+.button-danger {
+  border: 1px solid #c94545;
+  background: #c94545;
+  color: #fff;
+}
+
+.button-danger:hover:not(:disabled) { background: #a83636; }
+
+.pager {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 12px 0 0;
+}
+
+.metric-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: var(--shadow);
+}
+
+.metric span { color: var(--muted); font-size: 0.82rem; }
+.metric strong { font-size: 1.05rem; }
+.metric.danger strong { color: #a12a2a; }
+.metric progress,
+td progress { width: 100%; max-width: 90px; height: 8px; vertical-align: middle; }
+
+.plain-list { margin: 0; padding-left: 18px; }
+.plain-list li { margin: 4px 0; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(18 30 46 / 40%);
+}
+
+.modal {
+  width: min(760px, 100%);
+  padding: 22px 24px;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.preview-box {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: #fafbfd;
+}
+
+.step-list { margin: 8px 0; padding-left: 20px; }
+
+.check-field {
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+}
+
+.picks-table td,
+.picks-table th { white-space: nowrap; }
+
+/* 로드맵 편집 (SC-A06) */
+.choice-row.compact { margin: 0; gap: 6px; }
+.roadmap-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; }
+.roadmap-stage { min-height: 520px; border: 1px solid var(--line); border-radius: 10px; background: #2b3440; overflow: hidden; }
+.roadmap-svg { display: block; width: 100%; height: 620px; user-select: none; }
+.roadmap-svg.tool-node { cursor: crosshair; }
+.roadmap-svg.tool-edge { cursor: pointer; }
+.rm-edge { stroke: #5ec8f0; stroke-linecap: round; }
+.rm-edge.single { stroke: #e2bd79; }
+.rm-edge.oneway { stroke: #d9822b; }
+.rm-edge.selected { stroke: #ffffff; }
+.rm-edge.bad { stroke: #e5484d; }
+.rm-edge-hit { stroke: transparent; cursor: pointer; }
+.rm-node { fill: #5ec8f0; stroke: #1d2938; stroke-width: 0.4; cursor: pointer; }
+.rm-node.manual { stroke: #f0a35e; stroke-width: 1; }
+.rm-node.location { fill: #b3a1ed; }
+.rm-node.start { fill: #ffd166; }
+.rm-node.selected { fill: #ffffff; stroke: #315f94; stroke-width: 1.2; }
+.rm-node.bad { fill: #e5484d; }
+.roadmap-side { display: flex; flex-direction: column; gap: 12px; }
+.form-grid.single { grid-template-columns: 1fr; }
+.link-button { padding: 0; border: 0; background: none; color: var(--blue); text-align: left; cursor: pointer; }
+.inline-field { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 0.86rem; }
+.inline-field input { width: 70px; min-height: 34px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; }

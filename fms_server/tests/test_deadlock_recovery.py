@@ -54,6 +54,24 @@ def test_no_safe_route_does_not_cancel_or_revoke(env,monkeypatch):
     assert e['coord'].traffic.data['leases']==before
 
 
+def test_coordinator_zone_handler_owns_new_recovery_but_existing_contexts_continue(env,monkeypatch):
+    """main의 ZONE 회피와 예약 회피가 같은 순환에 취소 오더를 중복 발행하지 않는다."""
+    e=env;a,b=setup(e);manager=e['coord'].deadlocks
+    monkeypatch.setattr(manager,'route',lambda j,s:{'points':[{'x':3,'y':8,'theta':0}],'zones':[]})
+    cycle={'deadlocks':[{'robots':['R1','R2']}],'stalls':[],'edges':[]}
+    manager.tick(cycle,time.time(),zone_recovery=False)
+    assert not manager.contexts() and not e['mqtt'].instants
+    # 로드맵 작업은 정지 ACK를 확인하는 기존 회피 절차를 그대로 사용한다.
+    a.traffic['roadmap']={'version':e['version']}
+    assert e['coord']._resolve_deadlocks(cycle,time.time()) == []
+    manager.tick(cycle,time.time(),zone_recovery=False)
+    ctx=a.traffic['deadlock_recovery']
+    assert ctx['phase']=='cancel' and len(e['mqtt'].instants)==2
+    a.traffic.pop('roadmap')
+    manager.tick(cycle,time.time(),zone_recovery=False)
+    assert manager.contexts() and len(e['mqtt'].instants)==2
+
+
 def test_calendar_predecessor_is_an_edge_without_physical_blocker(env):
     from fms_server.tests.test_reservation_strategy import enable,dispatch
     e=env;enable(e)

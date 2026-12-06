@@ -117,7 +117,7 @@ class DeadlockRecovery:
             return {'points':[poses[i].model_dump() for i in keep[1:]],'zones':sorted(ownzones)}
         return None
 
-    def tick(self,analysis,now):
+    def tick(self,analysis,now,*,zone_recovery=True):
         from fms_server.task import JobStatus,JobError
         c=self.c
         if not getattr(c._mqtt,'connected',True):return
@@ -171,6 +171,8 @@ class DeadlockRecovery:
         for cycle in analysis['deadlocks']:
             jobs=[j for j in c._store.list() if j.robot_id in cycle['robots'] and not j.status.terminal]
             if not jobs or any(j.plan or not j.order_snapshot or j.traffic.get('deadlock_recovery') for j in jobs):continue
+            # 일반 ZONE은 main의 회피 노드를 사용한다. 예약·로드맵 회피와 동시에 오더를 발행하지 않는다.
+            if not zone_recovery and not any(j.traffic.get('reservation') or j.traffic.get('roadmap') for j in jobs):continue
             records={j.job_id:self._record(j) for j in jobs}
             if any(r is None for r in records.values()):continue
             def rank(j):

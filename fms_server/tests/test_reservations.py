@@ -217,3 +217,42 @@ def test_partial_permissions_cannot_be_restored_without_order_resource_mapping()
     data['lookahead_nodes']=3
     with pytest.raises(ReservationError):
         Reservation.restore(data)
+
+
+def test_late_robot_pushes_back_only_future_windows():
+    """FR-S-08: 예약보다 늦으면 아직 허가하지 않은 뒤 자원만 미루고, 허가한 자원은 이탈 시각만 늘린다."""
+    from dataclasses import replace
+    resources = tuple(replace(s, entry_seq=max(0, s.sequence-1), exit_seq=s.sequence) for s in slots())
+    table = ReservationTable()
+    plan = reserve(table, resources, lookahead_nodes=3)
+    plan = table.grant(plan.order_id, 0, {i for i, s in enumerate(plan.slots) if s.entry_seq == 0})
+    nxt = min((s for s in plan.slots if s.kind == 'NODE' and s.exit_seq > plan.last_progress),
+              key=lambda s: s.expected_enter)
+    assert table.replan(plan.order_id, nxt.expected_enter + 1.5) is None          # 여유 안이면 그대로
+    result = table.replan(plan.order_id, nxt.expected_enter + 5)
+    assert result is not None
+    new, shift = result
+    assert shift == pytest.approx(5)
+    for i, (old, s) in enumerate(zip(plan.slots, new.slots)):
+        if i in plan.held_slots:
+            assert s.enter == old.enter and s.exit == pytest.approx(old.exit + 5)
+        else:
+            assert s.enter == pytest.approx(old.enter + 5) and s.exit == pytest.approx(old.exit + 5)
+    assert new.grant_end == plan.grant_end and new.held_slots == plan.held_slots
+    assert table.replan(plan.order_id, nxt.expected_enter + 5) is None             # 한 번 미루면 다시 늦기 전까지 그대로
+
+
+def test_replan_respects_other_robots_windows():
+    from dataclasses import replace
+    table = ReservationTable()
+    mine = tuple(replace(s, entry_seq=max(0, s.sequence-1), exit_seq=s.sequence) for s in slots())
+    plan = reserve(table, mine, lookahead_nodes=3)
+    plan = table.grant(plan.order_id, 0, {i for i, s in enumerate(plan.slots) if s.entry_seq == 0})
+    other = reserve(table, slots(path=('d', 'c')), 'two', t0=100)                 # 내 뒤 자원 c 를 먼저 쓴 계획
+    nxt = min((s for s in plan.slots if s.kind == 'NODE' and s.exit_seq > plan.last_progress),
+              key=lambda s: s.expected_enter)
+    new, shift = table.replan(plan.order_id, nxt.expected_enter + 3)
+    c_mine = [s for i, s in enumerate(new.slots) if s.resource == 'c' and i not in plan.held_slots]
+    c_other = [s for s in other.slots if s.conflict_key == c_mine[0].conflict_key]
+    assert all(a.exit <= b.enter or b.exit <= a.enter for a in c_mine for b in c_other)   # 용량 1 자원이 겹치지 않는다
+    assert shift >= 3

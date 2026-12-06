@@ -311,7 +311,7 @@ function renderMaps() {
       showPage('map',{site:site.site_id,map:m.map_id});
     }),button('다운로드',()=>downloadMap(m,base)),
        button('로드맵 생성·저장',()=>window.fmsRoadmap.generate(base,m)),
-       button('로드맵 수동 편집',()=>window.fmsRoadmapEditor.open(base,m)),
+       button('로드맵 수동 편집',()=>{window.location.href='/react/#/admin/roadmap';}),
        button('로드맵 경로 전환',()=>window.fmsRoadmap.toggle(base,m))]]);
     }
   }
@@ -645,7 +645,7 @@ const canvas=$('#mapCanvas'),ctx=canvas.getContext('2d');
 const view={
   image:null,meta:null,annotations:{
   },version:null,scale:1,tx:0,ty:0,w:0,h:0,hits:[],layers:{
-    robots:true,zones:true,obstacles:true,locations:true,docks:true,labels:true
+    robots:true,zones:true,obstacles:true,locations:true,docks:true,labels:true,reservations:false
   }
 };
 function clearMap() {
@@ -845,6 +845,7 @@ function draw() {
     if(view.layers.labels&&view.scale/view.meta.resolution>12)text(station?.name||z.name||label(z.type),pts[0].x+6,pts[0].y+16,color);
   }
   drawObstacles();
+  window.reservationOverlay?.paint();
   const locs=[...(view.annotations.locations||[]).map(l=>({
     ...l,source:'맵',pose:l.pose
   })),...app.locations.filter(l=>l.map_id===app.map).map(l=>({
@@ -1082,6 +1083,7 @@ $('#fitMap').onclick=fit;
 for(const input of document.querySelectorAll('[data-layer]'))input.onchange=()=>{
   view.layers[input.dataset.layer]=input.checked;
   $('#closeInfo').click();
+  if(input.dataset.layer==='reservations'){draw();run(window.reservationOverlay.refresh);}
 };
 new ResizeObserver(resize).observe($('#mapStage'));
 // WebSocket 으로 즉시 갱신하고 REST 스냅샷으로 liveness 및 등록 변경을 보완한다.

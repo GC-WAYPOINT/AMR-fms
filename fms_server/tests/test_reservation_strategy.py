@@ -249,3 +249,35 @@ def test_restart_between_permission_save_and_assigned_save_keeps_same_order(env)
     e['coord'].tick_traffic()
     assert job.order_id == order.order_id
     assert [n['released'] for n in job.order_snapshot['nodes']] == [n.released for n in order.nodes]
+
+
+def test_late_robot_replans_following_windows_without_widening_permission(env, monkeypatch):
+    """FR-S-08: 진행이 예약보다 늦으면 뒤 시간창을 미루고 이벤트를 남긴다. 통행권 경계는 그대로다."""
+    from fms_server.events import EventLog
+    e = env
+    events = EventLog(e['tmp'] / 'ev')
+    e['coord'].traffic.events = events
+    try:
+        enable(e)
+        job, order = dispatch(e)
+        e['report']('R1', order.nodes[0].position.x, order.nodes[0].position.y, order=order, node=0)
+        strategy = e['coord'].traffic.reservations
+        before = strategy._plan(job)
+        late = max(s.expected_enter for s in before.slots) + 30
+        order = Order.model_validate(job.order_snapshot)  # 첫 진행 보고 뒤 발행된 최신 허가를 수신 확인한다.
+        released = [n.released for n in Order.model_validate(job.order_snapshot).nodes]
+        # 통합 경로는 새 State의 지연 증거로 재계산한다. 경과 시각만으로 허가를 바꾸지 않는다.
+        monkeypatch.setattr('time.time', lambda: late)
+        e['report']('R1', order.nodes[0].position.x, order.nodes[0].position.y, order=order, node=0)
+        strategy.reconcile(late)
+        after = strategy._plan(job)
+        assert after.grant_end == before.grant_end and after.held_slots == before.held_slots
+        future = [i for i in range(len(before.slots)) if i not in before.held_slots and i not in before.cleared_slots]
+        assert future and all(after.slots[i].enter > before.slots[i].enter for i in future)
+        assert job.traffic['replans'] == 1 and job.traffic['reservation'] == after.snapshot()
+        assert [n.released for n in Order.model_validate(job.order_snapshot).nodes] == released
+        strategy.reconcile(late)                                                  # 같은 지연은 다시 세지 않는다
+        assert job.traffic['replans'] == 1
+        assert len(events.query(kind='traffic.reservation_replanned')) == 1
+    finally:
+        events.stop()

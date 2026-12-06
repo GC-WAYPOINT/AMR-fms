@@ -93,6 +93,16 @@ def test_overlap_pair_once_and_robot_collision_separately(events):
     assert {r["robot_id"]: r["overlaps"] for r in result["robots"]} == {"R1": 2, "R2": 2}
 
 
+def test_v071_overlap_and_legacy_history_count_new_episodes_not_end(events):
+    record(events, "OVERLAP", 10, None, robots=["R1", "R2"], map_id="m")
+    record(events, "traffic.overlap", 20, None, robots=["R1", "R2"], map_uid="m")
+    record(events, "traffic.overlap_end", 25, None, robots=["R1", "R2"], seconds=5)
+    record(events, "traffic.overlap", 30, None, robots=["R1", "R2"], map_uid="other")
+    out = kpi.compute(events, "hq", T, T+40, robot_ids={"R1", "R2"}, job_ids=set(), map_id="m")
+    assert out["totals"]["overlaps"] == 2
+    assert {r["robot_id"]:r["overlaps"] for r in out["robots"]} == {"R1":2,"R2":2}
+
+
 @pytest.mark.parametrize("start,end", [(math.nan, 1), (0, math.inf), (-math.inf, 1)])
 def test_nonfinite_period_is_rejected(events, start, end):
     with pytest.raises(ValueError):

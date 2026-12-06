@@ -115,3 +115,10 @@ POST 본문:
   B 종료 후 A 전체를 단독 재실행해 444개 모두 통과했다. 실패·중단 로그는 별도로 보존했다.
 - 기존 OpenTelemetry·Starlette 사용 중단 예고와 Torch/sklearn 학습·직렬화 경고는 남아 있다.
   프런트엔드·의존성·DB 스키마·MQTT·교통 제어·시뮬레이터 소스는 이번 작업에서 변경하지 않았다.
+
+## v0.7.1 main 통합
+
+서버의 겹침 감지는 main의 단일 Fleet 리스너(`overlap.py`)를 사용한다. 지표는 이전 `OVERLAP`과
+새 `traffic.overlap` 시작 사건을 읽고 `traffic.overlap_end`는 제외한다. 실행 맵 필터는 이전 `map_id`와
+새 `map_uid` 양식을 모두 확인한다. ZONE 회피는 main의 경로를 유지하고 예약·로드맵 회피는 기존
+정지 ACK 절차와 분리했다. 이전 856개 시험과 fd5452d 주행 수치는 통합 전 기록이다.

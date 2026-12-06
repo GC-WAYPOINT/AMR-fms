@@ -119,3 +119,21 @@ def test_login_requires_authentication_to_be_enabled(login_api):
     response = _login(client, "unknown", "incorrect-password")
 
     assert response.status_code == 503
+
+
+def test_logout_revokes_only_that_token(login_api):
+    """FR-U-02 / API-002: 로그아웃하면 그 토큰만 폐기되고 같은 토큰은 401, 다른 세션과 API 키는 그대로다."""
+    client, admin_headers, _, _ = login_api
+    _create_user(client, admin_headers, "first-admin", "ADMIN")
+    _create_user(client, admin_headers, "operator-one", "OPERATOR")
+    first = _login(client, "operator-one", "valid-password-123").json()["access_token"]
+    second = _login(client, "operator-one", "valid-password-123").json()["access_token"]
+    headers = {"Authorization": f"Bearer {first}"}
+    assert client.get("/api/v1/sites", headers=headers).status_code == 200
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 204
+    assert client.get("/api/v1/sites", headers=headers).status_code == 401
+    assert client.post("/api/v1/auth/logout", headers=headers).status_code == 401
+    assert client.get("/api/v1/sites", headers={"Authorization": f"Bearer {second}"}).status_code == 200
+    assert client.post("/api/v1/auth/logout", headers=admin_headers).status_code == 204   # API 키는 지우지 않는다
+    assert client.get("/api/v1/sites", headers=admin_headers).status_code == 200
+    assert client.post("/api/v1/auth/logout").status_code == 401
