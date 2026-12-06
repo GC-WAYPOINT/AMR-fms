@@ -63,7 +63,8 @@ class RouteBlocked(JobError):
 
 DEADLOCK_RESOLVE_AFTER = 5.0     # FR-S-09: 교착이 이 시간(초) 이어지고 예약 회수로 안 풀리면 희생 로봇을 회피 노드로 보낸다
 DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에 기다리는 시간(초)
-DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
+DETOUR_WAIT_S = 8.0
+DETOUR_CANDIDATES = 4               # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
 
@@ -1931,7 +1932,10 @@ class JobCoordinator:
                             robots=deadlock["robots"], reason="회피 노드로 보낼 수 있는 로봇이 없다")
                 continue
             _, _, robot_id, job, (done, state) = min(candidates, key=lambda c: c[:3])
-            spot = self._detour_spot(job, state, set(deadlock["robots"]))
+            # 자원 키: "zone:{site}/{map}:{zone_id}", "wait:…:{zone_id}:{gate}", "queue:…:{zone_id}:{gate}:{n}"
+            cycle_zones = frozenset(r.split(":")[2] for r in deadlock["resources"]
+                                    if r.split(":")[0] in ("zone", "wait", "queue") and len(r.split(":")) > 2)
+            spot = self._detour_spot(job, state, set(deadlock["robots"]), cycle_zones)
             if spot is None:
                 self._event("traffic.deadlock_unresolved", job, "warning", robots=deadlock["robots"],
                             reason="빈 회피 노드(주차 위치)가 없다")
@@ -1968,8 +1972,12 @@ class JobCoordinator:
         remaining = [job.resume_from + sources[n.node_id] for n in s.node_states if n.node_id in sources]
         return (min(remaining), s) if remaining else None
 
-    def _detour_spot(self, job: Job, state: State, members: set[str]) -> Optional[dict]:
-        """희생 로봇에서 가장 가까운 빈 주차 위치. 순환의 다른 로봇 바로 옆(1 m 안)은 뺀다."""
+    def _detour_spot(self, job: Job, state: State, members: set[str],
+                     cycle_zones: frozenset = frozenset()) -> Optional[dict]:
+        """희생 로봇에서 가장 가까운 빈 주차 위치. 순환의 다른 로봇 바로 옆(1 m 안)은 뺀다.
+
+        순환이 붙잡은 점유 존(대기 node·대기열·존 자원)을 지나야 닿는 자리도 뺀다 — 그 문을 지나야 하는 회피
+        노드는 순환을 못 푼다 (cleanroom2: 문 2 서쪽에서 막힌 로봇을 문 너머 동쪽 방 주차로 보내려 했다)."""
         from fms_server import charger_pool
         assignment = self._registry.assignment_for(job.robot_id)
         if assignment is None:
@@ -1982,8 +1990,20 @@ class JobCoordinator:
                 and math.hypot(p["x"] - state.pose.x, p["y"] - state.pose.y) > 0.3]
         if not pool:
             return None
-        return charger_pool.sort_by_distance(self._registry, job.site_id, pool, assignment.map_id,
-                                             (state.pose.x, state.pose.y))[0]
+        ordered = charger_pool.sort_by_distance(self._registry, job.site_id, pool, assignment.map_id,
+                                                (state.pose.x, state.pose.y))
+        if not cycle_zones:
+            return ordered[0]
+        for spot in ordered[:DETOUR_CANDIDATES]:
+            try:
+                gates = self.traffic.preview_gates(job, assignment.map_id, state,
+                                                   [Pose(x=spot["x"], y=spot["y"], theta=spot.get("theta", 0.0))],
+                                                   with_obstacles=False)
+            except Exception:
+                continue   # 갈 수 없는 자리
+            if not {zone_id for zone_id, _ in gates} & cycle_zones:
+                return spot
+        return None
 
     def tick_reroute(self, now: Optional[float] = None) -> None:
         """장애물에 막혀 서 있는 작업이 맵 전역 장애물을 피하는 다른 통로(자동문 등)로 갈 수 있으면 오더를 다시 만든다.

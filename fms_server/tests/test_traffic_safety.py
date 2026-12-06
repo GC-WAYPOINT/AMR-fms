@@ -249,3 +249,26 @@ def test_robot_inside_zone_is_never_detoured(safety):
     coord.tick_safety(now + 10)
     assert not events.query(kind="traffic.deadlock_resolve")
     assert events.query(kind="traffic.deadlock_unresolved")
+
+
+def test_detour_skips_parking_behind_the_deadlocked_zone(safety, monkeypatch):
+    """순환이 붙잡은 존을 지나야 닿는 주차 위치는 회피 노드로 고르지 않는다."""
+    from fms_server import task as task_module
+    e, coord, events = safety
+    e["mqtt"].connected = True
+    e["registry"].location_store("hq").create("park-1", "f1", 11, 8, 0, "parking")      # 가깝지만 z1 너머
+    e["registry"].location_store("hq").create("park-far", "f1", 1, 9, 0, "parking")
+    monkeypatch.setattr(coord.traffic, "preview_gates",
+                        lambda job, map_id, state, positions, with_obstacles: [("z1", "g1")] if positions[0].x == 11 else [])
+    a = working(e, "R1", "대기 node 사용 중")
+    b = working(e, "R2", "점유 존 진입 허가 대기", gate="g2")
+    a.priority, b.priority = 5, 1
+    lease(coord, f"wait:{KEY}:z1:g1", "R2", b, "wait", pose={"x": 5, "y": 3, "theta": 0}, radius=0.5)
+    lease(coord, f"zone:{KEY}:z1", "R1", a, "zone", bounds=BOUNDS)
+    _waiting_robot(e, a, 3, 3)
+    _waiting_robot(e, b, 13, 7)
+    now = time.time()
+    coord.tick_safety(now)
+    coord.tick_safety(now + task_module.DEADLOCK_RESOLVE_AFTER + 1)
+    done = events.query(kind="traffic.deadlock_resolve")
+    assert len(done) == 1 and done[0]["data"]["detour"] == "park-far"
