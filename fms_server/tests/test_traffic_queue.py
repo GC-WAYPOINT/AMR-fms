@@ -201,14 +201,22 @@ def test_route_failure_is_not_retried_every_second(env):
 
     coord.dispatch = fail
     job = env['jobs'].create('hq', [dict(type='move', target='east')], None, auto_assign=True)
+
+    def allocate(at):
+        # 재시도 간격만 검사한다. 느린 맵 갱신 중 최초 보고가 STALE로 바뀌는 조건을 섞지 않는다.
+        for record in env['fleet'].all():
+            p = record.state.pose
+            env['report'](record.robot_id, p.x, p.y)
+        coord.allocate_pending(at)
+
     t0 = 1_000_000.0
-    coord.allocate_pending(t0)
+    allocate(t0)
     assert len(calls) == 1 and env['jobs'].get(job.job_id).error == '경로 없음'   # 다른 로봇은 시도하지 않는다
-    coord.allocate_pending(t0 + 5)
+    allocate(t0 + 5)
     assert len(calls) == 1
-    coord.allocate_pending(t0 + ROUTE_RETRY_SECONDS + 1)
+    allocate(t0 + ROUTE_RETRY_SECONDS + 1)
     assert len(calls) == 2
     r = env['client'].post(BASE + '/zones', json=zone_body(env['version']))   # 맵이 바뀌면 바로 다시 시도
     assert r.status_code == 200, r.text
-    coord.allocate_pending(t0 + ROUTE_RETRY_SECONDS + 2)
+    allocate(t0 + ROUTE_RETRY_SECONDS + 2)
     assert len(calls) == 3
