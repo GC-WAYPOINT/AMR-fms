@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, Request
+import json
+
+from fastapi import APIRouter, HTTPException, Query, Request
 
 router = APIRouter(prefix="/api/v1", tags=["events"])
 
@@ -26,6 +28,49 @@ def record(request: Request, kind: str, **fields) -> None:
     if events is not None:
         fields.setdefault("actor", actor_of(request))
         events.record(kind, **fields)
+
+
+EXPORT_MAX_ROWS = 100_000   # API-121: 넘으면 422 (ERR-2009, MSG-121 "조건을 좁혀 주세요")
+CSV_COLUMNS = ("id", "time", "site_id", "kind", "severity", "robot_id", "job_id", "actor", "data")
+
+
+@router.get("/events/export")
+def export_events(request: Request, site: str | None = None, robot: str | None = None,
+                  job: str | None = None, kind: str | None = None, severity: str | None = None,
+                  since: float | None = None, until: float | None = None):
+    """API-121 이벤트 CSV 내보내기 (FR-A-21, 관리자). 필터는 API-120 과 같다. 오래된 것부터, 최대 10만 행.
+
+    엑셀에서 한글이 깨지지 않게 UTF-8 BOM 을 붙인다. time 은 ISO 8601 UTC, data 는 JSON 문자열.
+    """
+    import csv
+    import io
+    from datetime import datetime, timezone
+
+    from fastapi.responses import StreamingResponse
+
+    rows = request.app.state.events.query(site=site, robot=robot, job=job, kind=kind, severity=severity,
+                                          since=since, until=until, limit=EXPORT_MAX_ROWS + 1, ascending=True)
+    if len(rows) > EXPORT_MAX_ROWS:
+        raise HTTPException(422, f"내보낼 행이 {EXPORT_MAX_ROWS:,}개를 넘는다. 기간·유형 조건을 좁혀 주세요 (ERR-2009)")
+
+    def generate():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        buf.write("\ufeff")
+        writer.writerow(CSV_COLUMNS)
+        for i, e in enumerate(rows):
+            writer.writerow([e["id"], datetime.fromtimestamp(e["ts"], timezone.utc).isoformat(), e["site_id"] or "",
+                             e["kind"], e["severity"], e["robot_id"] or "", e["job_id"] or "", e["actor"] or "",
+                             json.dumps(e["data"], ensure_ascii=False) if e["data"] else ""])
+            if i % 1000 == 999:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+        yield buf.getvalue()
+
+    name = f"events-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.csv"
+    return StreamingResponse(generate(), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/events")

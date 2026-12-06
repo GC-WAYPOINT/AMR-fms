@@ -39,7 +39,8 @@ _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
 _USER_ADMIN_PREFIX = "/api/v1/users"
 _ADMIN_PREFIXES = ("/api/v1/auth/keys", "/api/v1/webhooks", _USER_ADMIN_PREFIX,
                    "/api/v1/experiments",                     # 실험 = 관리자 (FR-A-18)
-                   "/api/v1/ai/reload", "/api/v1/ai/models")
+                   "/api/v1/ai/reload", "/api/v1/ai/models",
+                   "/api/v1/events/export")                   # 이벤트 CSV 내보내기 = 관리자 (FR-A-21, API-121)
 _SITE = re.compile(r"^/api/v1/sites/[^/]+$")
 _FAULTS = re.compile(r"^/api/v1/robots/(?:[^/]+/)?faults$")   # 장애 주입 = 관리자 (FR-A-22, API-067)
 _USER_ROLE_TO_API_ROLE = {"ADMIN": "admin", "OPERATOR": "operator", "TRAINER": "viewer"}

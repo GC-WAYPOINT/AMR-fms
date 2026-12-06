@@ -168,3 +168,27 @@ def test_events_api(tmp_path):
         body = c.get("/api/v1/events", params={"site": site, "kind": "job."}).json()
         assert body["count"] == 1 and body["events"][0]["job_id"] == "hq-J0001"
         assert c.get("/api/v1/events", params={"limit": 0}).status_code == 422
+
+
+def test_events_csv_export(tmp_path, monkeypatch):
+    """FR-A-21 / API-121: API-120 과 같은 필터, 오래된 것부터, BOM 붙은 UTF-8 CSV, 10만 행 초과 422."""
+    import csv
+    import io
+
+    from fms_server.api import events as events_api
+    from fms_server.main import app
+    with TestClient(app) as c:
+        site = "events-csv-only"
+        app.state.events.record("job.success", site_id=site, job_id="hq-J0001", reason="완료")
+        app.state.events.record("robot.error", site_id=site, robot_id="AMR-001", severity="error")
+        r = c.get("/api/v1/events/export", params={"site": site})
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+        assert "attachment" in r.headers["content-disposition"]
+        text = r.content.decode("utf-8")
+        assert text.startswith("﻿")
+        rows = list(csv.reader(io.StringIO(text.lstrip("﻿"))))
+        assert rows[0] == list(events_api.CSV_COLUMNS)
+        assert [x[3] for x in rows[1:]] == ["job.success", "robot.error"]
+        assert '"reason": "완료"' in rows[1][8]
+        monkeypatch.setattr(events_api, "EXPORT_MAX_ROWS", 1)
+        assert c.get("/api/v1/events/export", params={"site": site}).status_code == 422
