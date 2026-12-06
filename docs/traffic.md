@@ -121,7 +121,7 @@ gate(진입 방향)마다 대기 node 뒤로 대기열 자리를 둘 수 있다 
 - location 이 비었을 때 같은 location 을 기다리며 대기 지점에 멈춰 선 로봇이 있으면 그 로봇이 먼저 임대를 받는다 (아직 오는 중인 로봇에게 먼저 주면 그 로봇이 대기 지점에서 막힌다).
 - 임대는 location 앞의 점유 존을 다 지난 뒤(존 허가를 받은 뒤)에 잡고, 로봇이 그 location node 를 지나거나 작업이 끝나면 푼다 (`traffic.location_reserve` / `traffic.location_release` 이벤트). 임대는 메모리에만 있어 서버를 다시 켜면 다음 State 로 다시 잡는다. location 을 기다리는 로봇은 wait-for 간선(`location:` 자원)으로 교착 감지에 들어간다.
 - 설정: `PUT /api/v1/sites/{site}/locations/{name}` 에 `{"wait_point": "SW", "max_inbound": 1}` (`wait_point: ""` = 지움, `max_inbound: 0` = 현장 기본). 다른 location 의 대기 지점으로 쓰이는 location 은 지울 수 없고, 이름을 바꾸면 참조가 따라간다.
-- RESERVATION 전략에서는 대기 지점 node 를 아직 넣지 않는다 (시공간 예약이 node 를 직접 다룬다). 동시 접근 상한은 적용된다.
+- RESERVATION 전략에서는 대기 지점 node 를 로드맵 확장 전에 명령 node 사이에 넣어(같은 규칙: 배정 때 location 이 사용 중일 때만) 시공간 예약 경로가 대기 지점을 지나게 한다. 허가·임대는 ZONE 과 같은 `_station_limit` 이 정하고, 대기 node 는 명령 진행률(`sources`)에 세지 않는다. 동시 접근 상한도 그대로 적용된다. (방식은 dev/minseok `location_access.insert_waits` 를 참고해 main 필드 `wait_point` 로 옮김)
 
 ## 교착·정체 감지
 

@@ -1,0 +1,3 @@
+# 선택 의존성 (FR-S-23 OPT 할당 전략). 없으면 OPT 현장은 COST 로 대체된다.
+# 설치: .venv/bin/pip install -r requirements-opt.txt
+ortools==9.15.6755

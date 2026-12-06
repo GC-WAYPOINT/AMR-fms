@@ -8,6 +8,7 @@ import DatasetsPage from './DatasetsPage.jsx'
 import ExperimentComparePage from './ExperimentComparePage.jsx'
 import FaultsPage from './FaultsPage.jsx'
 import ScenariosPage from './ScenariosPage.jsx'
+import ExperimentRunsPage from './ExperimentRunsPage.jsx'
 import MissionsPage from './MissionsPage.jsx'
 import MissionDetailPage from './MissionDetailPage.jsx'
 import JobDetailPage from './JobDetailPage.jsx'
@@ -68,6 +69,7 @@ const ADMIN_PAGES = {
   '/ai/training': { page: TrainingRunsPage },
   '/ai/datasets': { page: DatasetsPage },
   '/admin/experiments/scenarios': { label: '실험 시나리오', page: ScenariosPage },
+  '/admin/experiments/runs': { label: '실험 실행', page: ExperimentRunsPage },
   '/experiments/compare': { label: '실험 비교', page: ExperimentComparePage },
   '/admin/faults': { label: '장애 주입', page: FaultsPage },
   '/admin/policy': { label: '정책', page: DispatchRulesPage },
