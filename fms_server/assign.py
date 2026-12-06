@@ -92,6 +92,7 @@ def rank_candidates(
     for record, assignment in candidates:
         by_map.setdefault(assignment.map_id, []).append(record)
     goal_xy = (goal["pose"]["x"], goal["pose"]["y"])
+    pending_ai: list = []
     for map_id, group in by_map.items():
         robots_xy = [(r.state.pose.x, r.state.pose.y) for r in group]
         try:
@@ -134,23 +135,30 @@ def rank_candidates(
                 d = UNREACHABLE
             battery = battery_weight * (100.0 - r.state.battery.charge)
             base = d + extra + battery
-            wait = 0.0
-            if ai_cost is not None:
-                adjustment, problem = ai_cost(r, assignment_by_robot[r.robot_id], {
-                    "plan_dist_m": max(0.0, d + extra),
-                    "floors": floors,
-                })
-                if problem:
-                    reason = problem
-                    continue
-                if math.isfinite(adjustment):
-                    wait = wait_weight * max(0.0, adjustment)
-                    base += wait
-            costs[r.robot_id] = base
-            if terms is not None:
-                terms[r.robot_id] = {"travel": round(d, 3), "floor": round(extra, 3), "battery": round(battery, 3),
-                                     "wait": round(wait, 3), "total": round(base, 3)}
-    ranked = sorted(costs, key=lambda rid: (costs[rid], rid))
+            pending_ai.append((base, r.robot_id, r, assignment_by_robot[r.robot_id], d, extra, battery, floors))
+    # AI 비용(대기 예측·작업 후 배터리)은 후보마다 교통 오더를 시험 준비해 비싸다. 기본 비용이 낮은 AI_COST_TOPK 대만
+    # 계산하고 나머지는 그 뒤에 기본 비용 순으로 둔다 (큰 맵에서 배정 루프가 수십 초 락을 잡지 않게).
+    pending_ai.sort(key=lambda item: (item[0], item[1]))
+    tail = []
+    for rank, (base, rid, r, assignment, d, extra, battery, floors) in enumerate(pending_ai):
+        wait = 0.0
+        if ai_cost is not None and rank < AI_COST_TOPK:
+            adjustment, problem = ai_cost(r, assignment, {"plan_dist_m": max(0.0, d + extra), "floors": floors})
+            if problem:
+                reason = problem
+                continue
+            if math.isfinite(adjustment):
+                wait = wait_weight * max(0.0, adjustment)
+                base += wait
+            costs[rid] = base
+        elif ai_cost is not None:
+            tail.append(rid)
+        else:
+            costs[rid] = base
+        if terms is not None:
+            terms[rid] = {"travel": round(d, 3), "floor": round(extra, 3), "battery": round(battery, 3),
+                          "wait": round(wait, 3), "total": round(base, 3)}
+    ranked = sorted(costs, key=lambda rid: (costs[rid], rid)) + tail
     return ranked, None if ranked else reason
 
 
@@ -167,6 +175,7 @@ def _safe(fn, *args):
 # (설계서 TB-14 "OPT는 실패 시 COST 대체").
 
 STRATEGIES = ("GREEDY", "COST", "OPT")
+AI_COST_TOPK = 3           # AI 비용(교통 오더 시험 준비)을 계산할 기본 비용 상위 후보 수
 ROBOT_SPEED = 0.5          # m/s, 이동 시간 근사 (missions.ROBOT_SPEED 와 같다)
 SERVICE_SEC = 30.0         # 목적지에 먼저 가 있는 작업 하나당 대기 (초)
 CONGESTION_RADIUS = 3.0    # 목적지 이 반경 안의 다른 로봇을 혼잡으로 센다 (m)
