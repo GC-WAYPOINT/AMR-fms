@@ -53,17 +53,18 @@ def test_second_robot_waits_at_wait_point_until_location_frees(station):
     e = station
     a = go(e, 'R1')
     nodes = latest(a).nodes
-    assert [(n.position.x, n.position.y) for n in nodes] == [(8, 8), (8, 5)]   # 대기 지점 node 가 앞에 들어간다
-    assert released(a) == [True, True]                                          # 비어 있어 끝까지 허가
+    assert [(n.position.x, n.position.y) for n in nodes] == [(8, 5)]           # 비어 있으면 대기 지점을 거치지 않는다
+    assert released(a) == [True]
     assert [l['robot'] for l in e['coord'].traffic.station_lease_list('hq')] == ['R1']
 
     b = go(e, 'R3')
+    assert [(n.position.x, n.position.y) for n in latest(b).nodes] == [(8, 8), (8, 5)]   # 사용 중이면 대기 지점 node
     assert released(b) == [True, False]                                         # 대기 지점까지만
     assert b.traffic['waiting'].startswith('S 사용 중') and b.traffic['blocked_by'] == 'R1'
     edges = e['coord'].traffic.wait_graph()
     assert any(x['from'] == 'R3' and x['to'] == 'R1' and x['resource'].startswith('location:') for x in edges)
 
-    e['report']('R1', 8, 5, latest(a), node=1)                                  # R1 이 S 에 도착해 작업을 마쳤다
+    e['report']('R1', 8, 5, latest(a), node=0)                                  # R1 이 S 에 도착해 작업을 마쳤다
     finish(e, a)
     e['coord'].tick_traffic()
     assert released(b) == [True, False]                                         # 아직 S 에 서 있다
@@ -75,11 +76,43 @@ def test_second_robot_waits_at_wait_point_until_location_frees(station):
     assert not b.traffic.get('location_wait')
 
 
+def test_robot_at_wait_point_goes_before_far_robot(station):
+    """대기 지점에 먼저 와 선 로봇이 임대를 먼저 받는다 (멀리 있는 로봇이 잡고 대기 지점에서 막히지 않게)."""
+    e = station
+    a = go(e, 'R1')                       # S 사용
+    b = go(e, 'R2')                       # 대기 지점 node 포함
+    c = go(e, 'R3')                       # 대기 지점 node 포함
+    e['report']('R3', 8, 8, latest(c), node=0)                                  # R3 가 먼저 대기 지점에 와 섰다
+    e['report']('R1', 8, 5, latest(a), node=0)
+    finish(e, a)
+    e['report']('R1', 13, 7)                                                    # S 가 비었다
+    e['coord'].tick_traffic()
+    assert [l['robot'] for l in e['coord'].traffic.station_lease_list('hq')] == ['R3']
+    assert released(c) == [True, True] and released(b) == [True, False]
+    assert b.traffic['blocked_by'] == 'R3'
+
+
+def test_location_taken_after_dispatch_holds_before_location_node(station):
+    """대기 지점 없이 보냈는데 그사이 차면 location 바로 앞 node 까지만 허가한다."""
+    e = station
+    job = e['jobs'].create('hq', [dict(type='move', target='east'), dict(type='move', target='S')], 'R1')
+    e['coord'].dispatch(job.job_id)
+    assert [(n.position.x, n.position.y) for n in latest(job).nodes] == [(13, 3), (8, 5)]
+    e['coord'].traffic.station_leases.clear()                                   # (허가 전 상태로 되돌려)
+    e['report']('R2', 8, 5.2)                                                   # 그사이 다른 로봇이 S 위에 섰다
+    order = latest(job)
+    for n in order.nodes:
+        n.released = False
+    job.order_snapshot = order.model_dump(mode='json')
+    e['coord'].tick_traffic()
+    assert released(job) == [True, False] and '앞 node' in job.traffic['waiting']
+
+
 def test_idle_robot_on_location_is_asked_to_move_aside(station):
     e = station
     e['report']('R2', 8, 5.3, velocity=0.6)                                     # 지나가는 중이면 막지 않는다
     a = go(e, 'R1')
-    assert released(a) == [True, True]
+    assert released(a) == [True]                                                # 비었다고 보고 대기 지점 없이 바로
     finish(e, a)
     e['report']('R2', 8, 5.3)                                                   # 작업 없이 S 위에 서 있다
     b = go(e, 'R3')
@@ -91,8 +124,8 @@ def test_passing_location_node_releases_lease(station):
     e = station
     job = e['jobs'].create('hq', [dict(type='move', target='S'), dict(type='move', target='east')], 'R1')
     e['coord'].dispatch(job.job_id)
-    assert [(n.position.x, n.position.y) for n in latest(job).nodes] == [(8, 8), (8, 5), (13, 3)]
-    e['report']('R1', 9, 4, latest(job), node=2)                                # S node 를 지났다
+    assert [(n.position.x, n.position.y) for n in latest(job).nodes] == [(8, 5), (13, 3)]
+    e['report']('R1', 9, 4, latest(job), node=1)                                # S node 를 지났다
     e['coord'].tick_traffic()
     assert e['coord'].traffic.station_lease_list('hq') == []
 
