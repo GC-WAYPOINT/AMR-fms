@@ -255,3 +255,23 @@ def test_ai_rejecting_every_candidate_returns_reason(monkeypatch):
 
     assert ranked == [] and reason == "예측 배터리 부족"
     assert _safe(lambda: (_ for _ in ()).throw(RuntimeError("boom"))) is None
+
+
+def test_ai_candidate_cost_skips_traffic_probe_when_unused(env, monkeypatch):
+    """거리 경로 정책·assign_wait 꺼짐·배터리 모델 없음이면 후보마다 교통 오더를 시험 준비하지 않는다 (큰 맵 배정 지연)."""
+    from fms_server.ai_adapter import AIAdapter
+    c, _, jobs, coord, _, online = env
+    original = coord.ai
+    calls = []
+    real = coord.traffic.prepare
+    monkeypatch.setattr(coord.traffic, "prepare", lambda *a, **k: calls.append(1) or real(*a, **k))
+    try:
+        coord.ai = AIAdapter(timeout_ms=50)
+        online("AMR-001", x=1.1, y=1.1, battery=80.0)
+        online("AMR-002", x=8.0, y=8.0, battery=80.0)
+        job_id = publish(c, preset(c, to("a1")))
+        coord.allocate_pending()
+        assert jobs.get(job_id).robot_id is not None
+        assert len(calls) == 1          # 배정(dispatch) 한 번뿐, 후보 시험 준비 없음
+    finally:
+        coord.ai = original

@@ -779,9 +779,15 @@ class JobCoordinator:
             return 0.0, None
         now = time.time()
         snapshot = {"zones": []}
+        route_options = self.traffic.options(assignment.site_id, assignment.map_id)
+        # 후보마다 교통 오더를 시험 준비하는 것은 비싸다 (큰 맵의 여러 구간 작업이면 후보 하나에 1초 가까이, 작업 10건 ×
+        # 후보 10대면 배정 루프 한 번이 1분을 넘어 코디네이터 락을 잡는다: cleanroom2 10대 시험). 그 결과(존 특징)를
+        # 쓰는 곳은 거리 외 경로 정책의 대기 예측·assign_wait·배터리 모델뿐이라, 셋 다 아니면 건너뛴다.
+        needs_traffic = (route_options["route_policy"] != "distance" or route_options["assign_wait"]
+                         or not callable(getattr(self.ai, "has_model", None)) or self.ai.has_model("battery"))
         try:
             resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
-            if {step["map_id"] for step in resolved} == {assignment.map_id}:
+            if needs_traffic and {step["map_id"] for step in resolved} == {assignment.map_id}:
                 probe = copy.deepcopy(job)
                 probe.robot_id = record.robot_id
                 probe.resolved_steps = resolved
@@ -795,7 +801,6 @@ class JobCoordinator:
             log.debug("AI 후보 교통 특징 생성 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
 
         from fms_server.route_cost import RouteCostPolicy
-        route_options = self.traffic.options(assignment.site_id, assignment.map_id)
         route_cost = RouteCostPolicy(route_options["route_policy"], ai=self.ai)
         waits = []
         for zone in snapshot.get("zones", []):
