@@ -72,6 +72,9 @@ class NamedLocation:
     updated_at: str = ""
     zone_id: Optional[str] = None  # type == pickup/tray_return 일 때만. 연결된 pickup zone (불변 스테이션 ID)
     groups: list = field(default_factory=list)  # 충전소·대기 위치를 쓸 수 있는 로봇 그룹 (비면 누구나)
+    # FR-S-24: 이 location 이 사용 중이면 통로 대신 기다릴 location 이름, 이곳으로 동시에 향하는 작업 수 상한 (없으면 현장 기본)
+    wait_point: Optional[str] = None
+    max_inbound: Optional[int] = None
 
     @property
     def pose(self) -> Pose:
@@ -92,6 +95,10 @@ class NamedLocation:
             data["zone_id"] = self.zone_id
         if self.groups:
             data["groups"] = list(self.groups)
+        if self.wait_point:
+            data["wait_point"] = self.wait_point
+        if self.max_inbound:
+            data["max_inbound"] = self.max_inbound
         return data
 
     @classmethod
@@ -107,6 +114,8 @@ class NamedLocation:
             updated_at=data.get("updated_at", ""),
             zone_id=data.get("zone_id"),
             groups=list(data.get("groups") or []),
+            wait_point=data.get("wait_point") or None,
+            max_inbound=int(data["max_inbound"]) if data.get("max_inbound") else None,
         )
 
 
@@ -248,7 +257,12 @@ class LocationStore:
         theta: Optional[float] = None,
         type: Optional[str] = None,
         groups: Optional[list] = None,
+        wait_point: Optional[str] = None,
+        max_inbound: Optional[int] = None,
     ) -> tuple[NamedLocation, list[str]]:
+        """wait_point 는 "" 이면 지우고, max_inbound 는 0 이면 지운다 (FR-S-24). None 은 그대로 둔다."""
+        if max_inbound is not None and (isinstance(max_inbound, bool) or not 0 <= int(max_inbound) <= 50):
+            raise LocationError("동시 접근 상한은 0(현장 기본)~50 이어야 한다")
         if groups is not None:
             if any(not isinstance(g, str) or not g.strip() or len(g) > 64 for g in groups):
                 raise LocationError("그룹 이름은 1~64자 문자열이어야 한다")
@@ -271,14 +285,27 @@ class LocationStore:
                 raise LocationError("픽업·반납 지점 종류는 바꿀 수 없다. 픽업스테이션을 추가·삭제하세요.")
             if map_id is not None:
                 self._require_map(new_map)
+            new_wait = loc.wait_point if wait_point is None else (wait_point.strip() or None)
+            if new_wait is not None:
+                other = locs.get(new_wait)
+                if other is None or new_wait in (name, target_name):
+                    raise LocationError(f"대기 지점 {new_wait!r} 은 이 현장의 다른 location 이어야 한다")
+                if other.map_id != new_map:
+                    raise LocationError(f"대기 지점 {new_wait!r} 은 같은 맵({new_map})에 있어야 한다")
+            new_cap = loc.max_inbound if max_inbound is None else (int(max_inbound) or None)
             pose = Pose(x=new_x, y=new_y, theta=new_theta)
             loc = NamedLocation(
                 name=target_name, map_id=new_map, x=pose.x, y=pose.y, theta=pose.theta,
                 type=new_type, created_at=loc.created_at, updated_at=_now_iso(),
                 zone_id=loc.zone_id, groups=groups if groups is not None else list(loc.groups),
+                wait_point=new_wait, max_inbound=new_cap,
             )
             del locs[name]
             locs[target_name] = loc
+            if target_name != name:
+                for other in locs.values():   # 이 location 을 대기 지점으로 쓰던 곳도 새 이름으로
+                    if other.wait_point == name:
+                        other.wait_point = target_name
             self._save(locs)
         log.info("location 수정: %s -> 맵 %s (%.3f, %.3f, %.3f)", name, loc.map_id, loc.x, loc.y, loc.theta)
         return loc, self._pose_warnings(loc.map_id, loc.x, loc.y)
@@ -290,6 +317,9 @@ class LocationStore:
                 raise LocationNotFound(f"location {name!r} 없음")
             if locs[name].type in STATION_NODE_TYPES and not allow_pickup:
                 raise LocationError("픽업·반납 지점은 픽업스테이션 삭제로만 지울 수 있다")
+            users = sorted(n for n, other in locs.items() if other.wait_point == name)
+            if users:
+                raise LocationError(f"{', '.join(users)} 의 대기 지점이다 — 그 location 의 대기 지점을 먼저 바꾸세요")
             del locs[name]
             self._save(locs)
         log.info("location 삭제: %s", name)

@@ -26,6 +26,7 @@ from typing import Optional
 
 from common.schemas import (
     Action, ActionType, ActionStatus, Pose, LocalizationState,
+    ConnectionState,
     ErrorLevel,
     InstantActionType,
     Order,
@@ -60,6 +61,10 @@ class RouteBlocked(JobError):
         self.robot_specific = robot_specific
 
 
+DEADLOCK_RESOLVE_AFTER = 5.0     # FR-S-09: 교착이 이 시간(초) 이어지고 예약 회수로 안 풀리면 희생 로봇을 회피 노드로 보낸다
+DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에 기다리는 시간(초)
+DETOUR_WAIT_S = 8.0
+DETOUR_CANDIDATES = 4               # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
 
@@ -67,11 +72,16 @@ class JobNotFound(JobError):
     """job 을 못 찾음 (HTTP 404 급)."""
 
 
+class JobDependencyError(JobError):
+    """선행 작업이 없거나 이미 실패·취소 (HTTP 409, 설계서 ERR-4012)."""
+
+
 class JobConflict(JobError):
     """지금 상태로는 할 수 없음 (HTTP 409 급)."""
 
 
 class JobStatus(str, Enum):
+    BLOCKED = "blocked"      # 선행 작업 대기 (FR-S-20). 배정하지 않고, 선행이 모두 success 면 pending 으로 푼다
     PENDING = "pending"
     ASSIGNED = "assigned"
     WORKING = "working"
@@ -83,6 +93,24 @@ class JobStatus(str, Enum):
     @property
     def terminal(self) -> bool:
         return self in (JobStatus.SUCCESS, JobStatus.FAILED, JobStatus.CANCELED)
+
+
+# 선행 작업이 최종 실패·취소됐을 때 후속(blocked) 작업 처리 (FR-S-20). 값은 fms.db strategy_config.on_predecessor_failed 와
+# 같다. 설정 화면·API 는 운영 규칙(FR-A-23)에서 그 컬럼을 읽게 붙인다.
+DEPENDENCY_HOLD, DEPENDENCY_CASCADE = "HOLD", "CASCADE_CANCEL"
+DEPENDENCY_FAILURE_POLICY = DEPENDENCY_HOLD   # HOLD: blocked 로 두고 경고 이벤트(운영자 확인), CASCADE_CANCEL: 후속 작업도 취소
+
+
+def dependency_policy(source, site_id: str) -> str:
+    """현장 정책 (source 는 fn(site_id), 운영 규칙). 없거나 읽기 실패면 모듈 기본값."""
+    if source is not None:
+        try:
+            value = source(site_id)
+            if value is not None:
+                return value
+        except Exception:
+            log.exception("선행 실패 정책 조회 실패 (%s) — 기본값 사용", site_id)
+    return DEPENDENCY_FAILURE_POLICY
 
 
 def _now_iso() -> str:
@@ -244,6 +272,7 @@ class Job:
     robot_group: Optional[str] = None    # 이 그룹 로봇에만 배정
     system: Optional[str] = None         # 시스템 작업: "charge" | "staging" | "evacuation" | "recover"
     retry_of: Optional[str] = None       # 재시도 원본 job_id
+    depends_on: list[str] = field(default_factory=list)   # 선행 job_id (FR-S-20). 재시도하면 새 job_id 로 옮긴다
     external_id: Optional[str] = None    # 외부 주문 멱등 키
     reroutes: int = 0                    # 막힌 통로 때문에 오더를 다시 만든 횟수 (order_id 접미사 -rN)
     resume_from: int = 0                 # 재경로 뒤 오더가 이어받는 첫 명령 번호 (앞 명령은 이미 끝났다)
@@ -272,6 +301,7 @@ class Job:
             "priority": self.priority, "not_before": self.not_before, "deadline": self.deadline,
             "deadline_missed": self.deadline_missed, "robot_group": self.robot_group,
             "system": self.system, "retry_of": self.retry_of, "external_id": self.external_id,
+            "depends_on": self.depends_on,
             "reroutes": self.reroutes, "resume_from": self.resume_from,
         }
 
@@ -299,6 +329,7 @@ class Job:
             deadline=data.get("deadline"), deadline_missed=bool(data.get("deadline_missed", False)),
             robot_group=data.get("robot_group"), system=data.get("system"),
             retry_of=data.get("retry_of"), external_id=data.get("external_id"),
+            depends_on=list(data.get("depends_on", [])),
             reroutes=int(data.get("reroutes", 0)), resume_from=int(data.get("resume_from", 0)),
         )
 
@@ -364,7 +395,7 @@ class JobStore:
         self, site_id: str, commands: list[dict], robot_id: Optional[str] = None,
         *, auto_assign=False, preset_name=None, resolved_steps=None,
         priority: int = 0, not_before=None, deadline=None, robot_group=None, system=None,
-        retry_of=None, external_id=None,
+        retry_of=None, external_id=None, depends_on=None,
     ) -> Job:
         _check_seg(site_id, "site_id")
         if not commands:
@@ -374,19 +405,52 @@ class JobStore:
             _check_seg(robot_id, "robot_id")
         not_before, deadline = parse_time(not_before, "not_before"), parse_time(deadline, "deadline")
         with self._lock:
+            depends_on = self._check_dependencies(site_id, depends_on or [])
             n = self._seq.get(site_id, 0) + 1
             self._seq[site_id] = n
             job_id = f"{site_id}-J{n:04d}"
+            waiting = any(self._jobs[d].status != JobStatus.SUCCESS for d in depends_on)
             job = Job(job_id=job_id, site_id=site_id, commands=parsed, robot_id=robot_id,
+                      status=JobStatus.BLOCKED if waiting else JobStatus.PENDING,
                       auto_assign=auto_assign, preset_name=preset_name,
                       resolved_steps=copy.deepcopy(resolved_steps or []),
                       priority=int(priority), not_before=not_before, deadline=deadline,
                       robot_group=robot_group or None, system=system, retry_of=retry_of,
-                      external_id=external_id)
+                      external_id=external_id, depends_on=depends_on)
+            if retry_of is not None and retry_of in self._jobs:
+                self._move_dependency(retry_of, job_id)
             self._jobs[job_id] = job
             self._persist_site(site_id)
         log.info("job 생성: %s (명령 %d개, 로봇 %s)", job_id, len(parsed), robot_id or "-")
         return job
+
+    def dependents(self, job_id: str) -> list[Job]:
+        """job_id 를 선행으로 가진 작업들."""
+        with self._lock:
+            return [j for j in self._jobs.values() if job_id in j.depends_on]
+
+    def _check_dependencies(self, site_id: str, depends_on) -> list[str]:
+        """선행 목록 검증 (락 안). 새 작업만 기존 작업을 가리키므로 순환·자기 참조는 생기지 않는다."""
+        if isinstance(depends_on, str) or not all(isinstance(d, str) for d in depends_on):
+            raise JobError("depends_on 은 job_id 문자열 목록이어야 한다")
+        result = list(dict.fromkeys(depends_on))   # 순서 유지 중복 제거
+        for dep in result:
+            pre = self._jobs.get(dep)
+            if pre is None or pre.site_id != site_id:
+                raise JobDependencyError(f"선행 작업 {dep} 이 site {site_id} 에 없다")
+            if pre.status in (JobStatus.FAILED, JobStatus.CANCELED):
+                raise JobDependencyError(f"선행 작업 {dep} 은 이미 {pre.status.value} — 재시도한 작업을 선행으로 지정해라")
+        return result
+
+    def _move_dependency(self, old: str, new: str) -> None:
+        """재시도: old 를 기다리던 작업이 새 작업 new 를 기다리게 한다 (락 안, 영속화는 호출자가 한 번에)."""
+        if self._jobs[old].status == JobStatus.SUCCESS:
+            return   # 이미 풀려 기다리는 작업이 없다
+        for job in self._jobs.values():
+            if old in job.depends_on and job.status == JobStatus.BLOCKED:
+                job.depends_on = [new if d == old else d for d in job.depends_on]
+                job.touch()
+                log.info("선행 이전: %s 는 이제 %s 대신 %s 를 기다린다", job.job_id, old, new)
 
     def create_system(self, site_id: str, robot_id: str, plan: list[dict], system: str, label: str) -> Job:
         """목적지 명령 없이 stage 계획만 가진 시스템 작업 (승강기 칸 내 복구)."""
@@ -434,6 +498,9 @@ class JobStore:
                 raise JobNotFound(f"job {job_id!r} 없음")
             if job.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING):
                 raise JobError(f"job {job_id} 는 수행 중이다 — 먼저 취소해라")
+            waiting = [j.job_id for j in self._jobs.values() if job_id in j.depends_on and not j.status.terminal]
+            if waiting:
+                raise JobError(f"job {job_id} 를 선행으로 기다리는 작업이 있다: {', '.join(waiting)}")
             del self._jobs[job_id]
             self._persist_site(job.site_id)
         log.info("job 삭제: %s", job_id)
@@ -486,6 +553,16 @@ def compile_to_order(job: Job, registry: SiteRegistry) -> Order:
                                 Pose(**step["pose"]), command.params["entry"])
         nodes.append(OrderNode(node_id=f"{order_id}-n{i}", sequence_id=len(nodes),
                                released=True, position=Pose(**step["pose"]), action=action))
+
+    # FR-S-09 교착 해소: 회피 노드에 먼저 들러 잠시 머문 뒤 남은 명령을 잇는다 (원래 명령 번호에는 세지 않는다).
+    detour = ((job.traffic or {}).get("rerouting") or {}).get("detour")
+    if detour:
+        wait = Action(action_id=f"{order_id}-detour-wait", action_type=ActionType.WAIT,
+                      duration=float(detour.get("wait", DETOUR_WAIT_S)))
+        nodes.insert(0, OrderNode(node_id=f"{order_id}-detour", sequence_id=0, released=True, action=wait,
+                                  position=Pose(x=detour["x"], y=detour["y"], theta=detour.get("theta", 0.0))))
+        for k, n in enumerate(nodes):
+            n.sequence_id = k
 
     return Order(
         header_id=0,
@@ -551,6 +628,17 @@ class JobCoordinator:
         self._ai_decisions = {}
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
         self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
+        self.allocation_strategy = None  # fn(site_id) -> {allocator, weights, default_max_inbound} (FR-S-04, StrategyConfig.allocation)
+        # 배정 근거 기록 (FR-S-25): fn(job, robot_id, ranked, terms). main 이 assignment_log 저장을 건다.
+        self.assignment_recorders: list = []
+        # 현장별 선행 실패 정책 fn(site_id) -> HOLD|CASCADE_CANCEL (운영 규칙 FR-A-23). 없으면 DEPENDENCY_FAILURE_POLICY.
+        self.dependency_policy = None
+        # 장애 재배정 (FR-S-10, 12/5 팀장 결정: 조건부 자동 재배정). 메모리에만 둔다 (재시작하면 비워진다).
+        self._quarantine: dict[str, dict] = {}    # robot_id -> {order_id, job_id, last_cancel}: 옛 오더 취소 확인 전 배정 제외
+        self._pending_drop: dict[str, dict] = {}  # robot_id -> {job_id, container, target}: 적재 후 장애, 복귀하면 DROP_ONLY
+        # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
+        self.command_listeners: list = []   # fn(job, index, command): pickup·drop 명령이 끝났다
+        self.finish_listeners: list = []    # fn(job): 작업이 success·failed·canceled 가 됐다
         self._unsubscribe = None
         self._lock = threading.RLock()
         from fms_server.traffic import TrafficController
@@ -692,9 +780,15 @@ class JobCoordinator:
             return 0.0, None
         now = time.time()
         snapshot = {"zones": []}
+        route_options = self.traffic.options(assignment.site_id, assignment.map_id)
+        # 후보마다 교통 오더를 시험 준비하는 것은 비싸다 (큰 맵의 여러 구간 작업이면 후보 하나에 1초 가까이, 작업 10건 ×
+        # 후보 10대면 배정 루프 한 번이 1분을 넘어 코디네이터 락을 잡는다: cleanroom2 10대 시험). 그 결과(존 특징)를
+        # 쓰는 곳은 거리 외 경로 정책의 대기 예측·assign_wait·배터리 모델뿐이라, 셋 다 아니면 건너뛴다.
+        needs_traffic = (route_options["route_policy"] != "distance" or route_options["assign_wait"]
+                         or not callable(getattr(self.ai, "has_model", None)) or self.ai.has_model("battery"))
         try:
             resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
-            if {step["map_id"] for step in resolved} == {assignment.map_id}:
+            if needs_traffic and {step["map_id"] for step in resolved} == {assignment.map_id}:
                 probe = copy.deepcopy(job)
                 probe.robot_id = record.robot_id
                 probe.resolved_steps = resolved
@@ -708,7 +802,6 @@ class JobCoordinator:
             log.debug("AI 후보 교통 특징 생성 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
 
         from fms_server.route_cost import RouteCostPolicy
-        route_options = self.traffic.options(assignment.site_id, assignment.map_id)
         route_cost = RouteCostPolicy(route_options["route_policy"], ai=self.ai)
         waits = []
         for zone in snapshot.get("zones", []):
@@ -844,6 +937,8 @@ class JobCoordinator:
         target_robot = robot_id or job.robot_id
         if not target_robot:
             raise JobError("배정할 로봇이 없다 (robot_id 를 줘라)")
+        if target_robot in self._quarantine:
+            raise JobError(f"{target_robot} 는 장애 뒤 옛 오더 취소 확인을 기다리는 중이다")
 
         if any(j.robot_id == target_robot and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
                for j in self._store.list()):
@@ -1027,7 +1122,8 @@ class JobCoordinator:
         job.stage += 1
         job.stage_data = {}
         if job.stage >= len(job.plan):
-            job.done_commands = len(job.commands)
+            before, job.done_commands = job.done_commands, len(job.commands)
+            self._commands_done(job, before)   # 진행률에 안 잡힌 마지막 명령까지 (FR-S-19)
             self._finish(job, JobStatus.SUCCESS, None)
             return False
         job.touch()
@@ -1043,7 +1139,7 @@ class JobCoordinator:
                 return
             fatal = [e for e in record.state.errors if e.level == ErrorLevel.FATAL]
             if fatal:
-                self._fail_multi(job, "; ".join(e.error_type for e in fatal))
+                self._fault(job, "; ".join(e.error_type for e in fatal))
                 return
             if not self._run_stage(job, job.plan[job.stage], record):
                 return
@@ -1099,9 +1195,11 @@ class JobCoordinator:
                 elif state.state == RobotState.ERROR:
                     self._fail_multi(job, "로봇이 ERROR 상태")
                 elif state.state in (RobotState.IDLE, RobotState.CHARGING):
+                    before = job.done_commands
                     for n in stage["nodes"]:
                         if n["cmd"] is not None:
                             job.done_commands = max(job.done_commands, n["cmd"] + 1)
+                    self._commands_done(job, before)
                     return self._advance_stage(job)
                 return False
             if now - sd["sent_at"] > ORDER_ACK_TIMEOUT:
@@ -1407,6 +1505,7 @@ class JobCoordinator:
         if job.done_commands != before:
             job.touch()
             self._store.save(job)
+            self._commands_done(job, before)
 
     @_serialized
     def cancel(self, job_id: str, *, actor: Optional[str] = None, reason: Optional[str] = None) -> Job:
@@ -1425,7 +1524,57 @@ class JobCoordinator:
         self._event("job.cancel_requested", job, actor=actor, reason=reason)
         if job.status == JobStatus.CANCELED:
             self._event("job.canceled", job, actor=actor)
+            self._resolve_dependents(job)
+            self._notify_finished(job)
         return job
+
+    def _commands_done(self, job: Job, before: int) -> None:
+        """명령 before..done_commands-1 이 끝났다. pickup·drop 이면 재고 리스너에 알린다 (FR-S-19).
+        진행 경로가 여럿이라 같은 명령을 두 번 알릴 수 있다 — 리스너는 같은 보고를 다시 받아도 결과가 같아야 한다."""
+        upto = min(job.done_commands, len(job.commands))
+        for index in range(max(before, 0), upto):
+            command = job.commands[index]
+            if command.kind in ("pickup", "drop"):
+                for listener in self.command_listeners:
+                    try:
+                        listener(job, index, command)
+                    except Exception:   # 재고 기록 실패가 작업 진행을 막지 않게 한다
+                        log.exception("명령 완료 리스너 실패: %s #%d", job.job_id, index)
+
+    def _notify_finished(self, job: Job) -> None:
+        for listener in self.finish_listeners:
+            try:
+                listener(job)
+            except Exception:
+                log.exception("작업 종료 리스너 실패: %s", job.job_id)
+
+    def _resolve_dependents(self, job: Job) -> None:
+        """job 이 끝났다 — 이 작업을 선행으로 기다리던 blocked 작업을 처리한다 (FR-S-20, 설계서 6.2-26).
+
+        success 면 선행이 모두 success 인 작업을 pending 으로 푼다. failed·canceled 면 정책에 따라
+        HOLD: blocked 로 두고 경고 이벤트(운영자가 선행을 재시도하면 참조가 옮겨진다), CASCADE_CANCEL: 후속도 취소한다.
+        """
+        for other in self._store.dependents(job.job_id):
+            if other.status != JobStatus.BLOCKED:
+                continue
+            if job.status == JobStatus.SUCCESS:
+                if all(self._dependency_done(d) for d in other.depends_on):
+                    other.status = JobStatus.PENDING
+                    other.touch()
+                    self._store.save(other)
+                    log.info("선행 완료: %s blocked -> pending", other.job_id)
+                    self._event("job.unblocked", other, pre_job_id=job.job_id)
+            elif dependency_policy(self.dependency_policy, job.site_id) == DEPENDENCY_CASCADE:
+                self.cancel(other.job_id, actor="system", reason=f"선행 {job.job_id} {job.status.value}")
+            else:
+                self._event("job.dependency_failed", other, "warning", pre_job_id=job.job_id,
+                            pre_status=job.status.value)
+
+    def _dependency_done(self, job_id: str) -> bool:
+        try:
+            return self._store.get(job_id).status == JobStatus.SUCCESS
+        except JobNotFound:
+            return False
 
     def _policy(self, site_id: str) -> Optional[dict]:
         return self.battery.policy(site_id) if self.battery is not None else None
@@ -1441,7 +1590,7 @@ class JobCoordinator:
         self.tick_traffic()
         self.tick_multifloor()
         now = time.time() if now is None else now
-        from fms_server.assign import rank_candidates
+        from fms_server.assign import cost_rank, rank_candidates
         pending = sorted((j for j in self._store.list()
                           if j.status == JobStatus.PENDING and j.auto_assign),
                          key=lambda j: (-j.priority, j.created_at, j.job_id))
@@ -1475,9 +1624,20 @@ class JobCoordinator:
                     job.error = blocked
                     self._store.save(job)
                 continue
+            strategy, alloc = self._allocation(job.site_id)
+            # 동시 접근 상한 (FR-S-24 · FR-S-04): 전략과 상관없이. location.max_inbound 가 있으면 그것, 스테이션은 현장 기본
+            full = self._inbound_full(job, int(alloc.get("default_max_inbound") or 0))
+            if full:
+                if job.error != full:
+                    job.error = full
+                    self._store.save(job)
+                continue
             records = []
             for record in self._fleet.available_robots():
                 if job.robot_id and record.robot_id != job.robot_id:
+                    continue
+                if record.robot_id in self._quarantine:
+                    reason = "장애 뒤 옛 오더 취소 확인 대기 로봇"
                     continue
                 assignment = site.robots.get(record.robot_id)
                 if assignment is None:
@@ -1491,11 +1651,20 @@ class JobCoordinator:
                 ai_cost = (lambda record, assignment, metrics:
                            self._ai_candidate_cost(job, policy, record, assignment, metrics))
                 weights = self.assignment_policy.get(job.site_id) if self.assignment_policy is not None else None
+                terms: dict = {}
                 order, why = rank_candidates(job, records, self._registry, self._elevators(),
-                                             policy, ai_cost if self.ai is not None else None, weights)
+                                             policy, ai_cost if self.ai is not None else None, weights, terms)
+                if strategy == "COST" and order:
+                    ai_scale = float(alloc.get("congestion_lambda", 0.8)) if alloc.get("use_ai_congestion") else 0.0
+                    order = cost_rank(job, records, terms, weights=alloc.get("weights") or {}, now=now,
+                                      inbound=self._inbound(job.site_id, self._first_target(job), job.job_id),
+                                      others=self._positions(), ai_scale=ai_scale)
+                    if alloc.get("topk"):
+                        order = order[:int(alloc["topk"])]   # 후보 수 k (FR-A-12)
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None
+                terms = {}
             if why and not order:
                 reason = why
             dispatched = False
@@ -1503,6 +1672,11 @@ class JobCoordinator:
                 try:
                     self.dispatch(job.job_id, robot_id)
                     dispatched = True
+                    for recorder in self.assignment_recorders:
+                        try:
+                            recorder(job, robot_id, order, terms, strategy=strategy)
+                        except Exception:   # 기록 실패가 배정을 막지 않게 한다
+                            log.exception("배정 근거 기록 실패: %s", job.job_id)
                     break
                 except RouteBlocked as exc:
                     reason = str(exc)
@@ -1518,6 +1692,69 @@ class JobCoordinator:
                 if job.error != reason:
                     job.error = reason
                     self._store.save(job)
+
+    # -- 할당 전략 (FR-S-04) --------------------------------------------------
+
+    def _allocation(self, site_id: str) -> tuple[str, dict]:
+        """(전략, 설정 {weights, default_max_inbound, topk, use_ai_congestion, congestion_lambda}). 원본이 없거나 실패하면 GREEDY."""
+        from fms_server.assign import resolve_strategy
+        if self.allocation_strategy is None:
+            return "GREEDY", {}
+        try:
+            cfg = self.allocation_strategy(site_id) or {}
+        except Exception:
+            log.exception("할당 전략 조회 실패 %s — GREEDY", site_id)
+            return "GREEDY", {}
+        return resolve_strategy(cfg.get("allocator")), cfg
+
+    @staticmethod
+    def _first_target(job: Job) -> Optional[str]:
+        return next((c.target for c in job.commands if getattr(c, "target", None)), None)
+
+    def _inbound(self, site_id: str, target: Optional[str], exclude: str) -> int:
+        """target 으로 가는(명령에 target 이 있는) 진행 중 작업 수."""
+        if not target:
+            return 0
+        return sum(1 for j in self._store.list(site_id)
+                   if j.job_id != exclude and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
+                   and any(getattr(c, "target", None) == target for c in j.commands))
+
+    def _inbound_full(self, job: Job, limit: int) -> Optional[str]:
+        """작업이 가는 location 중 진행 중 작업이 상한 이상인 곳이 있으면 이유 (설계서 FR-S-04 후보 제외 · FR-S-24).
+
+        상한: location.max_inbound 가 있으면 그것(용도 무관), 없으면 작업 장소(스테이션·보관·버퍼)만 현장 기본 limit
+        (0 이하면 제한 없음). 경유점·주차·충전소는 기본 상한을 두지 않는다.
+        """
+        from common.map_annotations import LocationType
+        try:
+            locations = self._registry.location_store(job.site_id)
+        except Exception:
+            return None
+        for target in dict.fromkeys(getattr(c, "target", None) for c in job.commands):
+            if not target:
+                continue
+            try:
+                loc = locations.get(target)
+            except LocationNotFound:
+                continue
+            work = (LocationType.STATION.value, LocationType.STORAGE.value, LocationType.BUFFER.value)
+            cap = loc.max_inbound or (limit if loc.type in work else 0)
+            if cap <= 0:
+                continue
+            count = self._inbound(job.site_id, target, job.job_id)
+            if count >= cap:
+                return f"{target} 동시 접근 상한 ({count}/{cap})"
+        return None
+
+    def _positions(self) -> list:
+        """혼잡 계산용 로봇 위치 [(robot_id, map_id, x, y)]."""
+        out = []
+        for record in self._fleet.all():
+            assignment = self._registry.assignment_for(record.robot_id)
+            if record.state is None or assignment is None:
+                continue
+            out.append((record.robot_id, assignment.map_id, record.state.pose.x, record.state.pose.y))
+        return out
 
     def _site_versions(self, site_id):
         """현장 맵들의 활성 버전. 바뀌면(구역 편집 등) 경로 실패 대기를 풀고 바로 다시 시도한다."""
@@ -1562,7 +1799,8 @@ class JobCoordinator:
         traffic.obstacles.update(now)
         self.tick_reroute(now)
         if analysis["deadlocks"]:
-            traffic.revoke_safe(analysis)
+            if not traffic.revoke_safe(analysis):
+                self._resolve_deadlocks(analysis, now)
         # 길을 막고 선 유휴 로봇을 대기 위치로 보낸다 (자동 충전·대기 관리자가 있을 때만).
         requests, traffic.aside_requests = traffic.aside_requests, set()
         if self.battery is not None:
@@ -1622,8 +1860,13 @@ class JobCoordinator:
 
     @_serialized
     def _on_fleet_event(self, event: FleetEvent) -> None:
+        if event.kind == "connection":
+            if event.record.connection in (ConnectionState.OFFLINE, ConnectionState.CONNECTION_BROKEN):
+                self._on_robot_lost(event.robot_id, event.record.connection.value)
+            return
         if event.kind != "state":
             return
+        self._check_quarantine(event.robot_id, event.record)
         working = [j for j in self._store.jobs_for_robot(event.robot_id)
                    if j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)]
         for job in working:
@@ -1660,6 +1903,108 @@ class JobCoordinator:
     # -- 막힌 통로 재경로 -----------------------------------------------
 
     @_serialized
+    def _resolve_deadlocks(self, analysis: dict, now: float) -> list[str]:
+        """FR-S-09: 이어지는 교착 순환마다 최저 우선순위 로봇 하나를 회피 노드(가까운 빈 주차 위치)로 보낸다.
+
+        희생 로봇은 점유 존 밖에서 기다리는(존 예약이 없는) 단일 맵 ZONE 작업만 고른다 — 존 안의 로봇은 퇴장
+        증거 없이 오더를 바꾸지 않는다. 오더를 취소한 뒤 재경로와 같은 길(`_continue_reroute`)로 회피 노드를 앞에
+        넣은 새 오더를 보낸다. 우선순위가 같으면 나중에 배정된(진행이 덜 된) 로봇. 보낸 로봇 목록을 돌려준다.
+        """
+        if not getattr(self._mqtt, "connected", True):
+            return []
+        from fms_server.config import settings
+        traffic = self.traffic
+        tried = traffic.__dict__.setdefault("deadlock_tried", {})
+        sent = []
+        for deadlock in analysis["deadlocks"]:
+            key = frozenset(deadlock["robots"])
+            if now - deadlock["since"] < DEADLOCK_RESOLVE_AFTER or now - tried.get(key, -1e9) < DEADLOCK_RESOLVE_COOLDOWN:
+                continue
+            tried[key] = now
+            candidates = []
+            for robot_id in deadlock["robots"]:
+                job = next((j for j in self._store.jobs_for_robot(robot_id) if j.status == JobStatus.WORKING), None)
+                pick = self._detour_candidate(job, settings.reroute_max)
+                if pick is not None:
+                    candidates.append((job.priority, -(_epoch(job.dispatched_at) or 0), robot_id, job, pick))
+            if not candidates:
+                self._event("traffic.deadlock_unresolved", severity="warning", site_id=deadlock["site_id"],
+                            robots=deadlock["robots"], reason="회피 노드로 보낼 수 있는 로봇이 없다")
+                continue
+            _, _, robot_id, job, (done, state) = min(candidates, key=lambda c: c[:3])
+            # 자원 키: "zone:{site}/{map}:{zone_id}", "wait:…:{zone_id}:{gate}", "queue:…:{zone_id}:{gate}:{n}"
+            cycle_zones = frozenset(r.split(":")[2] for r in deadlock["resources"]
+                                    if r.split(":")[0] in ("zone", "wait", "queue") and len(r.split(":")) > 2)
+            spot = self._detour_spot(job, state, set(deadlock["robots"]), cycle_zones)
+            if spot is None:
+                self._event("traffic.deadlock_unresolved", job, "warning", robots=deadlock["robots"],
+                            reason="빈 회피 노드(주차 위치)가 없다")
+                continue
+            current = [(c["zone"], None if c.get("automatic") else c["gate"])
+                       for c in job.traffic.get("crossings", []) if not c["done"]]
+            job.traffic["rerouting"] = {"at": now, "from": done, "gates": [list(g) for g in current],
+                                        "reason": "deadlock",
+                                        "detour": {"x": spot["x"], "y": spot["y"], "theta": spot.get("theta", 0.0),
+                                                   "name": spot["name"], "wait": DETOUR_WAIT_S}}
+            self._store.save(job)
+            send_instant(self._mqtt, robot_id, InstantActionType.CANCEL_ORDER)
+            self._event("traffic.deadlock_resolve", job, "warning", robots=deadlock["robots"],
+                        resources=deadlock["resources"], detour=spot["name"],
+                        reason=f"교착 해소 — 최저 우선순위 {robot_id} 를 회피 노드 {spot['name']} 로 보낸다")
+            sent.append(robot_id)
+        return sent
+
+    def _detour_candidate(self, job: Optional[Job], reroute_max: int):
+        """회피 노드로 보내도 되는 작업이면 (이어받을 명령 번호, State), 아니면 None."""
+        if (job is None or job.plan or not job.robot_id or not job.traffic or job.traffic.get("rerouting")
+                or job.traffic.get("reservation") or job.traffic.get("roadmap") or job.reroutes >= reroute_max):
+            return None
+        if any(v["job"] == job.job_id and v["kind"] == "zone" for v in self.traffic.data["leases"].values()):
+            return None   # 존 안에 있거나 진입 허가를 받았다
+        record = self._fleet.get(job.robot_id)
+        if not self.traffic.fresh(record):
+            return None
+        s = record.state
+        if (s.order_id != job.order_id or s.paused or s.state != RobotState.BUSY
+                or any(a.status == ActionStatus.RUNNING for a in s.action_states)):
+            return None
+        sources = job.traffic.get("sources", {})
+        remaining = [job.resume_from + sources[n.node_id] for n in s.node_states if n.node_id in sources]
+        return (min(remaining), s) if remaining else None
+
+    def _detour_spot(self, job: Job, state: State, members: set[str],
+                     cycle_zones: frozenset = frozenset()) -> Optional[dict]:
+        """희생 로봇에서 가장 가까운 빈 주차 위치. 순환의 다른 로봇 바로 옆(1 m 안)은 뺀다.
+
+        순환이 붙잡은 점유 존(대기 node·대기열·존 자원)을 지나야 닿는 자리도 뺀다 — 그 문을 지나야 하는 회피
+        노드는 순환을 못 푼다 (cleanroom2: 문 2 서쪽에서 막힌 로봇을 문 너머 동쪽 방 주차로 보내려 했다)."""
+        from fms_server import charger_pool
+        assignment = self._registry.assignment_for(job.robot_id)
+        if assignment is None:
+            return None
+        pool = charger_pool.free_parkings(self._registry, self._fleet, self._store, job.site_id, job.robot_id,
+                                          robot_groups=assignment.groups, map_id=assignment.map_id)
+        others = [r.state.pose for r in (self._fleet.get(m) for m in members if m != job.robot_id)
+                  if r is not None and r.state is not None]
+        pool = [p for p in pool if all(math.hypot(p["x"] - o.x, p["y"] - o.y) > 1.0 for o in others)
+                and math.hypot(p["x"] - state.pose.x, p["y"] - state.pose.y) > 0.3]
+        if not pool:
+            return None
+        ordered = charger_pool.sort_by_distance(self._registry, job.site_id, pool, assignment.map_id,
+                                                (state.pose.x, state.pose.y))
+        if not cycle_zones:
+            return ordered[0]
+        for spot in ordered[:DETOUR_CANDIDATES]:
+            try:
+                gates = self.traffic.preview_gates(job, assignment.map_id, state,
+                                                   [Pose(x=spot["x"], y=spot["y"], theta=spot.get("theta", 0.0))],
+                                                   with_obstacles=False)
+            except Exception:
+                continue   # 갈 수 없는 자리
+            if not {zone_id for zone_id, _ in gates} & cycle_zones:
+                return spot
+        return None
+
     def tick_reroute(self, now: Optional[float] = None) -> None:
         """장애물에 막혀 서 있는 작업이 맵 전역 장애물을 피하는 다른 통로(자동문 등)로 갈 수 있으면 오더를 다시 만든다.
 
@@ -1806,7 +2151,7 @@ class JobCoordinator:
 
         fatal = [e for e in state.errors if e.level == ErrorLevel.FATAL]
         if fatal:
-            self._finish(job, JobStatus.FAILED, "; ".join(e.error_type for e in fatal))
+            self._fault(job, "; ".join(e.error_type for e in fatal))
             return
 
         if state.order_id == job.order_id:
@@ -1833,9 +2178,10 @@ class JobCoordinator:
                 self._event("job.working", job)
             done += job.resume_from
             if done != job.done_commands:
-                job.done_commands = done
+                before, job.done_commands = job.done_commands, done
                 job.touch()
                 self._store.save(job)
+                self._commands_done(job, before)
             return
 
         if job.acknowledged:
@@ -1843,10 +2189,121 @@ class JobCoordinator:
             if state.order_id is not None:
                 self._finish(job, JobStatus.FAILED, "로봇이 다른 오더로 전환됨")
             elif state.state == RobotState.ERROR:
-                self._finish(job, JobStatus.FAILED, "로봇이 ERROR 상태")
+                self._fault(job, "로봇이 ERROR 상태")
             elif state.state in (RobotState.IDLE, RobotState.CHARGING):
-                job.done_commands = len(job.commands)
+                before, job.done_commands = job.done_commands, len(job.commands)
+                self._commands_done(job, before)   # 진행률에 안 잡힌 마지막 명령까지 (FR-S-19)
                 self._finish(job, JobStatus.SUCCESS, None)
+
+    # -- 장애 재배정 (FR-S-10) -------------------------------------------
+    # 12/5 팀장 결정: 연결 끊김(OFFLINE·LWT)·오류(ERROR·FATAL)만 복제해 재배정한다. STALE(보고 지연)·수신 불명확·
+    # 운영자 취소는 복제하지 않는다. 복제 뒤 원래 로봇은 옛 오더를 CANCEL 하고 취소 확인(orderId 비움) 전까지 배정 제외.
+
+    def _on_robot_lost(self, robot_id: str, connection: str) -> None:
+        for job in self._store.jobs_for_robot(robot_id):
+            if job.status in (JobStatus.ASSIGNED, JobStatus.WORKING):
+                self._fault(job, f"로봇 연결 끊김 ({connection})")
+
+    def _fault(self, job: Job, reason: str) -> None:
+        """로봇 장애로 작업을 끝낸다: 원래 작업 FAILED(사유) + 복제 PENDING(retry_of) 또는 적재 후 장애 복구 대기."""
+        robot_id, order_id = job.robot_id, job.order_id
+        loaded = self._loaded(job)
+        clone = None
+        if job.system is None and loaded is None:
+            # 종료 리스너(미션 상태)가 볼 수 있게 복제를 먼저 만든다. 같은 락 안이라 아직 배정되지 않는다.
+            try:
+                clone = self._store.create(
+                    job.site_id, [c.to_dict() for c in job.commands], auto_assign=True,
+                    resolved_steps=job.resolved_steps, preset_name=job.preset_name, priority=job.priority,
+                    not_before=job.not_before, deadline=job.deadline, robot_group=job.robot_group,
+                    retry_of=job.job_id, external_id=job.external_id)
+            except JobError as exc:
+                log.warning("장애 재배정 복제 실패 %s: %s", job.job_id, exc)
+        if job.plan:
+            self._fail_multi(job, reason)
+        else:
+            self._finish(job, JobStatus.FAILED, reason)
+        if robot_id:
+            self._quarantine[robot_id] = {"order_id": order_id, "job_id": job.job_id, "last_cancel": 0.0}
+        if clone is not None:
+            log.info("장애 재배정: %s -> %s (%s)", job.job_id, clone.job_id, reason)
+            self._event("job.reassigned", job, "warning", new_job_id=clone.job_id, reason=reason)
+        elif loaded is not None and robot_id:
+            container, target = loaded
+            self._pending_drop[robot_id] = {"job_id": job.job_id, "container": container, "target": target}
+            self._event("job.fault_loaded", job, "warning", container_id=container, target=target,
+                        alert_key=job.job_id,
+                        message=f"{robot_id} 가 {container} 를 실은 채 장애 ({reason}) — 복귀하면 {target} 로 내려놓는다,"
+                                " 움직일 수 없으면 운영자 확인 필요")
+
+    @staticmethod
+    def _loaded(job: Job):
+        """PICK 을 마치고 DROP 전에 장애가 났으면 (컨테이너, 내려놓을 곳)."""
+        held = None
+        for index, command in enumerate(job.commands[:job.done_commands]):
+            if command.kind == "pickup":
+                held = (command.params or {}).get("payload_id") or ""
+            elif command.kind == "drop":
+                held = None
+        if held is None:
+            return None
+        target = next((c.target for c in job.commands[job.done_commands:] if c.kind == "drop"), None)
+        return (held, target) if target else None
+
+    def _check_quarantine(self, robot_id: str, record) -> None:
+        q = self._quarantine.get(robot_id)
+        state = record.state if record is not None else None
+        if state is None:
+            return
+        if q is None:
+            # 오더 정리 때 아직 움직일 수 없었던 적재 로봇: 오류가 풀리면 그때 내려놓는다
+            pending = self._pending_drop.get(robot_id)
+            if pending is not None and state.order_id is None and self._healthy(state):
+                self._drop_only(robot_id, pending)
+            return
+        if state.order_id is not None:
+            if state.order_id == q["order_id"] or state.order_id.startswith(q["job_id"] + "-"):
+                now = time.time()
+                if now - q["last_cancel"] >= 2.0 and getattr(self._mqtt, "connected", True):
+                    send_instant(self._mqtt, robot_id, InstantActionType.CANCEL_ORDER)
+                    q["last_cancel"] = now
+                    log.info("복귀 로봇 %s 의 옛 오더 %s 취소 요청", robot_id, state.order_id)
+            return   # 오더가 비워질 때까지 배정 제외
+        del self._quarantine[robot_id]
+        log.info("복귀 로봇 %s 옛 오더 정리 확인 — 배정 대상으로 복귀", robot_id)
+        self._event("robot.fault_cleared", None, site_id=self._site_of(robot_id), robot_id=robot_id,
+                    job_id=q["job_id"])
+        pending = self._pending_drop.get(robot_id)
+        if pending is not None and self._healthy(state):
+            self._drop_only(robot_id, pending)
+
+    @staticmethod
+    def _healthy(state) -> bool:
+        return state.state != RobotState.ERROR and not any(e.level == ErrorLevel.FATAL for e in state.errors)
+
+    def _drop_only(self, robot_id: str, pending: dict) -> None:
+        """적재 후 장애에서 돌아온 로봇에 원래 목적지로 내려놓는 작업 (같은 로봇 지정, retry_of = 원 작업)."""
+        try:
+            original = self._store.get(pending["job_id"])
+            commands = [{"type": "drop", "target": pending["target"], "duration": 5,
+                         "params": {"payload_id": pending["container"]} if pending["container"] else {}}]
+            resolved = resolve_steps([_parse_command(c) for c in commands], original.site_id, self._registry)
+            job = self._store.create(original.site_id, commands, robot_id, auto_assign=True, resolved_steps=resolved,
+                                     priority=original.priority, retry_of=original.job_id)
+        except Exception as exc:
+            log.warning("DROP_ONLY 작업 생성 실패 (%s): %s", robot_id, exc)
+            return
+        del self._pending_drop[robot_id]
+        log.info("DROP_ONLY %s: %s 의 %s -> %s", job.job_id, robot_id, pending["container"], pending["target"])
+        self._event("job.drop_only", job, from_job_id=original.job_id, container_id=pending["container"])
+
+    def _site_of(self, robot_id: str) -> Optional[str]:
+        assignment = self._registry.assignment_for(robot_id)
+        return assignment.site_id if assignment is not None else None
+
+    def quarantined(self) -> dict:
+        """배정 제외 중인 로봇 (관측·시험용)."""
+        return {rid: dict(q) for rid, q in self._quarantine.items()}
 
     def _finish(self, job: Job, status: JobStatus, error: Optional[str]) -> None:
         job.status = status
@@ -1861,3 +2318,5 @@ class JobCoordinator:
                     "error" if status == JobStatus.FAILED else "info", error=error,
                     duration=self._since(job.dispatched_at),
                     done_commands=job.done_commands, total_commands=len(job.commands))
+        self._resolve_dependents(job)
+        self._notify_finished(job)

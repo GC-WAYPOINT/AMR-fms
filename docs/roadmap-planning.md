@@ -42,12 +42,15 @@ INF-01 PR #119의 공용 `Data.sql`과 같다. metadata에는 생성 차체 폭�
 | POST `/generate` | `map_version`, `robot_width`(기본 0.5m), `max_edge_len`(기본 3m) | 그래프 초안, 저장 안 함 |
 | PUT 접두 경로 | 생성 응답 전체 Roadmap | 저장된 노드·엣지·연결 성분 수 |
 | GET 접두 경로 | 없음 | 활성 맵 버전의 저장된 그래프 |
+| POST `/validate` | 저장할 Roadmap 전체 | `{ok, components, issues[{kind, message, node_id?, edge_id?, nodes?}]}` — 저장 규칙(주행 영역·벽·폭·연결성·목적지 매핑)을 모두 모아 검사, 저장 안 함 |
 | POST `/plan` | `map_version`, `start`, `goal`, 선택 `speed`, `robot_width`, `edge_delays` | 노드 경로·좌표, `reserved: false` |
 | PUT `/routing` | `map_version`, `use_for_jobs` | 해당 맵에서 다음 작업에 로드맵 경로를 사용할지 전환 |
 
 `start`/`goal`은 노드 ID 또는 목적지 이름이며, `edge_delays`는 `{edge_id: 예측대기초}`다.
 잘못된 참조·음수/비유한 비용·벽 교차·경로 없음은 422, 버전 충돌은 409, 저장된 그래프 없음은 404다.
 `UNREACHABLE_LOCATION`, `DISCONNECTED_COMPONENTS` 경고가 있으면 보정해야 한다.
+
+수동 보정 화면은 React `/react/#/admin/roadmap` (SC-A06, FR-A-08): 맵 위에서 노드 추가·삭제·이동(이어진 엣지 길이 자동 보정), 엣지 추가·삭제, 방향·단일 점유·폭·제한 속도, 노드 종류·수용을 고치고 [연결성 검사](`/validate`)로 문제를 목록·빨강으로 본 뒤, 검사를 통과해야 저장한다. 목적지에 연결된 노드는 옮기거나 지울 수 없다.
 
 ## 경로 비용과 연동 경계
 

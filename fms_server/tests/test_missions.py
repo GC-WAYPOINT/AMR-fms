@@ -18,7 +18,7 @@ from fms_server.missions import (
     CONGESTION_LAMBDA, NO_FREE_SLOT, NO_STOCK, QUEUE_SEC, RETRY_SEC, URGENT_TRAVEL_WEIGHT, MissionConflict, MissionError, MissionNotFound, MissionPlanner,
 )
 from fms_server.sites import SiteRegistry
-from fms_server.task import JobStore
+from fms_server.task import JobStatus, JobStore
 from fms_server.tests.factories import make_state
 
 # 10 m × 10 m 맵. 보관 슬롯 S1(가까움)·S2(멂)·S3, 스테이션 ST-1·ST-2, 버퍼 BF-1·BF-2, 그 밖의 용도 P1.
@@ -70,7 +70,7 @@ class Env:
         self.inventory.register_containers("hq", [ContainerRow(1, cid, code, qty, station)], types)
 
     def dependencies(self):
-        return {tuple(r) for r in self.db.query("SELECT job_id, pre_job_id FROM job_dependency")}
+        return {(j.job_id, d) for j in self.jobs.list("hq") for d in j.depends_on}
 
     def slot_locks(self):
         return {r[0]: r[1] for r in self.db.query("SELECT location_id, mission_id FROM slot_lock")}
@@ -196,7 +196,7 @@ def test_supply_with_empty_box_at_station_retrieves_first(env):
     retrieve, supply = (env.jobs.get(j["job_id"]) for j in mission["jobs"])
     assert [(c.kind, c.target) for c in retrieve.commands] == [("pickup", "ST-2"), ("drop", "BF-1")]
     assert [(c.kind, c.target) for c in supply.commands] == [("pickup", "S1"), ("drop", "ST-2")]
-    assert retrieve.auto_assign and not supply.auto_assign
+    assert retrieve.status == JobStatus.PENDING and supply.status == JobStatus.BLOCKED and supply.auto_assign
     assert env.dependencies() == {(supply.job_id, retrieve.job_id)}
     assert mission["picks"]["retrieve"]["slot"]["chosen"]["name"] == "BF-1"
 
@@ -272,7 +272,7 @@ def test_exchange_retrieves_then_supplies(env):
     retrieve, supply = (env.jobs.get(j["job_id"]) for j in mission["jobs"])
     assert [(c.kind, c.target) for c in retrieve.commands] == [("pickup", "ST-1"), ("drop", "BF-2")]
     assert [(c.kind, c.target) for c in supply.commands] == [("pickup", "S1"), ("drop", "ST-1")]
-    assert retrieve.auto_assign and not supply.auto_assign   # 공급은 회수가 끝날 때까지 배정하지 않는다 (#71)
+    assert retrieve.status == JobStatus.PENDING and supply.status == JobStatus.BLOCKED   # 공급은 회수가 끝나야 풀린다
     assert retrieve.priority == supply.priority == 5
     assert env.dependencies() == {(supply.job_id, retrieve.job_id)}
     mid = mission["mission_id"]

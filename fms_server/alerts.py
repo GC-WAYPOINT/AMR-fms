@@ -43,7 +43,11 @@ CREATE TABLE IF NOT EXISTS alerts(
 );
 CREATE INDEX IF NOT EXISTS alerts_open ON alerts(resolved_at, key);
 """
-EVENT_RULES = {"job.failed": "job_failed", "job.deadline_missed": "deadline_missed"}
+EVENT_RULES = {"job.failed": "job_failed", "job.deadline_missed": "deadline_missed",
+               # 재고·미션 (FR-S-19): 이벤트의 message·alert_key 를 쓴다
+               "inventory.mismatch": "inventory_mismatch", "mission.on_hold": "mission_on_hold",
+               "mission.cleanup_needed": "mission_cleanup_needed",
+               "job.fault_loaded": "fault_loaded"}   # 적재 후 장애 (FR-S-10)   # 취소 후 로봇 위 컨테이너 (FR-U-11)
 
 
 def _row(r) -> dict:
@@ -144,9 +148,12 @@ class AlertManager:
         job = event["job_id"]
         if rule == "job_failed":
             message = f"작업 {job} 실패: {event['data'].get('error') or '원인 미상'}"
-        else:
+        elif rule == "deadline_missed":
             message = f"작업 {job} 마감 초과 ({event['data'].get('deadline')})"
-        self.open(rule, f"{rule}:{job}", message, site_id=event["site_id"],
+        else:
+            message = event["data"].get("message") or rule
+        key = event["data"].get("alert_key") or job
+        self.open(rule, f"{rule}:{key}", message, site_id=event["site_id"],
                   severity="error" if rule == "job_failed" else "warning",
                   job_id=job, robot_id=event["robot_id"])
 
@@ -252,6 +259,8 @@ class AlertManager:
                         continue
                     from fms_server.task import _epoch
                     start = max(_epoch(job.created_at) or now, _epoch(job.not_before) or 0)
+                    if job.depends_on:   # 선행 대기(blocked)가 풀린 시각부터 잰다 (FR-S-20)
+                        start = max(start, _epoch(job.updated_at) or 0)
                     if now - start >= PENDING_AFTER:
                         wanted[f"job_pending:{job.job_id}"] = dict(
                             site_id=site.site_id, job_id=job.job_id, rule="job_pending", severity="warning",

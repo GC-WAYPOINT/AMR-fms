@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -15,6 +16,7 @@ from ai.modeling import (
     ANOMALY_FEATURES, ANOMALY_WINDOW_FEATURES, ANOMALY_WINDOWS,
     ModelingError, choose_threshold, dataset_seeds, read_records, split_records,
 )
+from ai.resumable import checkpoint_store, fit_epochs, resume_default
 from ai.train_common import print_card
 
 
@@ -91,6 +93,8 @@ def train(
     epochs: int = 50,
     patience: int = 5,
     learning_rate: float = 1e-3,
+    checkpoint_dir: str | None = None,
+    resume: bool = False,
 ):
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -111,11 +115,8 @@ def train(
     loss_fn = nn.MSELoss()
     train_x = torch.from_numpy(normal)
     val_x = torch.from_numpy(validation_matrix[validation_normal])
-    best_loss = float("inf")
-    best_state = None
-    stale = 0
-    completed = 0
-    for epoch in range(epochs):
+
+    def step() -> float:
         model.train()
         optimizer.zero_grad()
         loss = loss_fn(model(train_x), train_x)
@@ -123,19 +124,14 @@ def train(
         optimizer.step()
         model.eval()
         with torch.no_grad():
-            validation_loss = float(loss_fn(model(val_x), val_x))
-        completed = epoch + 1
-        if validation_loss + 1e-8 < best_loss:
-            best_loss = validation_loss
-            best_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
-            stale = 0
-        else:
-            stale += 1
-            if stale >= patience:
-                break
-    if best_state is not None:
-        model.load_state_dict(best_state)
-    model.eval()
+            return float(loss_fn(model(val_x), val_x))
+
+    # AIS-17: 선점 뒤 재개. 데이터셋 해시·설정이 같은 실행의 체크포인트만 잇는다.
+    run_key = json.dumps({"dataset": manifest.get("sha256"), "windows": windows, "hidden": hidden, "epochs": epochs,
+                          "patience": patience, "seed": seed, "lr": learning_rate}, sort_keys=True)
+    model, completed = fit_epochs(model, optimizer, step, epochs=epochs, patience=patience,
+                                  store=checkpoint_store(checkpoint_dir, "anomaly-lstm-ae"), run_key=run_key,
+                                  resume=resume)
     all_errors = _errors(model, torch.from_numpy(validation_matrix))
     normal_errors = [all_errors[index] for index in validation_normal]
     threshold = choose_threshold(normal_errors, max_fpr=0.05)
@@ -182,11 +178,14 @@ def main() -> None:
     parser.add_argument("--patience", type=int, default=5)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--commit", default="unknown")
+    parser.add_argument("--checkpoint-dir", help="epoch 체크포인트 폴더 (기본: 환경변수 CHECKPOINT_DIR, 없으면 저장 안 함)")
+    parser.add_argument("--resume", action="store_true", default=resume_default(),
+                        help="체크포인트가 있으면 다음 epoch 부터 잇는다 (기본: AMR_RESUME=1 이면 켜짐)")
     args = parser.parse_args()
     print_card(train(
         args.data, args.out, seed=args.seed, commit=args.commit,
         windows=args.windows, hidden=args.hidden, epochs=args.epochs,
-        patience=args.patience,
+        patience=args.patience, checkpoint_dir=args.checkpoint_dir, resume=args.resume,
     ))
 
 

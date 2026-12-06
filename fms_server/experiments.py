@@ -442,6 +442,7 @@ class ScenarioStore:
 
 
 def run_command(name: str, seeds: list[int], fms_url: str) -> str:
-    """[실행 명령 복사] 용 러너 CLI 명령 (설계서 그림 6.50). 러너 YAML 실행은 SIM-12 범위다."""
+    """[실행 명령 복사] 용 러너 CLI 명령 (설계서 그림 6.50). 러너는 AMR-simulator experiments/runner.py (SIM-12) 이고
+    리포 루트에서 실행한다. 러너는 이 FMS 에서 시나리오를 이름으로 받아 격리 FMS·로봇으로 돌린다."""
     seed = seeds[0] if seeds else 0
-    return f"runner run --scenario {name} --seed {seed} --fms {fms_url}"
+    return f".venv/bin/python experiments/runner.py run --scenario {name} --seed {seed} --fms {fms_url}"

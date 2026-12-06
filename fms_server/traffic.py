@@ -35,6 +35,10 @@ ENTRY_WINDOW = 180.0         # 존 진입 시각을 이 시간(초)만큼 기억
 BEFORE_WAIT = ("대기 node 사용 중", "대기 node 주변 확인 대기")
 GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 PASS_THROUGH_DISTANCE = 1.5  # m. 줄 맨 앞 로봇이 대기 node 에 이만큼 가까워지면 서지 않고 존에 들어가게 허가한다
+STATION_MATCH_M = 0.05      # 오더 node 와 location 좌표가 이만큼 가까우면 그 location 으로 가는 node (FR-S-24)
+STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 멈춰 서 있으면 사용 중으로 본다
+STATION_MOVING_V = 0.05     # 이 속도(m/s) 이상이면 지나가는 로봇으로 본다
+WRONG_WAY_PENALTY_M = 1e6   # 일방통행 존을 반대 방향으로 지나는 경로에 붙이는 비용(m) — 다른 길이 있으면 그리로
 STOP_CLEARANCE = 0.12  # 도착 허용 오차를 포함해 임시 정차 위치가 경계 밖에 있도록 한다.
 
 
@@ -360,16 +364,31 @@ class ZonePlanner:
         resident = {id(z) for z in self.zones if z.gates
                     and any(intersects(bounds(z), p, self.margin) for p in (start, goal))}
         crossings, origin = [], start
-        for _ in range(sum(len(z.gates) for z in self.zones) + 1):
-            points = self.path(origin, goal, zone_penalties)
+        # 일방통행(진입 gate 하나) 존을 반대 방향으로 지나는 최단 경로가 나오면, 그 존을 아주 비싸게 두고 같은 출발점에서
+        # 다시 구한다 — 다른 통로(반대 방향 일방통행 문 등)로 돌아가게. 돌아갈 길이 없으면 예전처럼 오류.
+        penalties = dict(zone_penalties or {})
+        avoided = set()
+        for _ in range(sum(len(z.gates) for z in self.zones) + len(self.zones) + 1):
+            points = self.path(origin, goal, penalties)
             spans, xs, ys, vertex = self._spans(points)
             restart = None
+            retry = False
+            n0 = len(crossings)                                       # 이번 구간에서 붙인 것만 다시 구할 때 지운다
             for k, (zone, first, last) in enumerate(spans):
                 low = spans[k - 1][2] if k else -1                   # 이전 존 구간의 끝 표본
                 high = spans[k + 1][1] if k + 1 < len(spans) else len(xs)
                 if zone.gates and id(zone) not in resident:
-                    gate = self._pick_gate(zone, (xs[max(first - 1, 0)], ys[max(first - 1, 0)]),
-                                           (xs[min(last + 1, len(xs) - 1)], ys[min(last + 1, len(xs) - 1)]))
+                    try:
+                        gate = self._pick_gate(zone, (xs[max(first - 1, 0)], ys[max(first - 1, 0)]),
+                                               (xs[min(last + 1, len(xs) - 1)], ys[min(last + 1, len(xs) - 1)]))
+                    except TrafficError:
+                        if zone.zone_id in avoided:
+                            raise
+                        avoided.add(zone.zone_id)
+                        penalties[zone.zone_id] = WRONG_WAY_PENALTY_M
+                        del crossings[n0:]
+                        retry = True
+                        break
                     crossings.append((zone, gate))
                     restart = gate.exit
                     break
@@ -388,6 +407,8 @@ class ZonePlanner:
                 exit_pose = self._pose(xs, ys, after, last) if after is not None else None
                 wx, wy = self.model.world_to_pixel(wait.x, wait.y) if wait else (-1, -1)
                 crossings.append((zone, AutomaticGate(wait, exit_pose, f"auto-{wx}-{wy}")))
+            if retry:
+                continue
             if restart is None:
                 return crossings
             origin = restart
@@ -502,6 +523,8 @@ class TrafficController:
         self.doors = doors   # DoorController (자동문 존용). 없으면 자동문 존에서 문이 안 열려 계속 기다린다
         self.ai = ai         # AIAdapter. 경로 정책 ai 에서만 사용하며 실패하면 규칙값으로 대체한다
         self.aside_requests = set()   # (site_id, robot_id): 길을 막고 선 유휴 로봇. 코디네이터가 대기 위치로 보낸다
+        # FR-S-24 location 임대: "{site}/{map}:{location}" -> {job, robot, at}. 메모리에만 둔다 (재시작하면 다음 State 로 다시 잡는다)
+        self.station_leases: dict[str, dict] = {}
         self._motion = {}             # robot_id -> 정체 판정용 {x, y, since, waiting_since, reported}
         self.reroute_tried = {}       # job_id -> 마지막 재경로 판단 시각 (너무 자주 계산하지 않는다)
         self._deadlocks = {}          # frozenset(로봇) -> 처음 본 시각 (같은 순환을 반복 기록하지 않는다)
@@ -870,7 +893,9 @@ class TrafficController:
             raise TrafficError(str(exc)) from None
         if reservation_mode and roadmap is None:
             raise TrafficError('RESERVATION에는 저장된 로드맵과 use_for_jobs=true가 필요합니다.')
-        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None:
+        # FR-S-24: 대기 지점이 있는 location 으로 가는 node. RESERVATION 은 시공간 예약이 node 를 직접 다뤄 아직 넣지 않는다.
+        gated = {} if reservation_mode else self._station_gates(job, map_id, order)
+        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None and not gated:
             job.traffic = {}
             return order
         record = self.fleet.get(job.robot_id)
@@ -879,7 +904,8 @@ class TrafficController:
             raise TrafficError("이 로봇은 점유 존 제어를 지원하지 않습니다. 클라이언트를 갱신하세요")
         planner = self._planner(store, job.site_id, map_id, version, zones, state) if zones else None
         obstacles = self.obstacles.rects(job.site_id, map_id) if planner else []
-        nodes, crossings, sources = [], [], {}
+        nodes, crossings, sources, stations = [], [], {}, []
+        detour_shift = 1 if order.nodes and order.nodes[0].node_id.endswith("-detour") else 0
         route_forecast = []
         previous = state.pose
         open_crossing = None
@@ -936,12 +962,25 @@ class TrafficController:
                 if gate.exit is not None:
                     open_crossing["exit"] = insert(gate.exit, [z.zone_id])
                     open_crossing = None
+            if original.sequence_id in gated:
+                loc, wait_loc = gated[original.sequence_id]
+                # 배정할 때 location 이 비어 있으면 대기 지점 node 를 넣지 않는다: 바로 갈 로봇이 대기 지점(남이
+                # 서 있을 수 있는 자리)을 거치다 막히지 않게. 그사이 차면 location node 바로 앞 node 에서 기다린다.
+                wseq = None
+                if self._station_busy(job, map_id, loc):
+                    wseq = insert(Pose(x=wait_loc.x, y=wait_loc.y, theta=wait_loc.theta),
+                                  [open_crossing["zone"]] if open_crossing is not None else None)
+                stations.append({"location": loc.name, "wait_point": wait_loc.name, "wait": wseq, "node": len(nodes),
+                                 "pose": {"x": loc.x, "y": loc.y}, "wait_pose": {"x": wait_loc.x, "y": wait_loc.y},
+                                 "done": False})
             n = original.model_copy(deep=True)
             n.sequence_id, n.released = len(nodes), False
             if open_crossing is not None:
                 n.allowed_zone_ids = [open_crossing["zone"]]
-            if roadmap is None:
-                sources[n.node_id] = original.sequence_id
+            if n.node_id.endswith("-detour"):
+                pass   # FR-S-09 회피 노드: 원래 명령이 아니다
+            elif roadmap is None:
+                sources[n.node_id] = original.sequence_id - detour_shift
             elif original.sequence_id in roadmap['sources']:
                 sources[n.node_id] = roadmap['sources'][original.sequence_id]
             nodes.append(n)
@@ -951,6 +990,8 @@ class TrafficController:
                        "sources": sources, "waiting": "층별 이동 허가 대기",
                        "route_policy": self.options(job.site_id, map_id)["route_policy"],
                        "route_forecast": route_forecast}
+        if stations:
+            job.traffic["stations"] = stations
         if roadmap is not None:
             job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
         if reservation_mode:
@@ -1486,6 +1527,7 @@ class TrafficController:
         clear_waiting = False
         leases = self.data["leases"]
         t.pop("blocked_by", None)
+        station_through, station_wait = self._station_limit(job, order, s)
         reached = s.last_node_id in {n.node_id for n in order.nodes}
         for c in t["crossings"]:
             if c["done"]:
@@ -1507,7 +1549,7 @@ class TrafficController:
                 through = end_seq
                 clear_waiting = True
                 if not rolling:
-                    self.set_waiting(job, None)
+                    self._clear_or_station_wait(job, station_wait)
                 break
             wait = order.nodes[c["wait"]] if c["wait"] is not None else None
             door = c.get("door")
@@ -1589,7 +1631,7 @@ class TrafficController:
                 through = end_seq
                 clear_waiting = True
                 if not rolling:
-                    self.set_waiting(job, None)
+                    self._clear_or_station_wait(job, station_wait)
             else:
                 through = c["wait"] if wait is not None else -1
                 self.set_waiting(job, "점유 존 진입 허가 대기", c, "at_wait" if at_wait else "approach")
@@ -1597,8 +1639,10 @@ class TrafficController:
         else:
             clear_waiting = True
             if not rolling:
-                self.set_waiting(job, None)
+                self._clear_or_station_wait(job, station_wait)
         through = self.reservations.limit(job,order,s,through,clear_waiting=clear_waiting)
+        if station_through is not None:
+            through = min(through, station_through)
         changed = False
         for n in order.nodes:
             if n.sequence_id <= through and not n.released:
@@ -1613,6 +1657,166 @@ class TrafficController:
         order.order_update_id += 1
         order.timestamp = time.time()
         return order
+
+
+    # -- location 대기 지점 · 동시 접근 (FR-S-24) ------------------------------------
+    # 대기 지점(wait_point)이 지정된 location 으로 가는 오더는 그 location node 바로 앞에 대기 지점 node 를 넣는다.
+    # 그 location 을 다른 작업이 쓰고 있거나(임대) 다른 로봇이 멈춰 서 있으면 대기 지점까지만 허가한다.
+    # 임대는 로봇이 그 location node 를 지나면(last_node_sequence_id 가 더 크면) 또는 작업이 끝나면 푼다.
+    # 서 있는 로봇이 작업 없는 로봇이면 비켜 달라고 요청한다 (유휴 대기 위치 복귀, battery.move_aside).
+
+    def _station_gates(self, job, map_id, order):
+        """{원래 node sequence_id: (location, 대기 지점 location)}. node 좌표가 location 좌표와 같은 것만."""
+        try:
+            locations = self.registry.location_store(job.site_id).list()
+        except Exception:
+            return {}
+        by_name = {loc.name: loc for loc in locations}
+        targets = [loc for loc in locations if loc.wait_point and loc.map_id == map_id and loc.wait_point in by_name]
+        if not targets:
+            return {}
+        out = {}
+        for node in order.nodes:
+            p = node.position
+            loc = next((l for l in targets if math.hypot(l.x - p.x, l.y - p.y) < STATION_MATCH_M), None)
+            if loc is not None and by_name[loc.wait_point].map_id == map_id:
+                out[node.sequence_id] = (loc, by_name[loc.wait_point])
+        return out
+
+    def _station_limit(self, job, order, s):
+        """(허가 끝 seq 또는 None, 대기 표시 (reason, crossing, phase) 또는 None)."""
+        t = job.traffic
+        stations = t.get("stations") or []
+        if not stations:
+            return None, None
+        self._purge_station_leases()
+        leases = self.data["leases"]
+        for st in stations:
+            if st["done"]:
+                continue
+            key = f'{t["map"]}:{st["location"]}'
+            lease = self.station_leases.get(key)
+            mine = lease is not None and lease["job"] == job.job_id
+            if s.order_id == order.order_id and s.last_node_sequence_id > st["node"]:
+                st["done"] = True          # location node 를 지나 다음 node 로 간다
+                if mine:
+                    self._release_station(key, "passed")
+                continue
+            if mine:
+                return None, None
+            # 이 location 앞의 점유 존을 아직 못 지났으면 존 허가가 먼저다 (임대를 일찍 잡아 남을 막지 않게)
+            for c in t.get("crossings", []):
+                # 이 location 보다 앞에 있는 점유 존 (대기 지점 node 가 없으면 location node 를 기준으로)
+                if c["done"] or c["wait"] is None or c["wait"] >= (st["wait"] if st["wait"] is not None else st["node"]):
+                    continue
+                owner = leases.get(f'zone:{t["map"]}:{c["zone"]}')
+                if not (owner and owner.get("job") == job.job_id):
+                    return None, None
+            standing = self._stopped_near(job, st["pose"]["x"], st["pose"]["y"], STATION_CLEAR_M)
+            if lease is None and standing is None:
+                standing = self._waiter_first(job, order, s, st)   # 대기 지점에 먼저 와 선 로봇이 먼저 들어간다
+            if lease is None and standing is None:
+                self.station_leases[key] = {"job": job.job_id, "robot": job.robot_id, "at": time.time(),
+                                            "site_id": job.site_id, "location": st["location"]}
+                self._station_event("traffic.location_reserve", job, st["location"])
+                t.pop("location_wait", None)
+                return None, None
+            holder = lease["robot"] if lease is not None else standing
+            t["blocked_by"] = holder
+            t["location_wait"] = {"location": st["location"], "holder": holder}
+            if st["wait"] is None:      # 대기 지점 node 없이 보낸 오더: location 바로 앞 node 까지만
+                reason = f"{st['location']} 사용 중 — 앞 node 에서 대기"
+                return st["node"] - 1, (reason, {"zone": f"location:{st['location']}", "gate": st["wait_point"]},
+                                        "approach")
+            wait = order.nodes[st["wait"]].position
+            at_wait = (s.order_id == order.order_id and s.last_node_id == order.nodes[st["wait"]].node_id
+                       and math.hypot(s.pose.x - wait.x, s.pose.y - wait.y) < 0.3)
+            reason = f"{st['location']} 사용 중 — 대기 지점 {st['wait_point']} 에서 대기"
+            return st["wait"], (reason, {"zone": f"location:{st['location']}", "gate": st["wait_point"]},
+                                "at_wait" if at_wait else "approach")
+        t.pop("location_wait", None)
+        return None, None
+
+    def _station_busy(self, job, map_id, loc):
+        """배정 시점에 location 을 다른 작업이 쓰거나(임대) 그리로 가는 중이거나 다른 로봇이 그 위에 서 있으면 True."""
+        key = f"{self.key(job.site_id, map_id)}:{loc.name}"
+        lease = self.station_leases.get(key)
+        if lease is not None and lease["job"] != job.job_id:
+            return True
+        for other in self.jobs.list():
+            if other.job_id == job.job_id or other.status.terminal or not other.traffic:
+                continue
+            if any(st["location"] == loc.name and not st["done"] for st in other.traffic.get("stations") or []):
+                return True
+        uid = self.registry.map_store(job.site_id).map_uid(map_id)   # prepare 중이라 job.traffic 이 아직 없다
+        for r in self.fleet.all():
+            if (r.robot_id != job.robot_id and r.state is not None and r.state.map_id == uid
+                    and abs(r.state.velocity) < STATION_MOVING_V
+                    and math.hypot(r.state.pose.x - loc.x, r.state.pose.y - loc.y) < STATION_CLEAR_M):
+                return True
+        return False
+
+    def _waiter_first(self, job, order, s, st):
+        """같은 location 을 기다리며 대기 지점에 멈춰 선 다른 로봇이 있고 나는 아직 거기 없으면 그 로봇 id.
+
+        location 이 비었을 때 임대를 배정 순서대로 주면, 아직 멀리 있는 로봇이 임대를 잡고 대기 지점(이미 남이
+        서 있는 자리)을 지나려다 막혀 서로 기다린다 (EXT-08 seed 902). 대기 지점에 먼저 온 로봇에게 먼저 준다.
+        """
+        wp = st.get("wait_pose")
+        if not wp:
+            return None
+        if math.hypot(s.pose.x - wp["x"], s.pose.y - wp["y"]) < 0.5:
+            return None
+        for other in self.jobs.list():
+            if other.job_id == job.job_id or other.status.terminal or not other.traffic or not other.robot_id:
+                continue
+            if not any(o["location"] == st["location"] and not o["done"] for o in other.traffic.get("stations") or []):
+                continue
+            r = self.fleet.get(other.robot_id)
+            if (r is not None and r.state is not None and abs(r.state.velocity) < STATION_MOVING_V
+                    and math.hypot(r.state.pose.x - wp["x"], r.state.pose.y - wp["y"]) < 0.5):
+                return other.robot_id
+        return None
+
+    def _stopped_near(self, job, x, y, margin):
+        """location 위에 멈춰 선 다른 로봇 (지나가는 로봇은 곧 비키므로 보지 않는다). 작업 없는 로봇이면 비켜 달라고 요청한다."""
+        for r in self._peers(job):
+            if r is None or r.state is None or abs(r.state.velocity) >= STATION_MOVING_V:
+                continue
+            if math.hypot(r.state.pose.x - x, r.state.pose.y - y) < margin:
+                if r.available_for_job(self.fleet.stale_after):
+                    self.aside_requests.add((job.site_id, r.robot_id))
+                return r.robot_id
+        return None
+
+    def _clear_or_station_wait(self, job, station_wait):
+        if station_wait is None:
+            self.set_waiting(job, None)
+        else:
+            self.set_waiting(job, *station_wait)
+
+    def _purge_station_leases(self):
+        for key, lease in list(self.station_leases.items()):
+            try:
+                job = self.jobs.get(lease["job"])
+            except Exception:
+                job = None
+            if job is None or job.status.terminal or job.robot_id != lease["robot"]:
+                self._release_station(key, "ended")
+
+    def _release_station(self, key, why):
+        lease = self.station_leases.pop(key, None)
+        if lease is not None and self.events is not None:
+            self.events.record("traffic.location_release", site_id=lease.get("site_id"), robot_id=lease["robot"],
+                               job_id=lease["job"], location=lease.get("location"), why=why)
+
+    def _station_event(self, kind, job, location):
+        if self.events is not None:
+            self.events.record(kind, site_id=job.site_id, robot_id=job.robot_id, job_id=job.job_id, location=location)
+
+    def station_lease_list(self, site_id=None):
+        """관측용 location 임대 목록."""
+        return [{"key": k, **v} for k, v in self.station_leases.items() if site_id is None or v.get("site_id") == site_id]
 
     # -- 교착·정체 감지 ----------------------------------------------------
 
@@ -1631,6 +1835,9 @@ class TrafficController:
         for job in active:
             t = job.traffic
             waiting = t.get("waiting") if t else None
+            location_wait = t.get("location_wait") if t else None
+            if location_wait:   # FR-S-24: location 을 쓰는(또는 그 자리에 서 있는) 로봇을 기다린다
+                add(job, location_wait["holder"], f'location:{t["map"]}:{location_wait["location"]}')
             if waiting:
                 key = t["map"]
                 current = next((c for c in t.get("crossings", []) if not c["done"]), None)

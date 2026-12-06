@@ -109,6 +109,11 @@ class AIAdapter:
             self._loaded.pop(kind, None)
             self._breaker_until.pop(kind, None)
 
+    def has_model(self, kind: str) -> bool:
+        """그 종류(예: "battery", "congestion:<map_id>")의 활성 모델이 실려 있나."""
+        with self._lock:
+            return kind in self._models
+
     def predict_wait(self, features: Mapping[str, Any]) -> Prediction:
         rule = (
             (float(features.get("queue_len", 0)) + float(features.get("reserved_ahead", 0)))

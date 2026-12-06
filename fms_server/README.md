@@ -15,7 +15,7 @@
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
-기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`, ADMIN 전용 계정 관리는 `/react/#/users`에서 제공한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
+기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`이고, ADMIN 전용으로 계정 관리 `/react/#/users`, 실험 시나리오 `/react/#/admin/experiments/scenarios`([실험 시나리오](../docs/experiments.md)), 장애 주입 `/react/#/admin/faults`([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22))를 제공한다. 사용자 관리 API 를 쓰려면 `FMS_AUTH=1` 이어야 한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
 실행에 다른 리포를 가져올 필요는 없다.
 
 ## 실행과 설정
@@ -32,7 +32,7 @@
 
 ## 신규 React 기본 화면
 
-기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다.
+기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다. 관리자 화면 목록(경로 → 화면, 상단 메뉴)은 `frontend/src/App.jsx` 의 `ADMIN_PAGES` 한 곳에 있다.
 
 | 경로 | 화면 |
 |---|---|
@@ -41,6 +41,17 @@
 | `/react/#/ai/training` | 학습 실행 진행·결과 조회와 멈춘 실행 정리 |
 | `/react/#/ai/datasets` | 데이터셋 원천 실행·seed 분할·샘플 수·특징 목록 조회 |
 | `/react/#/experiments/compare` | `ai.experiment_report`의 `summary.json` 표·그래프 비교 |
+| `/react/#/admin/experiments/scenarios` | 실험 시나리오 작성·검증·저장, 러너 실행 명령 복사 ([실험 시나리오](../docs/experiments.md)) |
+| `/react/#/admin/faults` | 시험용 장애 주입·해제 ([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22)) |
+| `/react/#/admin/policy` | 할당·트래픽 정책(API-080·081)과 운영 규칙(선행 실패 처리·OPT 주기 등, API-084·085) 편집 |
+| `/react/#/admin/roadmap` | 로드맵 수동 편집과 저장 전 검사 ([로드맵](../docs/roadmap-planning.md#api)) |
+| `/react/#/missions`, `/missions/{id}` | 미션 목록·필터·요청(미리보기)·상세·취소 (운영자 이상) |
+| `/react/#/jobs/{id}` | 작업 상세: 소속 미션·선행·지표·배정 근거·타임라인 |
+| `/react/#/inventory` | 자재별 수량, 자리별 컨테이너·잠금, 로봇에 실린 컨테이너 |
+
+API 401 이면 React 가 세션 만료 화면(SC-E01)으로 보내고 다시 로그인하면 원래 화면으로 돌아간다. [로그아웃]은 서버에서 토큰을 폐기한다 (`POST /auth/logout`).
+기존 관제 맵의 표시 항목 [예약 현황]은 로드맵 노드·엣지와 자원별 허가(실선)·예약 시간창(점선)을 겹친다 (FR-U-05).
+
 빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
 
 ```bash
@@ -191,7 +202,10 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 - 자재가 있으면 수량 1 이상·`STORED`, 자재가 없으면 수량 0·`EMPTY`(빈 컨테이너)로 등록한다. 등록마다 `inventory_log` 에 `REGISTER` 가 남는다.
 - 일괄 등록의 행은 CSV `container_id, item_code, qty, location` 과 같은 열이다 (실험 시나리오의 초기 재고와 같은 형식). 행마다 자재 존재·슬롯 용도·빈 슬롯·중복을 검사하고, 틀린 행이 하나라도 있으면 아무것도 등록하지 않고 행 번호와 원인을 돌려준다.
 - 응답의 `created_at`·`updated_at` 은 다른 API 처럼 ISO 8601 UTC 문자열이다 (DB 에는 epoch 초로 저장). `qty` 는 JSON 정수만 받는다.
-- 보정(위치·상태 수정)과 이력 조회는 아직 없다 (FR-A-25). 보관 슬롯 목적지를 지우거나 이름을 바꿔도 컨테이너의 위치는 따라 바뀌지 않는다.
+- 로봇이 pickup·drop 명령(`params.payload_id` = 컨테이너)을 마치면 위치를 바꾼다 (FR-S-19): PICK 은 로봇 위·`IN_TRANSIT`, DROP 은 그 목적지에 스테이션이면 `AT_STATION`, 그 밖에는 자재가 있으면 `STORED`·없으면 `EMPTY`. DROP 한 자리의 슬롯 잠금을 푼다. 이력은 `inventory_log` 에 PICK·DROP(미션 잠금·해제는 LOCK·UNLOCK)으로 남는다.
+- 같은 보고를 다시 받아도 결과가 같다. 기록된 위치와 다르면 보고대로 바꾸고 `inventory.mismatch` 이벤트·`inventory_mismatch` 알림을 남긴다. 재고에 없는 payload 는 미션 작업일 때만 불일치로 본다.
+- 보정 (FR-A-25, 관리자): 실제와 다른 위치·상태를 사유(필수)와 함께 고친다. 둘 수 있는 자리는 보관 슬롯·스테이션·버퍼이고, 상태를 안 주면 위치에 따라 정한다 (스테이션 `AT_STATION`, 그 밖에는 자재가 있으면 `STORED`·없으면 `EMPTY`). 미션에 잠겼거나 이동 중(`IN_TRANSIT`)이면 409, 옮길 자리에 다른 컨테이너가 있거나 다른 미션이 잡은 자리면 409. 장애로 로봇 위에 남은 컨테이너(`HOLD`)는 내려놓은 위치를 지정해 고친다. `inventory_log` 에 ADJUST(사용자·사유, 상태가 바뀌면 사유 뒤에 `[상태 A→B]`)와 `inventory.adjusted` 이벤트가 남는다.
+- 보관 슬롯 목적지를 지우거나 이름을 바꿔도 컨테이너의 위치는 따라 바뀌지 않는다 (보정으로 고친다).
 
 ## 맵 입력과 버전
 
@@ -270,9 +284,18 @@ UUID 도입 전의 맵(관리자 id 폴더)은 **FMS 서버를 끄고** 리포 �
 - 자동 충전·대기 위치 복귀·칸 내 복구는 FMS 가 만드는 시스템 작업(`system`)이다. 게시판에서는 접혀 있다.
 
 ```text
-pending → assigned → working → success / failed
-                    취소 요청 → canceling → canceled
+(blocked →) pending → assigned → working → success / failed
+                             취소 요청 → canceling → canceled
 ```
+
+#### 선후관계 (FR-S-20)
+
+- `POST /jobs` 의 `depends_on`(선행 job_id 목록)에 끝나지 않은 작업이 있으면 `blocked` 로 만든다. blocked 는 종료 상태가 아니고 자동·수동 배정 대상이 아니며 취소할 수 있다.
+- 선행이 모두 `success` 가 되면 `pending` 으로 풀린다(`job.unblocked` 이벤트). 이미 모두 success 면 처음부터 pending 이다.
+- 없는 작업, 다른 현장 작업, 이미 failed·canceled 인 작업을 선행으로 주면 409. 새 작업만 기존 작업을 가리키므로 순환은 생기지 않는다.
+- 선행이 failed·canceled 가 되면 `task.DEPENDENCY_FAILURE_POLICY`(값은 `strategy_config.on_predecessor_failed` 와 같음)에 따른다. 기본 `HOLD`(운영자 확인)는 후속을 blocked 로 두고 `job.dependency_failed` 경고를 남긴다. `CASCADE_CANCEL` 은 후속(그 후속까지)을 취소한다. 설정 화면은 운영 규칙(FR-A-23)에서 붙인다.
+- 끝나지 않은 선행을 [재시도](../docs/operations.md#실패-작업-재시도)하면 기다리던 작업의 선행이 새 작업으로 옮겨진다. 기다리는 작업이 있는 선행은 삭제할 수 없다.
+- 선후관계는 작업과 같은 `jobs.json` 의 `depends_on` 에 저장한다 (fms.db `job_dependency` 는 쓰지 않는다).
 
 assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/working/canceling 작업은 중복 배정·삭제할 수 없다.
 액션 단계는 노드 도착이 아니라 FINISHED 보고로 진행률을 계산한다.
@@ -291,16 +314,27 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `.../maps/{map}/export` | GET | 재업로드용 전체 zip, version 쿼리 지원 |
 | `.../maps/{map}/activate` | POST | 맵 버전 활성화 |
 | `/sites/{site}/robots` / `.../robots/{id}` | GET·POST / PUT·DELETE | 로봇 등록·재배정 |
-| `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경 |
+| `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경. PUT 에 `wait_point`·`max_inbound` (대기 지점·동시 접근 상한, [교통 제어](../docs/traffic.md#location-대기-지점동시-접근-제한-fr-s-24)) |
 | `.../maps/{map}/locations`, `/docking-stations` | POST | 맵에서 직접 추가, base_version 검사 |
 | `.../maps/{map}/zones` / `.../zones/{id}` | POST / PUT·DELETE | 사각형 구역, base_version 검사 |
 | `/sites/{site}/pickup-stations` | GET | 픽업스테이션 목록과 연결 상태(ok/broken) |
 | `.../maps/{map}/pickup-stations` / `.../pickup-stations/{id}` | POST / PUT·DELETE | 구역+픽업·반납 지점 동시 편집 (`node`, `return_node` 필수), base_version 검사 |
 | `/items` | GET·POST | 자재 목록(`with_stock`, `site_id` 로 상태별 수량)·등록 (중복 409) |
 | `/sites/{site}/containers` | GET·POST | 컨테이너 목록(`page`·`size`·`item_code`·`location_id`·`robot_id`(`*`=로봇에 실린 것)·`status`·`locked`)·일괄 등록 `{containers:[{container_id, item_code?, qty, location}]}`. 틀린 행이 있으면 422 `{detail:{errors:[{row, container_id, reason}]}}` |
+| `/sites/{site}/containers/{id}` | PATCH | 재고 보정 `{location?, status?, reason}` (관리자, [재고](#재고-자재컨테이너)). 잠김·이동 중·대상 자리 점유 409, 없는 컨테이너 404 |
+| `/sites/{site}/inventory/slots` | GET | 슬롯 현황 (FR-U-20, API-175): 보관 슬롯·스테이션·버퍼마다 `{name, role, map_id, container_id, item_code, qty, status, reserved_mission_id, reserved_job_id}`. `map_id` 로 거른다. `reserved_job_id` 는 그 자리에서 들거나 그 자리로 가는 끝나지 않은 작업 중 가장 먼저 만든 것 |
+| `/sites/{site}/inventory/logs` | GET | 재고 이력(관리자): `page`·`size`·`container_id`·`event`(REGISTER·PICK·DROP·ADJUST·LOCK·UNLOCK)·`from`·`to`(ISO 8601), 최신순 `{items:[{log_id, ts, container_id, event, from, to, job_id, user, reason}], total}` |
+| `/sites/{site}/missions` | GET | 미션 목록 (API-160): `page`·`size`(≤100)·`status`(쉼표로 여럿)·`mission_type`·`station`·`run_id`·`from`·`to` → `{items[{code, jobs_done, jobs_total, eta, due_risk, …}], page, size, total}`. `eta` 는 현장 최근 성공 작업 평균 × 남은 작업 수의 근사 |
+| `/sites/{site}/missions/{id}` | GET | 미션 상세 (API-162): 하위 작업(상태·선행·재시도)·`picks`(선택 근거)·`eta`·`due_slack_s` |
+| `/sites/{site}/missions` | POST | 미션 요청 `{mission_type, station, item_code?, priority?(1~5, 기본 3), due_at?(ISO 8601)}` → 201 `{mission_id, status, pending_reason, jobs[], inbound_count, …}`. 재고·빈 자리가 없으면 `PENDING`(사유)으로 접수. 회수·반환할 컨테이너가 없으면 409, 그 밖의 잘못된 요청 422 (FR-U-08) |
+| `/sites/{site}/missions/{id}/cancel` | POST | 미션 취소 (FR-U-11): 미션 `CANCELED`·잠금 해제, 끝나지 않은 하위 작업 취소(실행 중이면 CANCEL_ORDER). 로봇이 이미 실은 컨테이너는 가장 가까운 빈 버퍼로 내려놓는 정리 작업(같은 로봇, 우선순위 5)을 만든다 → `{canceled_jobs, cleanup_jobs, warnings}`. 빈 버퍼가 없으면 `warnings` 와 `mission_cleanup_needed` 알림. 이미 끝난 미션 409 |
+| `/sites/{site}/missions/preview` | POST | 미리보기: 요청과 같은 본문 → `{feasible, reason, picks, steps[{container_id, from, to, depends_on}]}`. 잠그거나 저장하지 않아 실제 요청 때 결과가 달라질 수 있다 (API-164) |
+| `/sites/{site}/config/dispatch` | GET·PUT | 운영 규칙 (FR-A-23, API-084·085, 변경은 관리자): `preassign`·`reassign_threshold_pct`(5~50)·`reassign_max`(0~5)·`reassign_lock_sec`(0~10)·`opt_period_sec`(2~30)·`opt_limit_sec`(0.2~3)·`default_max_inbound`(1~5)·`on_predecessor_failed`(HOLD·CASCADE_CANCEL)·`pending_retry_sec`(5~60). 바꿀 항목만 보내고 범위 밖이면 422. 지금 반영되는 것은 선행 실패 정책(작업 선후관계·미션 상태)·PENDING 미션 재분해 주기·스테이션 동시 접근 상한(COST·OPT 일 때), 나머지는 저장만 한다. 실험 실행 중이면 409 |
+| `/sites/{site}/config/strategy` | GET·PUT | 할당·트래픽 정책 (FR-A-12, API-080·081, 변경은 관리자): `allocator`(GREEDY·COST·OPT)·`weights`{travel·wait·battery·congestion·due}(0~10)·`topk`(1~10)·`use_ai_congestion`·`congestion_lambda`(0~10)·`integrated_cost`·`dry_run_budget_ms`(50~5000)·`exclude_anomaly_robots`·`traffic_control`(ZONE·RESERVATION·NONE)·`lookahead_nodes`(1~5)·`safety_margin_sec`(0~3)·`deadlock_check_sec`(1~10)·`deadlock_alert_sec`(5~600). 바꿀 항목만 보낸다 (422 범위, 409 실험 실행 중, `config.strategy_changed` 이벤트에 before·after). 반영: 전략·가중치·`topk`·AI 대기 가산 ([할당 전략](../docs/architecture.md)). 교통 항목은 현장 기본값으로 저장만 하고 실제 교통 방식은 맵별 `PUT .../maps/{map}/traffic` 이 정한다 (GET 응답 `maps` 에 맵별 실제 값) |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |
-| `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign` |
+| `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign`·`depends_on`(선행, [선후관계](#선후관계-fr-s-20)) |
+| `.../jobs/{id}/detail` | GET | 작업 상세 (SC-U06): 소속 미션·선행 상태·지표(할당 대기·수행·교통 대기·재경로·지연 재계산·교착 회피)·이벤트 타임라인·마지막 배정 근거 |
 | `.../jobs/{id}/dispatch`, `/cancel`, `/retry` | POST | 수동 배정·취소·종료된 작업 재시도 |
 | `/sites/{site}/elevators` / `.../elevators/{id}` | GET·POST / GET·PUT·DELETE | 승강기 연결·운행 상태 |
 | `.../elevators/unlinked` | GET | 연결되지 않은 구역 |
@@ -309,16 +343,20 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/robots/{id}/init-position` | POST | 위치 힌트 |
 | `/robots/{id}/pause`, `/resume`, `/reset-error` | POST | 로봇 즉시 명령 |
 | `/robots/{id}/actions` | POST | 로봇 명령 API-065: `{action: PAUSE·RESUME·EMERGENCY_STOP·RELEASE_ESTOP·RESET_ERROR, reason?}` → 202. 비상정지·해제 ([운영 제어](../docs/operations.md#로봇-명령-api-api-065--비상정지해제-fr-u-13)) |
+| `/robots/{id}/faults` | POST | 장애 주입·해제 API-067 (admin): `{fault: SPEED_DEGRADE·BATTERY_DRAIN·POSE_NOISE·STALL·FATAL·CLEAR, factor?, sigma?, prob?, stall_sec?, ramp_sec?, duration_sec?, error_type?, target?}` → 202 `{fault_id}` ([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22)) |
+| `/robots/faults` | GET | 진행 중 장애 주입 목록 (admin) |
 | `/experiments/scenarios`, `/{id}`, `/validate` | GET, POST, PUT, DELETE | 실험 시나리오 YAML 검증·저장 (FR-A-18, ADMIN, [실험 시나리오](../docs/experiments.md)) |
 | `/sites/{site}/ops`, `/pause`, `/resume`, `/evacuation` | GET, POST | 현장 정지·대피 |
 | `/sites/{site}/charging`, `/charging/spots` | GET·PUT, GET | 자동 충전 정책 / 충전소·주차 지점 점유 |
 | `/sites/{site}/schedules` / `.../schedules/{id}` | GET·POST / PUT·DELETE | 프리셋 예약 실행 |
 | `.../maps/{map}/traffic` | GET·PUT | 정원·교착·정체·경로 교차 — [교통 제어](../docs/traffic.md) |
 | `/events`, `/events/stream` | GET, WebSocket | 이력 조회 / 실시간 이벤트 |
+| `/events/export` | GET | 이벤트 CSV 내보내기 (API-121, admin): `/events` 와 같은 필터, 오래된 것부터, UTF-8 BOM, 10만 행 초과 422 |
 | `/sites/{site}/kpi` | GET | 통계 |
 | `/alerts`, `/alerts/{id}/ack` | GET, POST | 알림 |
 | `/webhooks` / `/webhooks/{id}` | GET·POST / PUT·DELETE | 외부 통지 (admin) |
 | `/auth/login`, `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | POST, GET, GET·POST, DELETE | 로그인 (`FMS_AUTH=1`)·API 키 (admin) |
+| `/auth/logout` | POST | 자기 로그인 토큰 폐기 → 204 (API-002, 역할 무관). API 키로 부르면 아무것도 지우지 않는다 |
 | `/users`, `/users/{id}`, `/users/{id}/password` | GET·POST, GET·PATCH·DELETE, POST | 계정 관리·비밀번호 초기화 (admin API 키) |
 | `/ai/status`, `/ai/models`, `/ai/datasets` | GET | AI 상태·모델·데이터셋 |
 | `/ai/models/reload`, `/activate`, `/rollback` | POST | 모델 재로드·활성화·롤백 (admin) |
@@ -377,14 +415,15 @@ sites/{site_id}/
 | `main.py`, `config.py` | 수명 주기와 설정 |
 | `sites.py`, `locations.py`, `presets.py` | 현장·목적지·템플릿 저장 |
 | `fleet.py`, `mqtt_client.py`, `coordinator.py` | 상태 수집과 맵 동기화 |
-| `task.py`, `allocator.py`, `route.py`, `assign.py` | 작업 상태·자동 배정·층간 계획·로봇 비용 순위 |
+| `task.py`, `allocator.py`, `route.py`, `assign.py` | 작업 상태·자동 배정·층간 계획·로봇 비용 순위 (전략 GREEDY/COST, [설명](../docs/architecture.md)) |
+| `assignment_log.py` | 배정 근거 기록: 후보별 비용 항목·순위·선택 ([설명](../docs/architecture.md)) |
 | `traffic.py` | 정원·점유 존 예약, 교착·정체 감지, 경로 교차 예고 |
 | `battery.py`, `charger_pool.py`, `scheduler.py` | 자동 충전·대기 복귀, 충전소·주차 지점 선택, 예약 실행 |
 | `elevators.py`, `elevator_ctl.py`, `elevator_sim.py` | 승강기 연결·제어(임대 영속화·대기열)·시뮬레이션 |
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
 | `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
 | `inventory.py` | 자재·컨테이너 등록과 초기 배치, 미션 잠금 ([재고](#재고-자재컨테이너)) |
-| `missions.py` | 미션 분해: 템플릿·컨테이너/슬롯 선택·잠금·작업 생성 ([설명](../docs/architecture.md#미션-분해-missionspy)) |
+| `missions.py`, `api/missions.py` | 미션 분해: 템플릿·컨테이너/슬롯 선택·잠금·작업 생성 ([설명](../docs/architecture.md#미션-분해-missionspy)), 미션 요청·미리보기 API |
 | `auth.py` | API 키와 역할 |
 | `users.py`, `api/users.py` | `fms.db` 계정 CRUD, bcrypt 비밀번호와 관리자 권한 검사 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |

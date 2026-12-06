@@ -1,6 +1,7 @@
 """로그인과 API 키 관리.
 
     POST   /api/v1/auth/login           {login_id, password} -> 8시간 access token
+    POST   /api/v1/auth/logout          로그인 토큰 폐기 -> 204 (FR-U-02, API-002)
     GET    /api/v1/auth/me              인증 사용 여부와 내 역할
     GET    /api/v1/auth/keys            API 키 목록 (admin)
     POST   /api/v1/auth/keys            {name, role} -> API 키 원문은 응답에서만 표시 (admin)
@@ -8,11 +9,11 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from fms_server.api.events import record
-from fms_server.auth import ACCESS_TOKEN_TTL_SECONDS, AuthError, resolve_identity
+from fms_server.auth import ACCESS_TOKEN_TTL_SECONDS, AuthError, _token, resolve_identity
 from fms_server.users import AccountLocked, InvalidCredentials, UserStore
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -59,6 +60,16 @@ def login(body: LoginIn, request: Request):
             "role": user["role"],
         },
     }
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request):
+    """자기 로그인 토큰을 폐기한다. 이후 같은 토큰은 401. API 키로 부르면 아무것도 지우지 않는다."""
+    if not getattr(request.app.state.settings, "auth", False):
+        return Response(status_code=204)
+    if request.app.state.auth.revoke_access_token(_token(request)):
+        record(request, "auth.logout")
+    return Response(status_code=204)
 
 
 @router.get("/me")
