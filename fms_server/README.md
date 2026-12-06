@@ -184,6 +184,7 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 
 - 자재 코드와 컨테이너(로봇이 싣는 박스·카트, `container_id` 가 action 의 payload_id)를 API 로 등록하고 보관 슬롯에 처음 배치한다 (FR-A-24). 데이터는 업무 DB `fms.db` 의 `item`·`container`·`inventory_log` 에 있다. 재고 웹 화면은 신규 화면이라 `frontend/` React 로 만든다 (INF-02, 아직 없다).
 - 보관 슬롯은 용도가 「보관 슬롯」(`type=storage`)인 목적지다. 컨테이너는 컨테이너가 없는 보관 슬롯에만 놓을 수 있다.
+- 버퍼(`type=buffer`)는 스테이션에서 회수한 컨테이너를 잠시 두는 목적지다. 회수·교체 미션이 내려놓을 곳으로 고른다 ([미션 분해](../docs/architecture.md#미션-분해-missionspy)).
 - 자재 코드는 현장과 무관하게 유일하다. 컨테이너는 현장에 속하고 `container_id` 는 전체에서 유일하다 (영문·숫자로 시작, 영문·숫자·`_.-`, 64자 이하).
 - 자재가 있으면 수량 1 이상·`STORED`, 자재가 없으면 수량 0·`EMPTY`(빈 컨테이너)로 등록한다. 등록마다 `inventory_log` 에 `REGISTER` 가 남는다.
 - 일괄 등록의 행은 CSV `container_id, item_code, qty, location` 과 같은 열이다 (실험 시나리오의 초기 재고와 같은 형식). 행마다 자재 존재·슬롯 용도·빈 슬롯·중복을 검사하고, 틀린 행이 하나라도 있으면 아무것도 등록하지 않고 행 번호와 원인을 돌려준다.
@@ -380,7 +381,8 @@ sites/{site_id}/
 | `elevators.py`, `elevator_ctl.py`, `elevator_sim.py` | 승강기 연결·제어(임대 영속화·대기열)·시뮬레이션 |
 | `events.py`, `robot_events.py`, `kpi.py`, `alerts.py`, `webhooks.py` | 이벤트 로그와 그 위의 통계·알림·외부 통지 |
 | `appdb.py`, `sql/Data.sql` | 업무 DB `fms.db` 연결과 스키마 ([설명](../docs/architecture.md#업무-db-fmsdb)) |
-| `inventory.py` | 자재·컨테이너 등록과 초기 배치 ([재고](#재고-자재컨테이너)) |
+| `inventory.py` | 자재·컨테이너 등록과 초기 배치, 미션 잠금 ([재고](#재고-자재컨테이너)) |
+| `missions.py` | 미션 분해: 템플릿·컨테이너/슬롯 선택·잠금·작업 생성 ([설명](../docs/architecture.md#미션-분해-missionspy)) |
 | `auth.py` | API 키와 역할 |
 | `users.py`, `api/users.py` | `fms.db` 계정 CRUD, bcrypt 비밀번호와 관리자 권한 검사 |
 | `mapkit/` | 입력 검증·주석·맵 굽기·버전 저장 |
