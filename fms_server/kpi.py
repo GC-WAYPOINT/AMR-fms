@@ -3,7 +3,8 @@
 지표:
 - 작업: 완료·실패·취소 수와 성공률, 배정 대기 시간, 수행 시간 (시스템 작업·배송 하위 작업은 따로 센다)
 - 로봇: 상태별 시간 비율(가동률), 주행 거리, 충전 횟수·시간 (`robot.usage` 가 원본)
-- 대기: 교통 대기, 승강기 임대 대기
+- 대기: 교통 대기, 승강기 임대 대기, 통행권 대기 비율 (교통 대기 합 ÷ 작업 수행(working) 시간, FR-S-13)
+- 안전: 교착·정체·겹침(`traffic.overlap`, FR-S-12) 횟수, 처리량(시간당 완료)
 - 배송: 리드타임 (첫 단계 기록 ~ done)
 """
 from __future__ import annotations
@@ -13,7 +14,7 @@ from typing import Optional
 BUCKETS = {"hour": 3600, "day": 86400}
 KINDS = ("job.assigned", "job.success", "job.failed", "job.canceled", "job.deadline_missed",
          "robot.usage", "robot.charging_started", "traffic.wait_end", "traffic.deadlock", "traffic.stall",
-         "elevator.lease")
+         "traffic.overlap", "elevator.lease")
 STATUSES = ("working", "idle", "charging", "manual", "service", "error", "offline")
 
 
@@ -25,13 +26,15 @@ def _empty(start: float) -> dict:
     return {"start": start, "completed": 0, "failed": 0, "canceled": 0, "system_jobs": 0,
             "assign_wait": [0.0, 0], "duration": [0.0, 0], "distance": 0.0,
             "seconds": {s: 0.0 for s in STATUSES}, "charges": 0,
-            "traffic_wait": [0.0, 0], "elevator_wait": [0.0, 0], "deadlocks": 0, "stalls": 0,
+            "traffic_wait": [0.0, 0], "elevator_wait": [0.0, 0], "deadlocks": 0, "stalls": 0, "overlaps": 0,
             "deadline_missed": 0}
 
 
-def _finish(b: dict) -> dict:
+def _finish(b: dict, span: float) -> dict:
+    """span: 구간 길이(초). 처리량(시간당 완료) 계산에 쓴다."""
     done = b["completed"] + b["failed"]
     online = sum(v for k, v in b["seconds"].items() if k != "offline")
+    working = b["seconds"]["working"]
     return {
         "start": b["start"], "completed": b["completed"], "failed": b["failed"], "canceled": b["canceled"],
         "system_jobs": b["system_jobs"],
@@ -45,6 +48,11 @@ def _finish(b: dict) -> dict:
         "traffic_waits": b["traffic_wait"][1],
         "elevator_wait_avg": _avg(*b["elevator_wait"]), "elevator_wait_total": round(b["elevator_wait"][0], 1),
         "deadlocks": b["deadlocks"], "stalls": b["stalls"], "deadline_missed": b["deadline_missed"],
+        "overlaps": b["overlaps"],
+        "throughput_per_h": round(b["completed"] / (span / 3600.0), 2) if span > 0 else None,
+        # 통행권 대기 비율 (설계서 FR-S-13·FR-U-16): 서서 기다린 교통 대기 합 ÷ 작업 수행 시간. 1 을 넘을 수 있다
+        # (여러 로봇이 같은 시각에 기다리면 대기 합이 늘어난다 — 둘 다 로봇·초 단위라 비율은 로봇 평균이다).
+        "wait_ratio": round(b["traffic_wait"][0] / working, 4) if working > 0 else None,
     }
 
 
@@ -80,6 +88,8 @@ def _apply(b: dict, event: dict) -> None:
         b["deadlocks"] += 1
     elif kind == "traffic.stall":
         b["stalls"] += 1
+    elif kind == "traffic.overlap":
+        b["overlaps"] += 1
     elif kind == "elevator.lease":
         if data.get("waited") is not None:
             b["elevator_wait"][0] += data["waited"]
@@ -124,7 +134,7 @@ def compute(events, site_id: str, start: float, end: float, bucket: str = "hour"
             _apply(r, event)
     return {
         "site_id": site_id, "from": start, "to": end, "bucket": bucket,
-        "totals": _finish(total),
-        "buckets": [_finish(b) for b in buckets.values()],
-        "robots": [dict(_finish(r), robot_id=robot_id) for robot_id, r in sorted(robots.items())],
+        "totals": _finish(total, end - start),
+        "buckets": [_finish(b, size) for b in buckets.values()],
+        "robots": [dict(_finish(r, end - start), robot_id=robot_id) for robot_id, r in sorted(robots.items())],
     }

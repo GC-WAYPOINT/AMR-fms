@@ -32,6 +32,7 @@ def fill(log):
     r("robot.charging_started", 1100, robot_id="R2")
     r("traffic.wait_end", 1200, robot_id="R1", seconds=12.0)
     r("traffic.wait_end", 1300, robot_id="R2", seconds=8.0)
+    r("traffic.overlap", 1400, robots=["R1", "R2"], distance=0.5)
     r("job.success", 3600 + 10, job_id="hq-J0006", robot_id="R1", duration=100.0)             # 다음 시간대
     log.record("elevator.lease", ts=T0 + 1500, job_id="hq-J0001", elevator_id="e", waited=30.0)   # site 없음
     log.record("job.success", site_id="other", ts=T0 + 100, job_id="other-J0001", duration=1.0)
@@ -48,6 +49,10 @@ def test_kpi_totals_buckets_and_robots(log):
     assert total["utilization"] == pytest.approx(600 / 1200)          # offline 시간은 분모에서 뺀다
     assert total["traffic_wait_avg"] == 10.0 and total["traffic_waits"] == 2
     assert total["elevator_wait_avg"] == 30.0
+    # FR-S-13: 통행권 대기 비율 = 교통 대기 합(20초) ÷ 수행 시간(600초), 겹침 횟수, 처리량 = 완료 2 ÷ 2시간
+    assert total["wait_ratio"] == pytest.approx(20 / 600, abs=1e-4)
+    assert total["overlaps"] == 1 and total["throughput_per_h"] == 1.0
+    assert out["buckets"][0]["throughput_per_h"] == 1.0 and out["buckets"][1]["wait_ratio"] is None
     assert [b["completed"] for b in out["buckets"]] == [1, 1]
     assert out["buckets"][0]["start"] == T0 and out["buckets"][1]["start"] == T0 + 3600
     robots = {r["robot_id"]: r for r in out["robots"]}
