@@ -33,6 +33,7 @@ AUTH_FILE = "auth.json"
 ROLES = ("viewer", "operator", "admin")
 ACCESS_TOKEN_TTL_SECONDS = 8 * 60 * 60
 _LOGIN_PATH = "/api/v1/auth/login"
+_LOGOUT_PATH = "/api/v1/auth/logout"
 _OPEN_PATHS = ("/", "/health", "/docs", "/redoc", "/openapi.json", "/api/v1/auth/me", _LOGIN_PATH)
 _BUNDLE = re.compile(r"^/api/v1/sites/[^/]+/maps/[^/]+/bundle$")
 _USER_ADMIN_PREFIX = "/api/v1/users"
@@ -173,6 +174,19 @@ class AuthStore:
             self._write()
         return token
 
+    def revoke_access_token(self, token: str) -> bool:
+        """로그아웃 (FR-U-02, API-002): 로그인 토큰을 만료 전에 폐기한다. API 키는 건드리지 않는다. 지웠으면 True."""
+        digest = _hash(token)
+        with self._lock:
+            kept = [e for e in self._access_tokens
+                    if not (isinstance(e, dict) and isinstance(e.get("hash"), str)
+                            and hmac.compare_digest(e["hash"], digest))]
+            if len(kept) == len(self._access_tokens):
+                return False
+            self._access_tokens = kept
+            self._write()
+            return True
+
     def bootstrap(self, admin_key: str = "") -> None:
         """인증이 켜져 있는데 admin 키가 없으면 하나 만든다."""
         with self._lock:
@@ -244,6 +258,11 @@ def authorize(conn: HTTPConnection) -> None:
         return
     method = conn.scope.get("method", "GET")
     identity = resolve_identity(conn)
+    if path == _LOGOUT_PATH:
+        if identity is None:
+            raise HTTPException(401, "로그인 세션이 만료되었다", headers={"WWW-Authenticate": "Bearer"})
+        conn.state.api_key = identity
+        return   # 역할과 관계없이 자기 토큰은 폐기할 수 있다
     if method == "GET" and _BUNDLE.match(path):
         robot_token = getattr(settings, "robot_token", "")
         if not robot_token or hmac.compare_digest(conn.query_params.get("token", ""), robot_token) or identity:

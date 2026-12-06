@@ -1,6 +1,24 @@
 const TOKEN_KEY = 'fms.accessToken'
 const USER_KEY = 'fms.user'
 const API_ROOT = '/api/v1'
+const RETURN_KEY = 'fms.returnTo'
+
+// 세션 만료 뒤 다시 로그인하면 돌아갈 화면 (FR-U-02, SC-E01)
+export function takeReturnRoute() {
+  const route = sessionStorage.getItem(RETURN_KEY)
+  sessionStorage.removeItem(RETURN_KEY)
+  return route && !['/login', '/session-expired'].includes(route) ? route : null
+}
+
+// 로그아웃 (API-002): 서버에서 토큰을 폐기한 뒤 지운다. 서버가 응답하지 않아도 화면 세션은 끝낸다.
+export async function logout() {
+  const token = sessionStorage.getItem(TOKEN_KEY)
+  if (token) {
+    await fetch(`${API_ROOT}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+      .catch(() => {})
+  }
+  clearSession()
+}
 
 export function getStoredUser() {
   try {
@@ -31,8 +49,9 @@ export async function request(path, options = {}) {
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 401 && token) {
+      sessionStorage.setItem(RETURN_KEY, window.location.hash.slice(1).split('?')[0] || '/')
       clearSession()
-      window.location.hash = '#/login?expired=1'
+      window.location.hash = '#/session-expired'
     }
     throw new Error(result.detail || `요청에 실패했습니다 (${response.status})`)
   }

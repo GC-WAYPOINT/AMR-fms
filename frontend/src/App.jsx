@@ -8,7 +8,7 @@ import DatasetsPage from './DatasetsPage.jsx'
 import ExperimentComparePage from './ExperimentComparePage.jsx'
 import FaultsPage from './FaultsPage.jsx'
 import ScenariosPage from './ScenariosPage.jsx'
-import { clearSession, getStoredUser, storeSession } from './api.js'
+import { getStoredUser, logout, storeSession, takeReturnRoute } from './api.js'
 import './App.css'
 
 function currentRoute() {
@@ -26,22 +26,23 @@ function App() {
   useEffect(() => {
     const updateRoute = () => setRoute(currentRoute())
     window.addEventListener('hashchange', updateRoute)
-    if (!user && route !== '/login') navigate('/login')
+    if (!user && route !== '/login' && route !== '/session-expired') navigate('/login')
     return () => window.removeEventListener('hashchange', updateRoute)
   }, [route, user])
 
   const onLogin = useCallback((session) => {
     storeSession(session)
     setUser(session.user)
-    navigate(session.user.role === 'ADMIN' ? '/users' : '/')
+    navigate(takeReturnRoute() || (session.user.role === 'ADMIN' ? '/users' : '/'))
   }, [])
 
-  const onLogout = useCallback(() => {
-    clearSession()
+  const onLogout = useCallback(async () => {
+    await logout()
     setUser(null)
     navigate('/login')
   }, [])
 
+  if (route === '/session-expired') return <SessionExpiredPage onReset={() => setUser(null)} />
   if (route === '/login') return <LoginPage onLogin={onLogin} />
 
   return (
@@ -115,6 +116,21 @@ function HomePage({ user }) {
         <h1>안녕하세요, {user?.name || user?.login_id}님</h1>
         <p>로그인되었습니다. 관제와 맵 편집은 기존 화면에서 계속 이용할 수 있습니다.</p>
         <a className="button button-primary" href="/">기존 관제 화면 열기</a>
+      </div>
+    </section>
+  )
+}
+
+// SC-E01 세션 만료: API 가 401 을 돌려주면 공통 요청 함수가 이 화면으로 보낸다. 다시 로그인하면 원래 화면으로.
+function SessionExpiredPage({ onReset }) {
+  useEffect(() => { onReset() }, [onReset])
+  return (
+    <section className="welcome-panel session-expired" role="alert">
+      <div>
+        <p className="eyebrow">SESSION</p>
+        <h1>로그인 세션이 만료되었습니다</h1>
+        <p>보안을 위해 다시 로그인해 주세요. 로그인하면 보던 화면으로 돌아갑니다.</p>
+        <a className="button button-primary" href="#/login">로그인</a>
       </div>
     </section>
   )
