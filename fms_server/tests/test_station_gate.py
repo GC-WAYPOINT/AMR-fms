@@ -142,3 +142,16 @@ def test_inbound_cap_holds_extra_jobs_for_any_strategy(station):
     assert e['jobs'].get(j1.job_id).status == JobStatus.ASSIGNED
     second = e['jobs'].get(j2.job_id)
     assert second.status == JobStatus.PENDING and 'S 동시 접근 상한 (1/1)' in second.error
+
+
+def test_zone_before_location_without_wait_node_does_not_crash(station):
+    """대기 지점 node 없이 보낸 오더에 앞선 점유 존이 있어도 판단이 돈다 (st.wait=None 비교 회귀)."""
+    e = station
+    job = go(e, 'R1')
+    st = job.traffic['stations'][0]
+    assert st['wait'] is None
+    job.traffic['crossings'] = [{'zone': 'z1', 'gate': 'g1', 'wait': 0, 'exit': None, 'bounds': (0, 0, 1, 0, 1, 1),
+                                 'done': False}]
+    e['coord'].traffic.station_leases.clear()
+    through, wait = e['coord'].traffic._station_limit(job, latest(job), e['fleet'].get('R1').state)
+    assert (through, wait) == (None, None)          # 앞 존 허가가 먼저 — 임대를 일찍 잡지 않는다

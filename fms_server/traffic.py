@@ -1688,7 +1688,8 @@ class TrafficController:
                 return None, None
             # 이 location 앞의 점유 존을 아직 못 지났으면 존 허가가 먼저다 (임대를 일찍 잡아 남을 막지 않게)
             for c in t.get("crossings", []):
-                if c["done"] or c["wait"] is None or c["wait"] >= st["wait"]:
+                # 이 location 보다 앞에 있는 점유 존 (대기 지점 node 가 없으면 location node 를 기준으로)
+                if c["done"] or c["wait"] is None or c["wait"] >= (st["wait"] if st["wait"] is not None else st["node"]):
                     continue
                 owner = leases.get(f'zone:{t["map"]}:{c["zone"]}')
                 if not (owner and owner.get("job") == job.job_id):
