@@ -79,7 +79,7 @@ PYTHONPATH=. .venv/bin/python -m ai.export_onnx \
   models/congestion/floor-1-v1
 ```
 
-ONNX 내보내기는 `model.onnx`, SHA-256, 입출력 계약을 만들고 ONNX Runtime 결과가 원본 모델과 허용 오차 안에서 같은지 확인한다. `deploy/ai/upload_model.sh`는 평가가 끝난 `accepted=true` 모델만 GCS로 올린다.
+ONNX 내보내기는 표 형식 `model.joblib`뿐 아니라 LSTM·T-GCN·LSTM-AE `model.pt`도 지원한다. `model.onnx`, SHA-256, 입출력 계약을 만들고 ONNX Runtime 결과가 원본 모델과 허용 오차 안에서 같은지 확인한다. `deploy/ai/upload_model.sh`는 평가가 끝난 `accepted=true` 모델의 ONNX 파일·해시·계약이 서로 일치할 때만 GCS로 올린다.
 
 조건 ①~⑤와 2·5·10·20대 실험 결과는 seed별 `rule`/`ai` 행을 JSONL 또는 CSV로 모은 뒤 자동 보고서로 만든다.
 
