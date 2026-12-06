@@ -72,6 +72,18 @@ class ReservationStrategy:
                     log.exception('예약 복원 실패: %s — 예약 전략 신규 출발을 보류합니다.', job.job_id)
 
     def prepare(self, job, original, roadmap, state, options, order_nodes):
+        resources, speed = self._resources(job, original, roadmap, state, options, order_nodes)
+        return self._reserve(job, original, roadmap, state, options, order_nodes, resources)
+
+    def dry_prepare(self, job, original, roadmap, state, options, order_nodes):
+        """예약하지 않고 대기 포함 도착 예상 (FR-S-22 통합 비용). {wait_s, travel_s, arrival_s}."""
+        resources, _ = self._resources(job, original, roadmap, state, options, order_nodes)
+        wait = self.table.dry_reserve(site_id=job.site_id, map_id=job.traffic['map_id'], map_version=roadmap['version'],
+                                      slots=resources, t0=time.time())
+        travel = max((s.expected_exit for s in resources if s.kind == 'NODE'), default=0.)
+        return {'wait_s': round(wait, 3), 'travel_s': round(travel, 3), 'arrival_s': round(wait + travel, 3)}
+
+    def _resources(self, job, original, roadmap, state, options, order_nodes):
         if self.recovery_error:
             raise ReservationError('예약 복원 오류가 있어 신규 출발을 보류합니다.')
         if job.plan:
@@ -133,6 +145,9 @@ class ReservationStrategy:
                 extras.append(ResourceSlot('EDGE','gate-segment:'+key,-margin,finish+margin,0.,finish,
                                            seq,1,'gate-segment:'+key,(a,b),entry_seq=seq,exit_seq=seq))
             resources = (*resources,*extras)
+        return resources, speed
+
+    def _reserve(self, job, original, roadmap, state, options, order_nodes, resources):
         from fms_server.traffic import radius
         plan = self.table.reserve(site_id=job.site_id, map_id=job.traffic['map_id'],
                                   map_version=roadmap['version'], robot_id=job.robot_id,

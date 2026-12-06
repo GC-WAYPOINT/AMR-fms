@@ -518,6 +518,8 @@ class TrafficController:
         self.registry, self.fleet, self.jobs = registry, fleet, jobs
         self.app_db = app_db
         self.events = events
+        self.site_policy = None       # 현장 교통 정책 기본값 site_id -> dict (#37, StrategyConfig.traffic_defaults)
+        self._roadmap_ready_cache = {}
         from fms_server.obstacles import ObstacleRegistry
         self.obstacles = ObstacleRegistry(registry, fleet, events)   # 맵 전역 장애물 (경로 선택·재경로에 쓴다)
         self.doors = doors   # DoorController (자동문 존용). 없으면 자동문 존에서 문이 안 열려 계속 기다린다
@@ -712,10 +714,46 @@ class TrafficController:
 
     def options(self, site, map_id):
         """맵별 선택 기능. 예전 traffic.json 에도 안전한 기본값을 채운다.
-        conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔)."""
-        return dict({"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5, "lookahead_nodes": 3,
-                     "route_policy": "distance", "assign_wait": False},
-                    **self.data["options"].get(self.key(site, map_id), {}))
+        conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔).
+
+        우선순위 (#37): 맵별 교통 설정(PUT .../maps/{map}/traffic) > 현장 정책(PUT .../config/strategy 의
+        traffic_control·lookahead_nodes·safety_margin_sec) > 기본값. 현장 정책은 맵에 저장하지 않고 기본값으로만 쓴다.
+        현장 정책이 RESERVATION 이어도 작업용 로드맵이 없는 맵은 ZONE 그대로 둔다 (그 맵 작업이 모두 실패하지 않게).
+        """
+        out = {"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5, "lookahead_nodes": 3,
+               "route_policy": "distance", "assign_wait": False}
+        out.update(self._site_traffic(site, map_id))
+        out.update(self.data["options"].get(self.key(site, map_id), {}))
+        return out
+
+    def _site_traffic(self, site, map_id):
+        if self.site_policy is None:
+            return {}
+        try:
+            policy = dict(self.site_policy(site) or {})
+        except Exception:   # 정책 저장소 오류가 교통 제어를 막지 않게 한다 (기본값으로)
+            return {}
+        if policy.get("traffic_control") == "RESERVATION" and not self._roadmap_ready(site, map_id):
+            policy.pop("traffic_control")
+        return {k: policy[k] for k in ("traffic_control", "lookahead_nodes", "safety_margin_sec") if k in policy}
+
+    def _roadmap_ready(self, site, map_id):
+        """작업용 로드맵(use_for_jobs)이 활성 버전에 있나. 5초 캐시 (options 는 tick 마다 불린다)."""
+        key, now = (site, map_id), time.monotonic()
+        hit = self._roadmap_ready_cache.get(key)
+        if hit is not None and now - hit[0] < 5.0:
+            return hit[1]
+        ready = False
+        try:
+            from fms_server.roadmaps import RoadmapStore
+            root = self.registry._sites_root.parent
+            version = self.registry.map_store(site).active_version(map_id)
+            if version and (root / "fms.db").is_file():
+                ready = RoadmapStore(root, app_db=self.app_db).is_enabled_for_jobs(map_id, version)
+        except Exception:
+            ready = False
+        self._roadmap_ready_cache[key] = (now, ready)
+        return ready
 
     def set_options(self, site, map_id, **options):
         if "route_policy" in options:
@@ -875,7 +913,9 @@ class TrafficController:
         return {"site_id": site, "map_id": map_id, "generated_at": round(now, 3),
                 "nodes": rows, "count": len(rows), "peak_wait_s": round(peak, 3)}
 
-    def prepare(self, job, order, map_id, state):
+    def prepare(self, job, order, map_id, state, *, dry=False):
+        """dry=True: 시험 준비 (AI 후보 특징·통합 비용). RESERVATION 이면 예약하지 않고 job.traffic['dry_reservation'] 에
+        대기 포함 도착 예상만 남긴다 (FR-S-22)."""
         if job.traffic:
             self.end_wait(job, "reorder")   # 재경로·다층 단계로 오더를 새로 만들면 이전 대기 구간은 끝난다
         store = self.registry.map_store(job.site_id)
@@ -883,6 +923,11 @@ class TrafficController:
         zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
         options = self.options(job.site_id, map_id)
         reservation_mode = options['traffic_control'] == 'RESERVATION'
+        # FR-S-24 (RESERVATION): 시공간 예약은 로드맵 경로의 node 를 직접 예약하므로, 대기 지점 node 를 로드맵 확장 전에
+        # 명령 node 사이에 넣어 경로가 대기 지점을 지나게 한다. ZONE 은 아래 반복문에서 넣는다.
+        reserve_stations, command_of = [], None
+        if reservation_mode:
+            order, reserve_stations, command_of = self._reservation_station_waits(job, map_id, order)
         original_order = order
         from fms_server.roadmap_jobs import prepare as prepare_roadmap
         from fms_server.roadmaps import RoadmapError
@@ -893,9 +938,9 @@ class TrafficController:
             raise TrafficError(str(exc)) from None
         if reservation_mode and roadmap is None:
             raise TrafficError('RESERVATION에는 저장된 로드맵과 use_for_jobs=true가 필요합니다.')
-        # FR-S-24: 대기 지점이 있는 location 으로 가는 node. RESERVATION 은 시공간 예약이 node 를 직접 다뤄 아직 넣지 않는다.
+        # FR-S-24: 대기 지점이 있는 location 으로 가는 node. RESERVATION 은 위 _reservation_station_waits 가 이미 넣었다.
         gated = {} if reservation_mode else self._station_gates(job, map_id, order)
-        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None and not gated:
+        if not zones and self.limit(job.site_id, map_id) is None and roadmap is None and not gated and not reserve_stations:
             job.traffic = {}
             return order
         record = self.fleet.get(job.robot_id)
@@ -982,7 +1027,11 @@ class TrafficController:
             elif roadmap is None:
                 sources[n.node_id] = original.sequence_id - detour_shift
             elif original.sequence_id in roadmap['sources']:
-                sources[n.node_id] = roadmap['sources'][original.sequence_id]
+                src = roadmap['sources'][original.sequence_id]
+                if command_of is not None:
+                    src = command_of.get(src)   # 대기 지점 node 는 명령이 아니다
+                if src is not None:
+                    sources[n.node_id] = src
             nodes.append(n)
             previous = next_start
         job.traffic = {"map": self.key(job.site_id, map_id), "map_id": map_id,
@@ -990,18 +1039,32 @@ class TrafficController:
                        "sources": sources, "waiting": "층별 이동 허가 대기",
                        "route_policy": self.options(job.site_id, map_id)["route_policy"],
                        "route_forecast": route_forecast}
+        if reserve_stations:
+            seq_of = {n.node_id: n.sequence_id for n in nodes}
+            for draft in reserve_stations:
+                st = {k: v for k, v in draft.items() if k not in ("wait_id", "node_id")}
+                st["wait"] = seq_of.get(draft["wait_id"]) if draft["wait_id"] else None
+                st["node"] = seq_of[draft["node_id"]]
+                stations.append(st)
         if stations:
             job.traffic["stations"] = stations
         if roadmap is not None:
             job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
-        if reservation_mode:
+        if reservation_mode and dry:
+            from fms_server.reservations import ReservationError
+            try:
+                job.traffic['dry_reservation'] = self.reservations.dry_prepare(job, original_order, roadmap, state,
+                                                                               options, nodes)
+            except ReservationError as exc:
+                raise TrafficError(str(exc)) from None
+        elif reservation_mode:
             from fms_server.reservations import ReservationError
             try:
                 self.reservations.prepare(job, original_order, roadmap, state, options, nodes)
             except ReservationError as exc:
                 job.traffic = {}
                 raise TrafficError(str(exc)) from None
-        if self.events is not None and route_forecast and not str(job.order_id or "").endswith("-ai-probe"):
+        if self.events is not None and route_forecast and not dry and not str(job.order_id or "").endswith("-ai-probe"):
             self.events.record("route.choice", site_id=job.site_id, robot_id=job.robot_id,
                                job_id=job.job_id, map_id=map_id,
                                policy=job.traffic["route_policy"],
@@ -1664,6 +1727,31 @@ class TrafficController:
     # 그 location 을 다른 작업이 쓰고 있거나(임대) 다른 로봇이 멈춰 서 있으면 대기 지점까지만 허가한다.
     # 임대는 로봇이 그 location node 를 지나면(last_node_sequence_id 가 더 크면) 또는 작업이 끝나면 푼다.
     # 서 있는 로봇이 작업 없는 로봇이면 비켜 달라고 요청한다 (유휴 대기 위치 복귀, battery.move_aside).
+
+    def _reservation_station_waits(self, job, map_id, order):
+        """RESERVATION 용 FR-S-24. (대기 node 를 넣은 오더, station 초안 목록, 새 seq -> 원래 명령 seq).
+
+        ZONE 과 같은 규칙: 배정할 때 location 이 사용 중일 때만 대기 지점 node 를 넣는다. station 초안의 node 번호는
+        로드맵 확장 뒤 node_id 로 찾는다 (prepare 끝에서 wait·node 로 바꾼다).
+        """
+        gated = self._station_gates(job, map_id, order)
+        if not gated:
+            return order, [], None
+        nodes, command_of, drafts = [], {}, []
+        for original in order.nodes:
+            if original.sequence_id in gated:
+                loc, wait_loc = gated[original.sequence_id]
+                wait_id = None
+                if self._station_busy(job, map_id, loc):
+                    wait_id = f"{original.node_id}-station-wait"
+                    nodes.append(OrderNode(node_id=wait_id, sequence_id=len(nodes), released=False,
+                                           position=Pose(x=wait_loc.x, y=wait_loc.y, theta=wait_loc.theta)))
+                drafts.append({"location": loc.name, "wait_point": wait_loc.name, "wait_id": wait_id,
+                               "node_id": original.node_id, "pose": {"x": loc.x, "y": loc.y},
+                               "wait_pose": {"x": wait_loc.x, "y": wait_loc.y}, "done": False})
+            command_of[len(nodes)] = original.sequence_id
+            nodes.append(original.model_copy(update={"sequence_id": len(nodes)}, deep=True))
+        return order.model_copy(update={"nodes": nodes}), drafts, command_of
 
     def _station_gates(self, job, map_id, order):
         """{원래 node sequence_id: (location, 대기 지점 location)}. node 좌표가 location 좌표와 같은 것만."""

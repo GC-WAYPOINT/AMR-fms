@@ -19,6 +19,8 @@ def test_job_detail_shows_dependencies_metrics_and_timeline(env, tmp_path):
 def _check(e):
     first = e['jobs'].create('hq', [dict(type='move', target='east')], 'R1')
     second = e['jobs'].create('hq', [dict(type='move', target='west')], 'R2', depends_on=[first.job_id])
+    with e['client'].app.state.db.transaction() as db:   # 세션 공유 fms.db 에 같은 job_id 의 배정 근거가 남아 있을 수 있다
+        db.execute("DELETE FROM assignment_log WHERE job_id IN (?, ?)", (first.job_id, second.job_id))
     e['coord'].dispatch(first.job_id)
     app_events = e['client'].app.state.events
     app_events.record('job.assigned', site_id='hq', robot_id='R1', job_id=first.job_id)

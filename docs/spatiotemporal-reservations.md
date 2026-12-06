@@ -81,7 +81,7 @@ RESERVATION 상태에서 로드맵 적용을 끄거나 비활성 그래프로 �
 
 | 조회 | 설명 |
 | --- | --- |
-| GET `/api/v1/traffic/reservations?map_id=...&horizon_s=30` | API-075. 전역 UUID로 맵 선택 |
+| GET `/api/v1/traffic/reservations?map_id=...&horizon_s=30` | API-075. 전역 UUID로 맵 선택. `map_id` 대신 `map_uid`(로봇 State.map_id 값)로도 고른다 (뷰어 SIM-16). 항목마다 `geometry`(NODE 점, EDGE 양 끝 좌표) |
 | GET `/api/v1/sites/{site_id}/maps/{map_id}/traffic/reservations?horizon_s=30` | 기존 FMS의 현장 범위 경로 |
 
 둘 다 조회만 하며 예약·발행하지 않는다. horizon_s는 0 초과~3600초다. 옛 맵 ID가 여러 현장에 중복되면
