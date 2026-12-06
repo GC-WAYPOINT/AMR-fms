@@ -70,6 +70,7 @@ from fms_server.appdb import AppDb
 from fms_server.missions import MissionPlanner
 from fms_server.assignment_log import AssignmentLog, recorder as assignment_recorder
 from fms_server.strategy_config import StrategyConfig
+from fms_server.faults import FaultManager
 from fms_server.robot_events import RobotEventRecorder
 from fms_server.training import TrainingRunStore
 from fms_server.dataset_catalog import DatasetCatalog
@@ -165,6 +166,9 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions
     allocator.ticks.append(("ai-anomaly", anomaly_monitor.tick))
+    faults = FaultManager(mqtt.send_instant, events.record)   # FR-A-22
+    allocator.ticks.append(("faults", faults.tick))   # 지속 시간 끝난 주입을 fault.cleared(EXPIRED) 로
+    app.state.faults = faults
     app.state.alerts, app.state.webhooks, app.state.event_stream = alerts, webhooks, event_stream
     app.state.anomaly_monitor = anomaly_monitor
     app.state.presets = presets

@@ -15,7 +15,7 @@
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
-기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`, ADMIN 전용 계정 관리는 `/react/#/users`에서 제공한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
+기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`이고, ADMIN 전용으로 계정 관리 `/react/#/users`, 실험 시나리오 `/react/#/admin/experiments/scenarios`([실험 시나리오](../docs/experiments.md)), 장애 주입 `/react/#/admin/faults`([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22))를 제공한다. 사용자 관리 API 를 쓰려면 `FMS_AUTH=1` 이어야 한다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
 실행에 다른 리포를 가져올 필요는 없다.
 
 ## 실행과 설정
@@ -32,7 +32,17 @@
 
 ## 신규 React 기본 화면
 
-기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있으며, 기능 화면이 추가되기 전까지 기본 안내 화면만 표시한다.
+기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다. 관리자 화면 목록(경로 → 화면, 상단 메뉴)은 `frontend/src/App.jsx` 의 `ADMIN_PAGES` 한 곳에 있다.
+
+| 경로 | 화면 |
+|---|---|
+| `/react/#/ai/policy` | 현장별 배정 정책 가중치 조회·직접 적용·튜닝 seed 기반 추천값 계산 |
+| `/react/#/ai/models` | 모델 버전별 데이터셋·하이퍼파라미터·지표·학습 곡선 비교 |
+| `/react/#/ai/training` | 학습 실행 진행·결과 조회와 멈춘 실행 정리 |
+| `/react/#/ai/datasets` | 데이터셋 원천 실행·seed 분할·샘플 수·특징 목록 조회 |
+| `/react/#/experiments/compare` | `ai.experiment_report`의 `summary.json` 표·그래프 비교 |
+| `/react/#/admin/experiments/scenarios` | 실험 시나리오 작성·검증·저장, 러너 실행 명령 복사 ([실험 시나리오](../docs/experiments.md)) |
+| `/react/#/admin/faults` | 시험용 장애 주입·해제 ([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22)) |
 빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
 
 ```bash
@@ -42,6 +52,8 @@ npm run build
 ```
 
 빌드 결과는 `frontend/dist/`에 생성되고, 실행 중인 FastAPI 서버가 `/react/`에서 이를 제공한다. 빌드 전에도 FMS와 기존 관제 화면은 정상 실행된다. 프런트엔드 개발 서버는 `npm run dev`로 실행하며 `http://127.0.0.1:5173/react/`에서 확인한다.
+
+프런트엔드의 순수 데이터 변환 시험은 `npm test`, 배포 빌드 검증은 `npm run build`로 실행한다.
 
 | 환경변수 | 기본값 | 의미 |
 |---|---|---|
@@ -293,7 +305,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `.../maps/{map}/export` | GET | 재업로드용 전체 zip, version 쿼리 지원 |
 | `.../maps/{map}/activate` | POST | 맵 버전 활성화 |
 | `/sites/{site}/robots` / `.../robots/{id}` | GET·POST / PUT·DELETE | 로봇 등록·재배정 |
-| `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경 |
+| `/sites/{site}/locations` / `.../locations/{name}` | GET·POST / GET·PUT·DELETE | 목적지와 이름 변경. PUT 에 `wait_point`·`max_inbound` (대기 지점·동시 접근 상한, [교통 제어](../docs/traffic.md#location-대기-지점동시-접근-제한-fr-s-24)) |
 | `.../maps/{map}/locations`, `/docking-stations` | POST | 맵에서 직접 추가, base_version 검사 |
 | `.../maps/{map}/zones` / `.../zones/{id}` | POST / PUT·DELETE | 사각형 구역, base_version 검사 |
 | `/sites/{site}/pickup-stations` | GET | 픽업스테이션 목록과 연결 상태(ok/broken) |
@@ -319,6 +331,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/robots/{id}/init-position` | POST | 위치 힌트 |
 | `/robots/{id}/pause`, `/resume`, `/reset-error` | POST | 로봇 즉시 명령 |
 | `/robots/{id}/actions` | POST | 로봇 명령 API-065: `{action: PAUSE·RESUME·EMERGENCY_STOP·RELEASE_ESTOP·RESET_ERROR, reason?}` → 202. 비상정지·해제 ([운영 제어](../docs/operations.md#로봇-명령-api-api-065--비상정지해제-fr-u-13)) |
+| `/robots/{id}/faults` | POST | 장애 주입·해제 API-067 (admin): `{fault: SPEED_DEGRADE·BATTERY_DRAIN·POSE_NOISE·STALL·FATAL·CLEAR, factor?, sigma?, prob?, stall_sec?, ramp_sec?, duration_sec?, error_type?, target?}` → 202 `{fault_id}` ([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22)) |
+| `/robots/faults` | GET | 진행 중 장애 주입 목록 (admin) |
 | `/experiments/scenarios`, `/{id}`, `/validate` | GET, POST, PUT, DELETE | 실험 시나리오 YAML 검증·저장 (FR-A-18, ADMIN, [실험 시나리오](../docs/experiments.md)) |
 | `/sites/{site}/ops`, `/pause`, `/resume`, `/evacuation` | GET, POST | 현장 정지·대피 |
 | `/sites/{site}/charging`, `/charging/spots` | GET·PUT, GET | 자동 충전 정책 / 충전소·주차 지점 점유 |
