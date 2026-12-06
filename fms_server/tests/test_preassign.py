@@ -133,3 +133,63 @@ def test_job_roundtrip_keeps_plan_fields():
     again = Job.from_dict('hq-J1', job.to_dict())
     assert again.status == JobStatus.PLANNED and again.planned_robot == 'AMR-001'
     assert again.planned_cost == 12.5 and again.reassign_count == 1
+
+
+def _free_planned(env, cfg):
+    """AMR-001 에 a3 작업을 사전 배정한 뒤 앞 작업을 끝낸다 (다음 tick 에 오더가 나갈 상태)."""
+    _, _, _, coord, _, online = env
+    busy(env)
+    job = post(env, 'a3')
+    coord.allocate_pending()
+    assert job.status == JobStatus.PLANNED and job.planned_robot == 'AMR-001'
+    online('AMR-001', x=1.0, y=1.0, order_id=None, header_id=20)
+    return job
+
+
+@pytest.mark.parametrize('ops', [
+    {'paused': True},                                            # 현장 전체 정지
+    {'paused': True, 'map_ids': ['f1']},                         # 맵 범위 정지
+    {'evacuation': {'active': True, 'mode': 'pause'}},           # 대피
+])
+def test_planned_waits_while_site_stopped(env, cfg, ops):
+    _, registry, _, coord, mqtt, _ = env
+    job = _free_planned(env, cfg)
+
+    def stop(o):
+        for key, value in ops.items():
+            if isinstance(value, dict):
+                o[key].update(value)
+            else:
+                o[key] = value
+    registry.update_ops('hq', stop)
+    sent = len(mqtt.orders)
+    coord.allocate_pending()
+    assert job.status == JobStatus.PLANNED and job.planned_robot == 'AMR-001'   # 사전 배정은 유지
+    assert len(mqtt.orders) == sent and job.error                               # 오더 없음, 이유 기록
+    registry.update_ops('hq', lambda o: (o.update(paused=False, map_ids=[]), o['evacuation'].update(active=False)))
+    coord.allocate_pending()
+    assert job.status == JobStatus.ASSIGNED and job.robot_id == 'AMR-001'
+
+
+def test_planned_respects_inbound_cap(env, cfg):
+    """FR-S-24 동시 접근 상한은 사전 배정 작업이 오더를 받을 때도 적용된다."""
+    _, registry, jobs, coord, mqtt, online = env
+    job = _free_planned(env, cfg)
+    registry.location_store('hq').update('a3', max_inbound=1)
+    online('AMR-002', x=8.0, y=1.0)
+    other = jobs.get(env[0].post(BASE + '/jobs', json={'commands': [{'type': 'move', 'target': 'a3'}],
+                                                       'robot_id': 'AMR-002'}).json()['job_id'])
+    coord.dispatch(other.job_id, 'AMR-002')             # a3 로 가는 작업이 이미 1건
+    sent = len(mqtt.orders)
+    coord.allocate_pending()
+    assert job.status == JobStatus.PLANNED and len(mqtt.orders) == sent
+    assert '동시 접근 상한' in job.error
+    coord.cancel(other.job_id)
+    online('AMR-002', x=8.0, y=1.0, order_id=None, header_id=40)   # 취소 확인
+    coord.allocate_pending()
+    assert job.status == JobStatus.ASSIGNED and job.robot_id == 'AMR-001'
+
+
+def test_planned_counts_as_open_for_station_delete():
+    from fms_server.pickup_stations import OPEN_JOB_STATUSES
+    assert 'planned' in OPEN_JOB_STATUSES and 'blocked' in OPEN_JOB_STATUSES

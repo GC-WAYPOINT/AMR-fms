@@ -1728,6 +1728,14 @@ class JobCoordinator:
                 continue   # 아직 앞 작업 중
             if not record.available_for_job(self._fleet.stale_after):
                 continue   # 끝났지만 아직 IDLE 보고 전
+            # 오더 직전에 일반 배정과 같은 조건을 다시 본다: 대피·현장/맵 정지, 동시 접근 상한(FR-S-24).
+            # 걸리면 PLANNED 로 두고 기다린다 (사전 배정은 유지, 이유만 남긴다)
+            wait = self._planned_wait_reason(job, assignment)
+            if wait:
+                if job.error != wait:
+                    job.error = wait
+                    self._store.save(job)
+                continue
             job.status = JobStatus.PENDING
             try:
                 self.dispatch(job.job_id, robot_id)
@@ -1737,6 +1745,19 @@ class JobCoordinator:
                 continue
             job.planned_robot = None   # 배정 근거는 사전 배정 때 남겼다
             self._store.save(job)
+
+    def _planned_wait_reason(self, job: Job, assignment) -> Optional[str]:
+        """사전 배정 작업을 지금 보내면 안 되는 이유 (없으면 None)."""
+        try:
+            site = self._registry.get_site(job.site_id)
+        except Exception:
+            return "현장 조회 실패"
+        if site.allocation_blocked:
+            return site.allocation_blocked
+        if site.paused_for(assignment.map_id):
+            return "현장 정지 중"
+        _, alloc = self._allocation(job.site_id)
+        return self._inbound_full(job, int(alloc.get("default_max_inbound") or 0))
 
     def _plan_cost(self, job: Job, record, current: Job, alloc: dict, now: float) -> Optional[float]:
         """작업 중인 로봇이 지금 작업을 끝낸 뒤 이 작업을 맡는 비용 (COST 5항, 거리는 직선 근사)."""
