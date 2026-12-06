@@ -64,7 +64,7 @@ class RouteBlocked(JobError):
 DEADLOCK_RESOLVE_AFTER = 5.0     # FR-S-09: 교착이 이 시간(초) 이어지고 예약 회수로 안 풀리면 희생 로봇을 회피 노드로 보낸다
 DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에 기다리는 시간(초)
 DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
-DETOUR_CANDIDATES = 4             # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수
+DETOUR_CANDIDATES = 8             # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수 (cleanroom2: 가까운 4곳이 모두 문 너머 동쪽 방이라 서쪽 주차에 못 닿았다)
 ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
@@ -2495,7 +2495,7 @@ class JobCoordinator:
             spot = self._detour_spot(job, state, set(deadlock["robots"]), cycle_zones)
             if spot is None:
                 self._event("traffic.deadlock_unresolved", job, "warning", robots=deadlock["robots"],
-                            reason="빈 회피 노드(주차 위치)가 없다")
+                            reason="빈 회피 노드(주차 위치)가 없다", detail=getattr(self, "_detour_why", ""))
                 continue
             current = [(c["zone"], None if c.get("automatic") else c["gate"])
                        for c in job.traffic.get("crossings", []) if not c["done"]]
@@ -2546,11 +2546,13 @@ class JobCoordinator:
         pool = [p for p in pool if all(math.hypot(p["x"] - o.x, p["y"] - o.y) > 1.0 for o in others)
                 and math.hypot(p["x"] - state.pose.x, p["y"] - state.pose.y) > 0.3]
         if not pool:
+            self._detour_why = "빈 주차 위치 0곳"
             return None
         ordered = charger_pool.sort_by_distance(self._registry, job.site_id, pool, assignment.map_id,
                                                 (state.pose.x, state.pose.y))
         if not cycle_zones:
             return ordered[0]
+        self._detour_why = f"빈 주차 {len(pool)}곳 중 확인한 {min(len(ordered), DETOUR_CANDIDATES)}곳이 모두 순환 존을 지나거나 경로 없음"
         for spot in ordered[:DETOUR_CANDIDATES]:
             try:
                 gates = self.traffic.preview_gates(job, assignment.map_id, state,
