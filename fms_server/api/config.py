@@ -75,7 +75,7 @@ def _admin(request: Request):
 def _strategy_out(request: Request, site_id: str, values: dict) -> dict:
     values = dict(values)
     values["updated_at"] = iso(values["updated_at"]) if values["updated_at"] is not None else None
-    # 교통 방식은 맵별 교통 설정이 실제 값이다 (traffic_control 등 위 값은 현장 기본값으로 저장만 한다)
+    # 맵별 실제 값: 맵 교통 설정 > 현장 정책(위 값) > 기본값 (#37, TrafficController.options)
     maps = {}
     try:
         traffic = request.app.state.job_coordinator.traffic

@@ -657,6 +657,7 @@ class JobCoordinator:
         from fms_server.traffic import TrafficController
         self._traffic = TrafficController(registry, fleet, store, events=events, doors=door_ctl,
                                           app_db=app_db, ai=ai)
+        self.traffic_policy = None   # 현장 교통 정책 기본값 (#37). main 이 StrategyConfig.traffic_defaults 를 넣는다
 
     @property
     def events(self):
@@ -882,6 +883,7 @@ class JobCoordinator:
             from fms_server.traffic import TrafficController
             self._traffic = TrafficController(self._registry, self._fleet, self._store, events=self._events,
                                               doors=self._door_ctl, app_db=self._app_db, ai=self.ai)
+        self._traffic.site_policy = self.traffic_policy
         return self._traffic
 
     @property

@@ -518,6 +518,8 @@ class TrafficController:
         self.registry, self.fleet, self.jobs = registry, fleet, jobs
         self.app_db = app_db
         self.events = events
+        self.site_policy = None       # 현장 교통 정책 기본값 site_id -> dict (#37, StrategyConfig.traffic_defaults)
+        self._roadmap_ready_cache = {}
         from fms_server.obstacles import ObstacleRegistry
         self.obstacles = ObstacleRegistry(registry, fleet, events)   # 맵 전역 장애물 (경로 선택·재경로에 쓴다)
         self.doors = doors   # DoorController (자동문 존용). 없으면 자동문 존에서 문이 안 열려 계속 기다린다
@@ -712,10 +714,46 @@ class TrafficController:
 
     def options(self, site, map_id):
         """맵별 선택 기능. 예전 traffic.json 에도 안전한 기본값을 채운다.
-        conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔)."""
-        return dict({"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5, "lookahead_nodes": 3,
-                     "route_policy": "distance", "assign_wait": False},
-                    **self.data["options"].get(self.key(site, map_id), {}))
+        conflict_pause: 경로 교차 예고 때 우선순위 낮은 로봇을 잠깐 세운다 (기본 끔).
+
+        우선순위 (#37): 맵별 교통 설정(PUT .../maps/{map}/traffic) > 현장 정책(PUT .../config/strategy 의
+        traffic_control·lookahead_nodes·safety_margin_sec) > 기본값. 현장 정책은 맵에 저장하지 않고 기본값으로만 쓴다.
+        현장 정책이 RESERVATION 이어도 작업용 로드맵이 없는 맵은 ZONE 그대로 둔다 (그 맵 작업이 모두 실패하지 않게).
+        """
+        out = {"conflict_pause": False, "traffic_control": "ZONE", "safety_margin_sec": .5, "lookahead_nodes": 3,
+               "route_policy": "distance", "assign_wait": False}
+        out.update(self._site_traffic(site, map_id))
+        out.update(self.data["options"].get(self.key(site, map_id), {}))
+        return out
+
+    def _site_traffic(self, site, map_id):
+        if self.site_policy is None:
+            return {}
+        try:
+            policy = dict(self.site_policy(site) or {})
+        except Exception:   # 정책 저장소 오류가 교통 제어를 막지 않게 한다 (기본값으로)
+            return {}
+        if policy.get("traffic_control") == "RESERVATION" and not self._roadmap_ready(site, map_id):
+            policy.pop("traffic_control")
+        return {k: policy[k] for k in ("traffic_control", "lookahead_nodes", "safety_margin_sec") if k in policy}
+
+    def _roadmap_ready(self, site, map_id):
+        """작업용 로드맵(use_for_jobs)이 활성 버전에 있나. 5초 캐시 (options 는 tick 마다 불린다)."""
+        key, now = (site, map_id), time.monotonic()
+        hit = self._roadmap_ready_cache.get(key)
+        if hit is not None and now - hit[0] < 5.0:
+            return hit[1]
+        ready = False
+        try:
+            from fms_server.roadmaps import RoadmapStore
+            root = self.registry._sites_root.parent
+            version = self.registry.map_store(site).active_version(map_id)
+            if version and (root / "fms.db").is_file():
+                ready = RoadmapStore(root, app_db=self.app_db).is_enabled_for_jobs(map_id, version)
+        except Exception:
+            ready = False
+        self._roadmap_ready_cache[key] = (now, ready)
+        return ready
 
     def set_options(self, site, map_id, **options):
         if "route_policy" in options:

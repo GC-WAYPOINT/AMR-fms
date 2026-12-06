@@ -10,8 +10,8 @@
 - allocator·w_*·default_max_inbound: 작업 할당 전략 (FR-S-04, `allocation`). 동시 접근 상한은 전략과 상관없이 적용 (FR-S-24).
 - topk·use_ai_congestion·congestion_lambda: COST 후보 수 상한, AI 대기 가산 사용·배율 (FR-A-12, `strategy`).
 - integrated_cost·dry_run_budget_ms(FR-S-22)·exclude_anomaly_robots(AI-3)는 저장만 한다. traffic_control·lookahead_nodes·
-  safety_margin_sec·deadlock_*는 현장 기본값으로 저장만 하고, 실제 교통 방식은 맵별 교통 설정
-  (`PUT .../maps/{map_id}/traffic`, docs/spatiotemporal-reservations.md)이 정한다.
+  safety_margin_sec 는 맵별 교통 설정(`PUT .../maps/{map_id}/traffic`)이 없는 맵의 기본값으로 쓴다 (#37, `traffic_defaults`).
+  RESERVATION 은 작업용 로드맵이 있는 맵에만 적용된다. deadlock_*는 저장만 한다.
 - preassign·reassign_*·opt_period_sec: 사전 배정·재배치 (FR-S-21, COST·OPT 일 때만).
 - opt_limit_sec: OPT 풀이 제한 시간 (FR-S-23, `allocator_opt.solve`).
 """
@@ -189,6 +189,20 @@ class StrategyConfig:
             raise StrategyConfigConflict("실험 실행 중에는 정책을 바꿀 수 없다")
         self._write(site_id, columns, user_id, source)
         return self.strategy(site_id)
+
+    TRAFFIC_KEYS = ("traffic_control", "lookahead_nodes", "safety_margin_sec")
+
+    def traffic_defaults(self, site_id: str) -> dict:
+        """현장 정책의 교통 항목 (#37). 맵별 교통 설정이 없는 항목의 기본값으로만 쓴다. 저장한 정책이 없으면 {}."""
+        hit = self._cache.get(("traffic", site_id))
+        now = time.monotonic()
+        if hit is not None and now - hit[0] < CACHE_SEC:
+            return dict(hit[1])
+        rows = self._db.query("SELECT traffic_control, lookahead_nodes, safety_margin_sec FROM strategy_config"
+                              " WHERE site_id = ? AND is_active = 1 ORDER BY config_id DESC LIMIT 1", (site_id,))
+        out = {k: v for k, v in dict(rows[0]).items() if v is not None} if rows else {}
+        self._cache[("traffic", site_id)] = (now, out)
+        return dict(out)
 
     def allocation(self, site_id: str) -> dict:
         """작업 할당 전략 (FR-S-04): {allocator, weights{w_*}, topk, default_max_inbound, configured}.

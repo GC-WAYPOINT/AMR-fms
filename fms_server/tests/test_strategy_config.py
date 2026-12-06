@@ -123,3 +123,28 @@ def test_strategy_rest_applies_to_allocation_and_blocks_during_experiment(env, m
         with app.state.db.transaction() as conn:
             conn.execute("DELETE FROM strategy_config WHERE site_id = 'hq'")
         store._cache.clear()
+
+
+def test_site_traffic_policy_is_default_for_maps_without_setting(env):
+    """#37: 맵 교통 설정 > 현장 정책 > 기본값. RESERVATION 은 작업용 로드맵이 없는 맵에 적용하지 않는다."""
+    client, _, _, coord, _, _ = env
+    traffic = coord.traffic
+    maps = [m.map_id for m in app.state.sites.map_store("hq").list_maps()]
+    assert maps
+    first = maps[0]
+    try:
+        r = client.put(SURL, json={"lookahead_nodes": 5, "safety_margin_sec": 1.5, "traffic_control": "RESERVATION"})
+        assert r.status_code == 200, r.text
+        opts = traffic.options("hq", first)
+        assert (opts["lookahead_nodes"], opts["safety_margin_sec"]) == (5, 1.5)   # 맵 설정이 없으면 현장 정책
+        assert opts["traffic_control"] == "ZONE"            # 작업용 로드맵이 없는 맵은 RESERVATION 을 받지 않는다
+        traffic.set_options("hq", first, lookahead_nodes=2)
+        assert traffic.options("hq", first)["lookahead_nodes"] == 2   # 맵 설정이 이긴다
+        body = client.get(SURL).json()
+        assert body["maps"][first]["lookahead_nodes"] == 2 and body["maps"][first]["safety_margin_sec"] == 1.5
+    finally:
+        traffic.data["options"].get(traffic.key("hq", first), {}).pop("lookahead_nodes", None)
+        traffic.save()
+        with app.state.db.transaction() as conn:
+            conn.execute("DELETE FROM strategy_config WHERE site_id = 'hq'")
+        app.state.strategy_config._cache.clear()
