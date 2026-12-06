@@ -93,3 +93,36 @@ def test_preview_does_not_lock_or_save(api):
     r = client.post(f"{BASE}/preview", json={"mission_type": "SUPPLY", "station": "ST-1", "item_code": "NUT"})
     assert r.json() == {"feasible": False, "reason": "NO_STOCK", "picks": r.json()["picks"], "steps": []}
     assert client.post(f"{BASE}/preview", json={"mission_type": "SUPPLY", "station": "S1", "item_code": "BOLT"}).status_code == 422
+
+
+def test_list_filters_and_pages(api):
+    """FR-U-09 / API-160: 최근 것부터, 상태·유형 필터, 페이지."""
+    client, env = api
+    env.place(("BOX-1", "BOLT", 5, "S1"))
+    first = client.post(BASE, json={"mission_type": "SUPPLY", "station": "ST-1", "item_code": "BOLT"}).json()
+    second = client.post(BASE, json={"mission_type": "SUPPLY", "station": "ST-1", "item_code": "BOLT",
+                                     "due_at": "2000-01-01T00:00:00Z"}).json()   # 재고 없음 → PENDING, 납기 지남
+    body = client.get(BASE).json()
+    assert body["total"] == 2 and [m["mission_id"] for m in body["items"]] == [second["mission_id"], first["mission_id"]]
+    row = body["items"][0]
+    assert row["code"] == f"M-{second['mission_id']:04d}" and row["status"] == "PENDING" and row["due_risk"] is True
+    assert "jobs" not in row and row["eta"]
+    assert client.get(BASE, params={"status": "IN_PROGRESS"}).json()["total"] == 1
+    assert client.get(BASE, params={"status": "PENDING,IN_PROGRESS"}).json()["total"] == 2
+    assert client.get(BASE, params={"mission_type": "RETURN"}).json()["total"] == 0
+    paged = client.get(BASE, params={"size": 1, "page": 2}).json()
+    assert [m["mission_id"] for m in paged["items"]] == [first["mission_id"]] and paged["total"] == 2
+    assert client.get(BASE, params={"status": "NOPE"}).status_code == 422
+    assert client.get(BASE, params={"size": 101}).status_code == 422
+
+
+def test_detail_has_jobs_picks_and_eta(api):
+    """FR-U-19 / API-162."""
+    client, env = api
+    env.place(("BOX-1", "BOLT", 5, "S1"))
+    created = client.post(BASE, json={"mission_type": "SUPPLY", "station": "ST-1", "item_code": "BOLT",
+                                      "due_at": "2999-01-01T00:00:00Z"}).json()
+    body = client.get(f"{BASE}/{created['mission_id']}").json()
+    assert body["jobs"][0]["container_id"] == "BOX-1" and body["picks"] and body["eta"]
+    assert body["due_slack_s"] > 0
+    assert client.get(f"{BASE}/99999").status_code == 404
