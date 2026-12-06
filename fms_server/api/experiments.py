@@ -14,17 +14,56 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from fms_server.api.events import record
 from fms_server.experiments import (ScenarioConflict, ScenarioError, ScenarioNotFound, ScenarioStore,
                                     run_command, validate_yaml)
+from fms_server.run_metrics import RunMetricStore, RunMetricError, RunMetricConflict, RunMetricNotFound
 
 router = APIRouter(prefix="/api/v1/experiments", tags=["experiments"])
 
 MAX_YAML = 256 * 1024
+
+
+class MetricScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site_id: str = Field(min_length=1)
+    robot_ids: list[str] = Field(min_length=1, max_length=50)
+
+
+def _metrics(request: Request):
+    state = request.app.state
+    return RunMetricStore(state.db, state.events, state.jobs, state.sites, state.robot_events)
+
+
+def _metric_call(fn):
+    try:
+        return fn()
+    except RunMetricNotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    except RunMetricConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (RunMetricError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/runs/{run_id}/metrics")
+def get_run_metrics(run_id: str, request: Request):
+    """저장된 지표만 조회한다. 실행 등록·진행·중지는 FR-A-19 담당 범위다."""
+    return _metric_call(lambda: _metrics(request).stored(run_id))
+
+
+@router.post("/runs/{run_id}/metrics/preview")
+def preview_run_metrics(run_id: str, body: MetricScope, request: Request):
+    return _metric_call(lambda: _metrics(request).compute(run_id, body.site_id, body.robot_ids))
+
+
+@router.post("/runs/{run_id}/metrics")
+def save_run_metrics(run_id: str, body: MetricScope, request: Request):
+    return _metric_call(lambda: _metrics(request).save(run_id, body.site_id, body.robot_ids))
 
 
 class ScenarioBody(BaseModel):

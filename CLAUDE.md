@@ -64,6 +64,8 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 ## 구조
 
+- FR-S-13의 대기/BUSY 구간 적분은 `kpi_intervals.py`, 기존 KPI 확장은 `kpi.py`, 실행별 TB-20/21 연결은 `run_metrics.py`다. 실행 등록·중지는 #46 담당 범위이며, 범위가 섞인 실행은 저장을 거부한다. [문서](docs/kpi.md).
+
 - FR-S-09 회피 상태는 `deadlock_recovery.py`와 기존 작업 JSON에 둔다. 새 State로 취소·정지·실제 이탈을 확인하고 작업을 재개한다. [문서](docs/deadlock-recovery.md).
 
 - FR-S-24는 main의 `wait_point/max_inbound`를 사용한다. ZONE은 `traffic.py`의 location 임대, RESERVATION은 `location_access.py`의 대기 경계를 사용하고 상한 계산은 `_inbound_full()`로 공유한다. #61은 팀장이 main에서 완료했다. [문서](docs/location-access.md).

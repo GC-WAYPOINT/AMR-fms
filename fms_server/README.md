@@ -340,6 +340,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/robots/{id}/faults` | POST | 장애 주입·해제 API-067 (admin): `{fault: SPEED_DEGRADE·BATTERY_DRAIN·POSE_NOISE·STALL·FATAL·CLEAR, factor?, sigma?, prob?, stall_sec?, ramp_sec?, duration_sec?, error_type?, target?}` → 202 `{fault_id}` ([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22)) |
 | `/robots/faults` | GET | 진행 중 장애 주입 목록 (admin) |
 | `/experiments/scenarios`, `/{id}`, `/validate` | GET, POST, PUT, DELETE | 실험 시나리오 YAML 검증·저장 (FR-A-18, ADMIN, [실험 시나리오](../docs/experiments.md)) |
+| `/metrics/kpi?site_id=…&from=…&to=…` | GET | 설계서 지표 키로 기간별 KPI 조회 (FR-S-13, OPERATOR, [지표 집계](../docs/kpi.md)) |
+| `/experiments/runs/{run_id}/metrics`, `/metrics/preview` | GET, POST | 등록된 실행의 지표 조회·계산·저장 (FR-S-13, ADMIN, [지표 집계](../docs/kpi.md)). 실행 등록 API는 #46 범위 |
 | `/sites/{site}/ops`, `/pause`, `/resume`, `/evacuation` | GET, POST | 현장 정지·대피 |
 | `/sites/{site}/charging`, `/charging/spots` | GET·PUT, GET | 자동 충전 정책 / 충전소·주차 지점 점유 |
 | `/sites/{site}/schedules` / `.../schedules/{id}` | GET·POST / PUT·DELETE | 프리셋 예약 실행 |
