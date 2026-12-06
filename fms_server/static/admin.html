@@ -10,6 +10,7 @@
 <script src="/static/zone-geometry.js" defer></script>
 <script src="/static/zone-editor.js" defer></script>
 <script src="/static/traffic.js" defer></script>
+<script src="/static/reservation-overlay.js" defer></script>
 <script src="/static/map-points.js" defer></script>
 <script src="/static/pixel-editor.js" defer></script>
 <script src="/static/elevators.js" defer></script>
@@ -76,6 +77,7 @@
           <label><input type="checkbox" data-layer="locations" checked> 목적지</label>
           <label><input type="checkbox" data-layer="docks" checked> 충전·주차 지점</label>
           <label><input type="checkbox" data-layer="labels" checked> 이름</label>
+          <label title="로드맵 노드·엣지와 자원별 점유(실선)·예약 시간창(점선)"><input type="checkbox" data-layer="reservations"> 예약 현황</label>
         </div></details></div>
         <div class="zoom-tools"><button id="zoomOut" aria-label="축소">−</button><button id="zoomIn" aria-label="확대">+</button><button id="fitMap">전체 맞춤</button></div>
       </div>
