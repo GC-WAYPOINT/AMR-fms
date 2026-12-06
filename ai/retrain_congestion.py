@@ -12,6 +12,7 @@ from ai.modeling import (
     CONGESTION_CATEGORICAL, CONGESTION_FEATURES, ModelingError,
     mean_absolute_error, read_records, split_records,
 )
+from ai.model_card import load_model_card
 from ai.train_common import (
     fit_hist_regressor, print_card, save_importance, save_training_result,
 )
@@ -84,10 +85,20 @@ def retrain(
     if v1_model_dir:
         import joblib
 
-        v1 = joblib.load(Path(v1_model_dir) / "model.joblib")
+        v1_dir = Path(v1_model_dir)
+        v1_card = load_model_card(v1_dir / "model_card.json")
+        if v1_card["kind"] != "congestion":
+            raise ModelingError("v1 비교 모델은 congestion 종류여야 합니다")
+        if str(v1_card.get("map_id")) != map_id:
+            raise ModelingError("v1 비교 모델과 재학습 대상 map_id가 다릅니다")
+        v1 = joblib.load(v1_dir / "model.joblib")
         v1_values = v1.predict_rows(validation_rows)
         v1_mae = mean_absolute_error(actual, v1_values)
         comparison["v1_mae"] = v1_mae
+        comparison["v1_model"] = v1_card["version"]
+        comparison["validation_runs"] = sorted({
+            str(row.get("run_id", "")) for row in validation_rows if row.get("run_id")
+        })
         comparison["replace_recommended"] = metrics["val_mae"] < v1_mae
         metrics["v1_same_split_mae"] = v1_mae
         metrics["v2_better_than_v1"] = bool(comparison["replace_recommended"])

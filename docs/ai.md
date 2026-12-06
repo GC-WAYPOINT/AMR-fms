@@ -61,7 +61,8 @@ PYTHONPATH=. .venv/bin/python -m ai.train_anomaly_lstm \
 
 조건 ③·④의 트래픽 제어 로그가 쌓이면 baseline 데이터와 합쳐 v2를 만든다.
 제어 로그로 표시되지 않은 데이터는 거부하며, 선택한 v1을 주면 같은 검증 split의
-MAE를 비교해 `replace_recommended`만 기록한다. 새 모델은 여전히 `accepted=false`다.
+MAE를 비교해 `replace_recommended`만 기록한다. 비교용 v1은 같은 맵의 혼잡 모델이어야
+하며, 비교한 v1 버전과 검증 run 목록도 기록한다. 새 모델은 여전히 `accepted=false`다.
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m ai.retrain_congestion \
