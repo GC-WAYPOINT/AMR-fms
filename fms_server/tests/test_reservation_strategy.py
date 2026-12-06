@@ -67,6 +67,12 @@ def test_api_default_selection_read_only_snapshot_and_preserved_floor_limit(env)
     data = response.json()
     assert {i['kind'] for i in data['items']} == {'NODE','EDGE'}
     assert all(i['robot_id'] == 'R1' and i['map_version'] == e['version'] for i in data['items'])
+    assert all(len(i['geometry']) in (1, 2) for i in data['items'])       # 뷰어 표시용 좌표 (SIM-16)
+    uid = e['registry'].map_store('hq').map_uid('f1')
+    by_uid = e['client'].get('/api/v1/traffic/reservations',params={'map_uid':uid})
+    assert by_uid.status_code == 200 and len(by_uid.json()['items']) == len(data['items'])
+    assert e['client'].get('/api/v1/traffic/reservations',params={'map_uid':'nope'}).status_code == 404
+    assert e['client'].get('/api/v1/traffic/reservations').status_code == 422
     assert e['coord'].traffic.reservations.table.plans() == before
     for query in ({'horizon_s':0},{'horizon_s':'nan'},{'horizon_s':3601}):
         assert e['client'].get(BASE+'/traffic/reservations',params=query).status_code == 422

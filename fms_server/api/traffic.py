@@ -1,6 +1,6 @@
 """맵별 동시 이동 허가 설정과 점유/대기 상태 조회."""
 import time
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -111,11 +111,29 @@ def get_reservations(site_id: str, map_id: str, request: Request,
 
 
 @reservation_router.get('/reservations')
-def get_reservations_by_map(request: Request, map_id: str,
+def get_reservations_by_map(request: Request, map_id: Optional[str] = None, map_uid: Optional[str] = None,
                             horizon_s: float = Query(default=30, gt=0, le=3600)):
     # API-075는 map_id가 전역 UUID임을 전제로 한다. 옛 중복 ID는 현장 범위 API를 사용한다.
-    candidates = [site.site_id for site in request.app.state.sites.list_sites()
-                  if any(m.map_id == map_id for m in request.app.state.sites.map_store(site.site_id).list_maps())]
+    # map_uid: 로봇 State.map_id 값(맵 버전 uid). 뷰어(SIM-16)는 맵 id 를 모르고 이것만 안다.
+    if not map_id and not map_uid:
+        raise HTTPException(422, 'map_id 또는 map_uid 가 필요합니다.')
+    sites = request.app.state.sites
+    if map_uid and not map_id:
+        for site in sites.list_sites():
+            store = sites.map_store(site.site_id)
+            for m in store.list_maps():
+                try:
+                    if store.map_uid(m.map_id) == map_uid:
+                        map_id = m.map_id
+                        break
+                except Exception:
+                    continue
+            if map_id:
+                break
+        if not map_id:
+            raise HTTPException(404, '맵을 찾을 수 없습니다.')
+    candidates = [site.site_id for site in sites.list_sites()
+                  if any(m.map_id == map_id for m in sites.map_store(site.site_id).list_maps())]
     if not candidates:
         raise HTTPException(404, '맵을 찾을 수 없습니다.')
     if len(candidates) != 1:

@@ -434,7 +434,8 @@ class ReservationTable:
                      order_id=p.order_id, map_version=p.map_version, enter=s.enter, exit=s.exit,
                      expected_enter=s.expected_enter, expected_exit=s.expected_exit, released=i in p.held_indices,
                      overdue=s.exit < now,slot_index=i,entry_seq=s.entry_seq,exit_seq=s.exit_seq,
-                     grant_end=p.grant_end,lookahead_nodes=p.lookahead_nodes)
+                     grant_end=p.grant_end,lookahead_nodes=p.lookahead_nodes,
+                     geometry=[list(pt) for pt in s.geometry])   # 뷰어 표시용 (SIM-16): NODE 점 1개, EDGE 양 끝
                 for p in self.plans() if p.site_id == site_id and p.map_id == map_id
                 for i,s in enumerate(p.slots) if i not in p.cleared_slots
                 and s.enter <= now+horizon_s and (s.exit >= now or p.start_at <= now)]
