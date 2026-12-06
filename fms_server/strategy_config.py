@@ -7,13 +7,13 @@
 - on_predecessor_failed: 선행 작업 최종 실패·취소 시 후속 처리 (HOLD 운영자 확인 / CASCADE_CANCEL 연쇄 취소, FR-S-20)
   — 작업 선후관계와 미션 상태(ON_HOLD·FAILED)가 같이 따른다.
 - pending_retry_sec: PENDING 미션 재분해 주기 (FR-S-18).
-- allocator·w_*·default_max_inbound: 작업 할당 전략 (FR-S-04, `allocation`). 상한은 COST·OPT 일 때만 적용.
+- allocator·w_*·default_max_inbound: 작업 할당 전략 (FR-S-04, `allocation`). 동시 접근 상한은 전략과 상관없이 적용 (FR-S-24).
 - topk·use_ai_congestion·congestion_lambda: COST 후보 수 상한, AI 대기 가산 사용·배율 (FR-A-12, `strategy`).
 - integrated_cost·dry_run_budget_ms(FR-S-22)·exclude_anomaly_robots(AI-3)는 저장만 한다. traffic_control·lookahead_nodes·
   safety_margin_sec·deadlock_*는 현장 기본값으로 저장만 하고, 실제 교통 방식은 맵별 교통 설정
   (`PUT .../maps/{map_id}/traffic`, docs/spatiotemporal-reservations.md)이 정한다.
-나머지(preassign·reassign_*·opt_*)는 저장만 한다 — 사전 배정·재배치(FR-S-21)·OPT(FR-S-23)·
-스테이션 동시 접근 상한이 구현되면 여기서 읽는다.
+- preassign·reassign_*·opt_period_sec: 사전 배정·재배치 (FR-S-21, COST·OPT 일 때만).
+- opt_limit_sec: OPT 풀이 제한 시간 (FR-S-23, `allocator_opt.solve`).
 """
 from __future__ import annotations
 
@@ -62,6 +62,8 @@ STRATEGY_DEFAULTS = {"allocator": "GREEDY", "integrated_cost": True, "topk": 5, 
                      "deadlock_check_sec": 1, "deadlock_alert_sec": 30}
 WEIGHT_DEFAULTS = {"travel": 1.0, "wait": 0.5, "battery": 0.8, "congestion": 0.6, "due": 1.2}
 BOOL_COLUMNS = {"preassign", "integrated_cost", "use_ai_congestion", "exclude_anomaly_robots"}
+PLAN_KEYS = ("preassign", "reassign_threshold_pct", "reassign_max", "reassign_lock_sec", "opt_period_sec",
+             "opt_limit_sec")   # FR-S-21 · FR-S-23
 CACHE_SEC = 1.0   # 배정 루프에서 자주 읽는다. 바꾸면 캐시를 지운다.
 
 
@@ -198,11 +200,13 @@ class StrategyConfig:
         if hit is not None and now - hit[0] < CACHE_SEC:
             return dict(hit[1])
         rows = self._db.query("SELECT allocator, w_travel, w_wait, w_battery, w_congestion, w_due, topk,"
-                              " default_max_inbound, use_ai_congestion, congestion_lambda FROM strategy_config WHERE site_id = ? AND is_active = 1"
+                              " default_max_inbound, use_ai_congestion, congestion_lambda, preassign,"
+                              " reassign_threshold_pct, reassign_max, reassign_lock_sec, opt_period_sec, opt_limit_sec FROM strategy_config WHERE site_id = ? AND is_active = 1"
                               " ORDER BY config_id DESC LIMIT 1", (site_id,))
         out = {"allocator": DEFAULTS["allocator"], "weights": {}, "topk": 5,
                "default_max_inbound": DEFAULTS["default_max_inbound"], "use_ai_congestion": False,
                "congestion_lambda": 0.8, "configured": False}
+        out.update({k: DEFAULTS[k] for k in PLAN_KEYS})
         if rows:
             row = dict(rows[0])
             out = {"allocator": row["allocator"], "topk": row["topk"],
@@ -210,6 +214,7 @@ class StrategyConfig:
                    "default_max_inbound": row["default_max_inbound"],
                    "use_ai_congestion": bool(row["use_ai_congestion"]), "congestion_lambda": row["congestion_lambda"],
                    "configured": True}
+            out.update({k: bool(row[k]) if k == "preassign" else row[k] for k in PLAN_KEYS})
         self._cache[("alloc", site_id)] = (now, out)
         return dict(out)
 

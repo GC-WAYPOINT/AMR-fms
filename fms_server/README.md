@@ -282,9 +282,11 @@ UUID 도입 전의 맵(관리자 id 폴더)은 **FMS 서버를 끄고** 리포 �
 - 자동 충전·대기 위치 복귀·칸 내 복구는 FMS 가 만드는 시스템 작업(`system`)이다. 게시판에서는 접혀 있다.
 
 ```text
-(blocked →) pending → assigned → working → success / failed
+(blocked →) pending (⇄ planned) → assigned → working → success / failed
                              취소 요청 → canceling → canceled
 ```
+
+- `planned`(사전 배정, FR-S-21): COST·OPT 전략이고 운영 규칙 `preassign` 이 켜졌을 때, 비는 로봇이 없어 남은 작업을 작업 중인 로봇에 미리 정한 상태다 (`planned_robot`, 로봇당 1건, 오더는 아직 없음). 그 로봇이 비면 바로 오더를 보낸다 (대피·정지 중이거나 목적지 동시 접근 상한이 차 있으면 planned 로 기다린다). 재배치·로봇 장애 때 pending 으로 돌아간다 ([설명](../docs/architecture.md)). 취소할 수 있고 우선순위 변경은 pending 만 된다.
 
 #### 선후관계 (FR-S-20)
 
@@ -327,8 +329,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/missions` | POST | 미션 요청 `{mission_type, station, item_code?, priority?(1~5, 기본 3), due_at?(ISO 8601)}` → 201 `{mission_id, status, pending_reason, jobs[], inbound_count, …}`. 재고·빈 자리가 없으면 `PENDING`(사유)으로 접수. 회수·반환할 컨테이너가 없으면 409, 그 밖의 잘못된 요청 422 (FR-U-08) |
 | `/sites/{site}/missions/{id}/cancel` | POST | 미션 취소 (FR-U-11): 미션 `CANCELED`·잠금 해제, 끝나지 않은 하위 작업 취소(실행 중이면 CANCEL_ORDER). 로봇이 이미 실은 컨테이너는 가장 가까운 빈 버퍼로 내려놓는 정리 작업(같은 로봇, 우선순위 5)을 만든다 → `{canceled_jobs, cleanup_jobs, warnings}`. 빈 버퍼가 없으면 `warnings` 와 `mission_cleanup_needed` 알림. 이미 끝난 미션 409 |
 | `/sites/{site}/missions/preview` | POST | 미리보기: 요청과 같은 본문 → `{feasible, reason, picks, steps[{container_id, from, to, depends_on}]}`. 잠그거나 저장하지 않아 실제 요청 때 결과가 달라질 수 있다 (API-164) |
-| `/sites/{site}/config/dispatch` | GET·PUT | 운영 규칙 (FR-A-23, API-084·085, 변경은 관리자): `preassign`·`reassign_threshold_pct`(5~50)·`reassign_max`(0~5)·`reassign_lock_sec`(0~10)·`opt_period_sec`(2~30)·`opt_limit_sec`(0.2~3)·`default_max_inbound`(1~5)·`on_predecessor_failed`(HOLD·CASCADE_CANCEL)·`pending_retry_sec`(5~60). 바꿀 항목만 보내고 범위 밖이면 422. 지금 반영되는 것은 선행 실패 정책(작업 선후관계·미션 상태)·PENDING 미션 재분해 주기·스테이션 동시 접근 상한(COST·OPT 일 때), 나머지는 저장만 한다. 실험 실행 중이면 409 |
-| `/sites/{site}/config/strategy` | GET·PUT | 할당·트래픽 정책 (FR-A-12, API-080·081, 변경은 관리자): `allocator`(GREEDY·COST·OPT)·`weights`{travel·wait·battery·congestion·due}(0~10)·`topk`(1~10)·`use_ai_congestion`·`congestion_lambda`(0~10)·`integrated_cost`·`dry_run_budget_ms`(50~5000)·`exclude_anomaly_robots`·`traffic_control`(ZONE·RESERVATION·NONE)·`lookahead_nodes`(1~5)·`safety_margin_sec`(0~3)·`deadlock_check_sec`(1~10)·`deadlock_alert_sec`(5~600). 바꿀 항목만 보낸다 (422 범위, 409 실험 실행 중, `config.strategy_changed` 이벤트에 before·after). 반영: 전략·가중치·`topk`·AI 대기 가산 ([할당 전략](../docs/architecture.md)). 교통 항목은 현장 기본값으로 저장만 하고 실제 교통 방식은 맵별 `PUT .../maps/{map}/traffic` 이 정한다 (GET 응답 `maps` 에 맵별 실제 값) |
+| `/sites/{site}/config/dispatch` | GET·PUT | 운영 규칙 (FR-A-23, API-084·085, 변경은 관리자): `preassign`·`reassign_threshold_pct`(5~50)·`reassign_max`(0~5)·`reassign_lock_sec`(0~10)·`opt_period_sec`(2~30)·`opt_limit_sec`(0.2~3)·`default_max_inbound`(1~5)·`on_predecessor_failed`(HOLD·CASCADE_CANCEL)·`pending_retry_sec`(5~60). 바꿀 항목만 보내고 범위 밖이면 422. 모두 반영된다: 사전 배정·재배치 항목(COST·OPT), `opt_limit_sec`(OPT 풀이 제한 시간), 동시 접근 상한(전략과 상관없이, 작업 장소), 선행 실패 정책(작업 선후관계·미션 상태), PENDING 미션 재분해 주기. 실험 실행 중이면 409 |
+| `/sites/{site}/config/strategy` | GET·PUT | 할당·트래픽 정책 (FR-A-12, API-080·081, 변경은 관리자): `allocator`(GREEDY·COST·OPT)·`weights`{travel·wait·battery·congestion·due}(0~10)·`topk`(1~10)·`use_ai_congestion`·`congestion_lambda`(0~10)·`integrated_cost`·`dry_run_budget_ms`(50~5000)·`exclude_anomaly_robots`·`traffic_control`(ZONE·RESERVATION·NONE)·`lookahead_nodes`(1~5)·`safety_margin_sec`(0~3)·`deadlock_check_sec`(1~10)·`deadlock_alert_sec`(5~600). 바꿀 항목만 보낸다 (422 범위, 409 실험 실행 중, `config.strategy_changed` 이벤트에 before·after). 반영: 전략·가중치·`topk`·AI 대기 가산 ([할당 전략](../docs/architecture.md)). OPT 는 선택 의존성 ortools 가 필요하고, 없으면 COST 로 대체된다. 교통 항목은 현장 기본값으로 저장만 하고 실제 교통 방식은 맵별 `PUT .../maps/{map}/traffic` 이 정한다 (GET 응답 `maps` 에 맵별 실제 값) |
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |
 | `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign`·`depends_on`(선행, [선후관계](#선후관계-fr-s-20)) |
