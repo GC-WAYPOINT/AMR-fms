@@ -39,6 +39,16 @@ export function clearSession() {
   sessionStorage.removeItem(USER_KEY)
 }
 
+// FastAPI 검증 오류(detail 이 [{loc, msg}] 배열)도 읽을 수 있는 문장으로 바꾼다
+function describeError(detail) {
+  if (!detail) return ''
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    return detail.map((d) => `${(d.loc || []).filter((x) => x !== 'body').join('.')}: ${d.msg}`).join(' / ')
+  }
+  return JSON.stringify(detail)
+}
+
 export async function request(path, options = {}) {
   const token = sessionStorage.getItem(TOKEN_KEY)
   const headers = new Headers(options.headers)
@@ -55,7 +65,7 @@ export async function request(path, options = {}) {
       clearSession()
       window.location.hash = '#/session-expired'
     }
-    throw new Error(result.detail || `요청에 실패했습니다 (${response.status})`)
+    throw new Error(describeError(result.detail) || `요청에 실패했습니다 (${response.status})`)
   }
   return result
 }

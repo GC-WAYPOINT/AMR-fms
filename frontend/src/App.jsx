@@ -13,6 +13,7 @@ import MissionDetailPage from './MissionDetailPage.jsx'
 import JobDetailPage from './JobDetailPage.jsx'
 import InventoryPage from './InventoryPage.jsx'
 import DispatchRulesPage from './DispatchRulesPage.jsx'
+import RoadmapEditorPage from './RoadmapEditorPage.jsx'
 import { getStoredUser, logout, storeSession, takeReturnRoute } from './api.js'
 import './App.css'
 
@@ -70,6 +71,7 @@ const ADMIN_PAGES = {
   '/experiments/compare': { label: '실험 비교', page: ExperimentComparePage },
   '/admin/faults': { label: '장애 주입', page: FaultsPage },
   '/admin/policy': { label: '정책', page: DispatchRulesPage },
+  '/admin/roadmap': { label: '로드맵 편집', page: RoadmapEditorPage },
 }
 
 // 운영자 이상 화면 (로그인한 누구나 조회, 요청·취소는 운영자 이상). 경로 변수는 정규식으로 받는다.

@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from fms_server.mapkit.roadmap import generate, validate_geometry
+from fms_server.mapkit.roadmap import check_roadmap, generate, validate_geometry
 from fms_server.mapkit.store import MapStoreError, MapVersionConflict, _EDIT_LOCK
 from fms_server.roadmaps import Roadmap, RoadmapError, RoadmapNotFound, RoadmapStore, components
 from fms_server.sites import SiteNotFound
@@ -121,6 +121,22 @@ def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
             _storage(request).save(body)
         return {'nodes': len(body.nodes), 'edges': len(body.edges),
                 'components': len(components(body)), 'warnings': body.warnings}
+    except (SiteNotFound, MapStoreError, RoadmapError) as exc:
+        raise _error(exc) from None
+
+
+@router.post('/validate')
+def validate_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
+    """FR-A-08 저장 전 연결성·기하·목적지 매핑 검사. 저장하지 않는다. 문제를 모두 모아 돌려준다."""
+    _admin(request)
+    try:
+        if body.map_id != map_id:
+            raise RoadmapError('경로의 map_id와 그래프 map_id가 다릅니다.')
+        store, version = _context(request, site_id, map_id, body.map_version)
+        model = store.load_map_model(map_id, version)
+        locations = [(loc.name, loc.x, loc.y) for loc in request.app.state.sites.location_store(site_id).list()
+                     if loc.map_id == map_id]
+        return check_roadmap(body, model, locations)
     except (SiteNotFound, MapStoreError, RoadmapError) as exc:
         raise _error(exc) from None
 
