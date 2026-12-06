@@ -21,8 +21,8 @@ gcloud compute instances create "$NAME" \
   --image-project=ubuntu-os-cloud \
   --boot-disk-size="${BOOT_DISK_SIZE:-50GB}" \
   --provisioning-model=SPOT \
-  --instance-termination-action=DELETE \
+  --instance-termination-action=STOP \
   --scopes=https://www.googleapis.com/auth/cloud-platform \
-  --metadata="bucket=${BUCKET},image_uri=${IMAGE_URI},train_cmd=${TRAIN_CMD:-}" \
+  --metadata="bucket=${BUCKET},image_uri=${IMAGE_URI},train_cmd=${TRAIN_CMD:-},sync_sec=${SYNC_SEC:-60},keep_on_failure=${KEEP_ON_FAILURE:-false}" \
   --metadata-from-file=startup-script="$(dirname "$0")/startup.sh",shutdown-script="$(dirname "$0")/shutdown.sh" \
   $SERVICE_ACCOUNT_ARG

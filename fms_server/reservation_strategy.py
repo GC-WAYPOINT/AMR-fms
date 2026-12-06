@@ -1,7 +1,7 @@
 """FR-S-06/07: 예약과 연속 통행권. 새 진행·차체 이탈 증거로만 허가·해제한다.
 
 기본 lookahead는 3노드다. 이전 전체 경로 사용권도 축소하지 않고 복원한다.
-시간창 재계산(#59)은 별도이며 예측 시각만으로 실제 사용권을 해제하지 않는다.
+지연 재계산(FR-S-08, #59)은 뒤 예약 시간창만 미루고 예측 시각만으로 실제 사용권을 해제하지 않는다.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from common.schemas import ActionType, Order, RobotState, TimeWindow
 from fms_server.reservations import Reservation, ReservationError, ReservationTable, ResourceSlot, path_slots
 
 log = logging.getLogger('fms.reservations')
+
+REPLAN_THRESHOLD_S = 2.0   # FR-S-08: 다음 자원 진입 예정보다 이만큼(초) 늦으면 뒤 예약을 미룬다
 
 
 def geometry_distance(a, b):
@@ -313,6 +315,7 @@ class ReservationStrategy:
             if not job.status.terminal:
                 if job.status.value in ('assigned','working'):
                     self._advance(job,plan,record)
+                    self._replan(job,plan.order_id,now)
                 continue
             if not self.traffic.fresh(record):
                 continue
@@ -326,6 +329,24 @@ class ReservationStrategy:
             job.traffic['reservation_cleared'] = True
             self.traffic.jobs.save(job)
         self.record_snapshot(now)
+
+    def _replan(self, job, order_id, now):
+        """FR-S-08: 예약보다 늦은 로봇의 뒤 예약을 다시 계산한다. 통행권 범위는 그대로(늘리지 않는다)."""
+        try:
+            result = self.table.replan(order_id, now, threshold=REPLAN_THRESHOLD_S)
+        except ReservationError:
+            log.exception('지연 재계산 실패: %s', order_id)
+            return
+        if result is None:
+            return
+        plan, shift = result
+        job.traffic['reservation'] = plan.snapshot()
+        job.traffic['replans'] = job.traffic.get('replans', 0) + 1
+        self.traffic.jobs.save(job)
+        if self.traffic.events is not None:
+            self.traffic.events.record('traffic.reservation_replanned', site_id=plan.site_id, robot_id=plan.robot_id,
+                                       job_id=plan.job_id, severity='warning', shift_s=round(shift,2),
+                                       progress=plan.last_progress, grant_end=plan.grant_end)
 
     def record_snapshot(self, now):
         if now-self.last_snapshot < 1. or not self.table.plans():

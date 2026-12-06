@@ -14,6 +14,7 @@ import torch
 from torch import nn
 
 from ai.modeling import ModelingError, mean_absolute_error
+from ai.resumable import fit_epochs
 
 
 TEMPORAL_FEATURES = [
@@ -114,14 +115,14 @@ def _fit(
     epochs: int,
     patience: int,
     learning_rate: float,
+    store=None,
+    run_key: str = "",
+    resume: bool = False,
 ) -> tuple[nn.Module, int]:
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
     loss_fn = nn.L1Loss()
-    best_loss = float("inf")
-    best_state = None
-    stale = 0
-    completed = 0
-    for epoch in range(epochs):
+
+    def step() -> float:
         model.train()
         optimizer.zero_grad()
         loss = loss_fn(model(train_x), train_y)
@@ -129,20 +130,10 @@ def _fit(
         optimizer.step()
         model.eval()
         with torch.no_grad():
-            val_loss = float(loss_fn(model(val_x), val_y))
-        completed = epoch + 1
-        if val_loss + 1e-8 < best_loss:
-            best_loss = val_loss
-            best_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
-            stale = 0
-        else:
-            stale += 1
-            if stale >= patience:
-                break
-    if best_state is not None:
-        model.load_state_dict(best_state)
-    model.eval()
-    return model, completed
+            return float(loss_fn(model(val_x), val_y))
+
+    return fit_epochs(model, optimizer, step, epochs=epochs, patience=patience,
+                      store=store, run_key=run_key, resume=resume)
 
 
 def train_lstm(
@@ -155,6 +146,9 @@ def train_lstm(
     patience: int = 5,
     learning_rate: float = 1e-3,
     seed: int = 0,
+    store=None,
+    run_key: str = "",
+    resume: bool = False,
 ) -> TemporalResult:
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -171,6 +165,7 @@ def train_lstm(
         torch.from_numpy(train_x_np), torch.tensor(train_actual, dtype=torch.float32),
         torch.from_numpy(val_x_np), torch.tensor(val_actual, dtype=torch.float32),
         epochs=epochs, patience=patience, learning_rate=learning_rate,
+        store=store, run_key=run_key, resume=resume,
     )
     with torch.no_grad():
         predicted = [float(value) for value in model(torch.from_numpy(val_x_np))]
@@ -301,14 +296,14 @@ def _fit_graph(
     epochs: int,
     patience: int,
     learning_rate: float,
+    store=None,
+    run_key: str = "",
+    resume: bool = False,
 ) -> tuple[nn.Module, int]:
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
     loss_fn = nn.L1Loss()
-    best_loss = float("inf")
-    best_state = None
-    stale = 0
-    completed = 0
-    for epoch in range(epochs):
+
+    def step() -> float:
         model.train()
         optimizer.zero_grad()
         predictions = model(train_x).gather(1, train_nodes[:, None]).squeeze(1)
@@ -318,20 +313,10 @@ def _fit_graph(
         model.eval()
         with torch.no_grad():
             val_predictions = model(val_x).gather(1, val_nodes[:, None]).squeeze(1)
-            val_loss = float(loss_fn(val_predictions, val_y))
-        completed = epoch + 1
-        if val_loss + 1e-8 < best_loss:
-            best_loss = val_loss
-            best_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
-            stale = 0
-        else:
-            stale += 1
-            if stale >= patience:
-                break
-    if best_state is not None:
-        model.load_state_dict(best_state)
-    model.eval()
-    return model, completed
+            return float(loss_fn(val_predictions, val_y))
+
+    return fit_epochs(model, optimizer, step, epochs=epochs, patience=patience,
+                      store=store, run_key=run_key, resume=resume)
 
 
 def train_tgcn(
@@ -344,6 +329,9 @@ def train_tgcn(
     patience: int = 5,
     learning_rate: float = 1e-3,
     seed: int = 0,
+    store=None,
+    run_key: str = "",
+    resume: bool = False,
 ) -> TemporalResult:
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -364,6 +352,7 @@ def train_tgcn(
         torch.from_numpy(val_x_np), torch.from_numpy(val_nodes),
         torch.tensor(val_actual, dtype=torch.float32),
         epochs=epochs, patience=patience, learning_rate=learning_rate,
+        store=store, run_key=run_key, resume=resume,
     )
     with torch.no_grad():
         all_predictions = model(torch.from_numpy(val_x_np))

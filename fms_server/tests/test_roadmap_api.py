@@ -116,3 +116,26 @@ def test_api_and_job_coordinator_use_lifespan_db_and_canonical_schema(env, monke
         assert RoadmapStore(root, app_db=db).load('m', version).model_dump() == graph
     finally:
         db.close()
+
+
+def test_validate_collects_all_issues_without_saving(env):
+    """FR-A-08 저장 전 검사: 고립 노드·벽 통과·과대 폭·목적지 매핑을 모두 모아 보이고 저장하지 않는다."""
+    client, version, _ = env
+    url = '/api/v1/sites/s/maps/m/roadmap'
+    graph = client.post(url+'/generate', json={'map_version': version}).json()
+    ok = client.post(url+'/validate', json=graph)
+    assert ok.status_code == 200 and ok.json() == {'ok': True, 'components': 1, 'issues': []}
+    bad = json.loads(json.dumps(graph))
+    bad['nodes'].append({'node_id': 'lonely', 'x': 5.0, 'y': 3.0, 'source': 'MANUAL'})
+    bad['nodes'].append({'node_id': 'wall', 'x': 0.2, 'y': 0.2, 'source': 'MANUAL'})
+    first = bad['nodes'][0]
+    bad['edges'].append({'edge_id': 'wide', 'from_node': first['node_id'], 'to_node': 'lonely', 'source': 'MANUAL',
+                         'length': 50, 'width': 30})
+    result = client.post(url+'/validate', json=bad).json()
+    kinds = {i['kind'] for i in result['issues']}
+    assert result['ok'] is False and {'NODE_BLOCKED', 'ISOLATED'} <= kinds
+    assert any(i.get('edge_id') == 'wide' and i['kind'] in ('EDGE_TOO_WIDE', 'EDGE_BLOCKED') for i in result['issues'])
+    assert client.get(url).status_code == 404                                    # 저장하지 않았다
+    created = client.post('/api/v1/sites/s/locations', json={'name': 'new', 'map_id': 'm', 'x': 5, 'y': 3})
+    assert created.status_code == 200
+    assert 'LOCATION_UNMAPPED' in {i['kind'] for i in client.post(url+'/validate', json=graph).json()['issues']}

@@ -317,6 +317,47 @@ def generate(model, map_id, version, locations=(), *, robot_width=0.5, max_edge_
     return graph
 
 
+def check_roadmap(graph, model, locations=()):
+    """FR-A-08 저장 전 검사: validate_geometry 와 같은 규칙을 첫 오류에서 멈추지 않고 모두 모은다.
+
+    돌려주는 값: {ok, components, issues[{kind, message, node_id?, edge_id?, nodes?}]}. kind 는
+    NODE_BLOCKED · EDGE_BLOCKED · EDGE_TOO_WIDE · ISOLATED · LOCATION_UNMAPPED · LOCATION_MOVED · LOCATION_STALE.
+    locations 는 이 맵의 등록 목적지 (name, x, y) — 저장 API 의 매핑 검사와 같다.
+    """
+    issues = []
+    free, distance = walkable(model, graph.robot_width)
+    h, w = free.shape
+    nodes = {n.node_id: model.world_to_pixel(n.x, n.y) for n in graph.nodes}
+    for node_id, p in nodes.items():
+        if not visible(free, p, p):
+            issues.append({"kind": "NODE_BLOCKED", "node_id": node_id, "message": f"노드 {node_id} 가 주행 가능 영역 밖이다"})
+    for edge in graph.edges:
+        a, b = nodes[edge.from_node], nodes[edge.to_node]
+        if not visible(free, a, b):
+            issues.append({"kind": "EDGE_BLOCKED", "edge_id": edge.edge_id, "message": f"엣지 {edge.edge_id} 가 벽 또는 금지구역을 지난다"})
+            continue
+        measured = 2 * min(distance[y, x] for x, y in line_cells(a, b) if 0 <= x < w and 0 <= y < h)
+        if edge.width > measured + 1e-6:
+            issues.append({"kind": "EDGE_TOO_WIDE", "edge_id": edge.edge_id,
+                           "message": f"엣지 {edge.edge_id} 폭 {edge.width:.2f} m 가 통로({measured:.2f} m)보다 크다"})
+    groups = sorted(components(graph), key=len, reverse=True)
+    for group in groups[1:]:
+        issues.append({"kind": "ISOLATED", "nodes": sorted(group),
+                       "message": f"본 그래프와 끊긴 노드 {len(group)}개: {', '.join(sorted(group)[:5])}{' …' if len(group) > 5 else ''}"})
+    names = set()
+    for name, x, y in locations:
+        names.add(name)
+        mapped = graph.locations.get(name)
+        if mapped not in nodes:
+            issues.append({"kind": "LOCATION_UNMAPPED", "message": f"목적지 {name} 에 연결된 노드가 없다"})
+        elif nodes[mapped] != model.world_to_pixel(x, y):
+            issues.append({"kind": "LOCATION_MOVED", "node_id": mapped,
+                           "message": f"목적지 {name} 노드 {mapped} 가 목적지 위치와 다르다 (목적지 노드는 옮기지 않는다)"})
+    for name in sorted(set(graph.locations) - names):
+        issues.append({"kind": "LOCATION_STALE", "message": f"삭제되었거나 다른 맵의 목적지 매핑이 남아 있다: {name}"})
+    return {"ok": not issues, "components": len(groups), "issues": issues}
+
+
 def validate_geometry(graph, model):
     free, distance = walkable(model, graph.robot_width)
     nodes = {n.node_id: model.world_to_pixel(n.x, n.y) for n in graph.nodes}

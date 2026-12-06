@@ -43,6 +43,15 @@
 | `/react/#/experiments/compare` | `ai.experiment_report`의 `summary.json` 표·그래프 비교 |
 | `/react/#/admin/experiments/scenarios` | 실험 시나리오 작성·검증·저장, 러너 실행 명령 복사 ([실험 시나리오](../docs/experiments.md)) |
 | `/react/#/admin/faults` | 시험용 장애 주입·해제 ([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22)) |
+| `/react/#/admin/policy` | 할당·트래픽 정책(API-080·081)과 운영 규칙(선행 실패 처리·OPT 주기 등, API-084·085) 편집 |
+| `/react/#/admin/roadmap` | 로드맵 수동 편집과 저장 전 검사 ([로드맵](../docs/roadmap-planning.md#api)) |
+| `/react/#/missions`, `/missions/{id}` | 미션 목록·필터·요청(미리보기)·상세·취소 (운영자 이상) |
+| `/react/#/jobs/{id}` | 작업 상세: 소속 미션·선행·지표·배정 근거·타임라인 |
+| `/react/#/inventory` | 자재별 수량, 자리별 컨테이너·잠금, 로봇에 실린 컨테이너 |
+
+API 401 이면 React 가 세션 만료 화면(SC-E01)으로 보내고 다시 로그인하면 원래 화면으로 돌아간다. [로그아웃]은 서버에서 토큰을 폐기한다 (`POST /auth/logout`).
+기존 관제 맵의 표시 항목 [예약 현황]은 로드맵 노드·엣지와 자원별 허가(실선)·예약 시간창(점선)을 겹친다 (FR-U-05).
+
 빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
 
 ```bash
@@ -313,6 +322,8 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/containers/{id}` | PATCH | 재고 보정 `{location?, status?, reason}` (관리자, [재고](#재고-자재컨테이너)). 잠김·이동 중·대상 자리 점유 409, 없는 컨테이너 404 |
 | `/sites/{site}/inventory/slots` | GET | 슬롯 현황 (FR-U-20, API-175): 보관 슬롯·스테이션·버퍼마다 `{name, role, map_id, container_id, item_code, qty, status, reserved_mission_id, reserved_job_id}`. `map_id` 로 거른다. `reserved_job_id` 는 그 자리에서 들거나 그 자리로 가는 끝나지 않은 작업 중 가장 먼저 만든 것 |
 | `/sites/{site}/inventory/logs` | GET | 재고 이력(관리자): `page`·`size`·`container_id`·`event`(REGISTER·PICK·DROP·ADJUST·LOCK·UNLOCK)·`from`·`to`(ISO 8601), 최신순 `{items:[{log_id, ts, container_id, event, from, to, job_id, user, reason}], total}` |
+| `/sites/{site}/missions` | GET | 미션 목록 (API-160): `page`·`size`(≤100)·`status`(쉼표로 여럿)·`mission_type`·`station`·`run_id`·`from`·`to` → `{items[{code, jobs_done, jobs_total, eta, due_risk, …}], page, size, total}`. `eta` 는 현장 최근 성공 작업 평균 × 남은 작업 수의 근사 |
+| `/sites/{site}/missions/{id}` | GET | 미션 상세 (API-162): 하위 작업(상태·선행·재시도)·`picks`(선택 근거)·`eta`·`due_slack_s` |
 | `/sites/{site}/missions` | POST | 미션 요청 `{mission_type, station, item_code?, priority?(1~5, 기본 3), due_at?(ISO 8601)}` → 201 `{mission_id, status, pending_reason, jobs[], inbound_count, …}`. 재고·빈 자리가 없으면 `PENDING`(사유)으로 접수. 회수·반환할 컨테이너가 없으면 409, 그 밖의 잘못된 요청 422 (FR-U-08) |
 | `/sites/{site}/missions/{id}/cancel` | POST | 미션 취소 (FR-U-11): 미션 `CANCELED`·잠금 해제, 끝나지 않은 하위 작업 취소(실행 중이면 CANCEL_ORDER). 로봇이 이미 실은 컨테이너는 가장 가까운 빈 버퍼로 내려놓는 정리 작업(같은 로봇, 우선순위 5)을 만든다 → `{canceled_jobs, cleanup_jobs, warnings}`. 빈 버퍼가 없으면 `warnings` 와 `mission_cleanup_needed` 알림. 이미 끝난 미션 409 |
 | `/sites/{site}/missions/preview` | POST | 미리보기: 요청과 같은 본문 → `{feasible, reason, picks, steps[{container_id, from, to, depends_on}]}`. 잠그거나 저장하지 않아 실제 요청 때 결과가 달라질 수 있다 (API-164) |
@@ -321,6 +332,7 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/presets` / `.../presets/{id}` | GET·POST / PUT·DELETE | 작업 프리셋 |
 | `.../presets/{id}/publish` | POST | `{}` 자동 배정 / `{"robot_id":"AMR-001"}` 직접 배정 |
 | `/sites/{site}/jobs` / `.../jobs/{id}` | GET·POST / GET·PATCH·DELETE | 작업 생성·조회, pending 우선순위 변경. 생성에 `external_id`(멱등)·`auto_assign`·`depends_on`(선행, [선후관계](#선후관계-fr-s-20)) |
+| `.../jobs/{id}/detail` | GET | 작업 상세 (SC-U06): 소속 미션·선행 상태·지표(할당 대기·수행·교통 대기·재경로·지연 재계산·교착 회피)·이벤트 타임라인·마지막 배정 근거 |
 | `.../jobs/{id}/dispatch`, `/cancel`, `/retry` | POST | 수동 배정·취소·종료된 작업 재시도 |
 | `/sites/{site}/elevators` / `.../elevators/{id}` | GET·POST / GET·PUT·DELETE | 승강기 연결·운행 상태 |
 | `.../elevators/unlinked` | GET | 연결되지 않은 구역 |
@@ -337,10 +349,12 @@ assigned는 로봇 수신 확인 전에도 예약을 유지한다. assigned/work
 | `/sites/{site}/schedules` / `.../schedules/{id}` | GET·POST / PUT·DELETE | 프리셋 예약 실행 |
 | `.../maps/{map}/traffic` | GET·PUT | 정원·교착·정체·경로 교차 — [교통 제어](../docs/traffic.md) |
 | `/events`, `/events/stream` | GET, WebSocket | 이력 조회 / 실시간 이벤트 |
+| `/events/export` | GET | 이벤트 CSV 내보내기 (API-121, admin): `/events` 와 같은 필터, 오래된 것부터, UTF-8 BOM, 10만 행 초과 422 |
 | `/sites/{site}/kpi` | GET | 통계 |
 | `/alerts`, `/alerts/{id}/ack` | GET, POST | 알림 |
 | `/webhooks` / `/webhooks/{id}` | GET·POST / PUT·DELETE | 외부 통지 (admin) |
 | `/auth/login`, `/auth/me`, `/auth/keys`, `/auth/keys/{name}` | POST, GET, GET·POST, DELETE | 로그인 (`FMS_AUTH=1`)·API 키 (admin) |
+| `/auth/logout` | POST | 자기 로그인 토큰 폐기 → 204 (API-002, 역할 무관). API 키로 부르면 아무것도 지우지 않는다 |
 | `/users`, `/users/{id}`, `/users/{id}/password` | GET·POST, GET·PATCH·DELETE, POST | 계정 관리·비밀번호 초기화 (admin API 키) |
 | `/ai/status`, `/ai/models`, `/ai/datasets` | GET | AI 상태·모델·데이터셋 |
 | `/ai/models/reload`, `/activate`, `/rollback` | POST | 모델 재로드·활성화·롤백 (admin) |

@@ -51,6 +51,23 @@ window.eventsView = (() => {
   form.addEventListener('submit', e => { e.preventDefault(); run(refresh); });
   form.addEventListener('change', () => run(refresh));
   $('#eventReset').onclick = () => { form.reset(); run(refresh); };
+  // FR-A-21 CSV 내보내기 (API-121): 지금 필터 그대로(표시 건수 제한 없이) 받는다. 인증 헤더가 필요해 fetch 후 저장한다.
+  $('#eventExport').onclick = () => run(async () => {
+    const q = new URLSearchParams();
+    if (app.site && !form.allSites.checked) q.set('site', app.site);
+    for (const name of ['robot', 'job', 'kind', 'severity']) if (form[name].value.trim()) q.set(name, form[name].value.trim());
+    const headers = window.fmsAuth.get() ? {Authorization: `Bearer ${window.fmsAuth.get()}`} : {};
+    const r = await fetch(`/api/v1/events/export?${q}`, {headers});
+    if (!r.ok) {
+      const body = await r.json().catch(() => ({}));
+      throw new Error(body.detail || `내보내기 실패 (${r.status})`);
+    }
+    const name = (r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'events.csv';
+    const url = URL.createObjectURL(await r.blob());
+    const a = Object.assign(document.createElement('a'), {href: url, download: name});
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   setInterval(() => run(refresh), 3000);
   function show(filter = {}) {
     form.reset();

@@ -10,6 +10,7 @@
 <script src="/static/zone-geometry.js" defer></script>
 <script src="/static/zone-editor.js" defer></script>
 <script src="/static/traffic.js" defer></script>
+<script src="/static/reservation-overlay.js" defer></script>
 <script src="/static/map-points.js" defer></script>
 <script src="/static/pixel-editor.js" defer></script>
 <script src="/static/elevators.js" defer></script>
@@ -76,6 +77,7 @@
           <label><input type="checkbox" data-layer="locations" checked> 목적지</label>
           <label><input type="checkbox" data-layer="docks" checked> 충전·주차 지점</label>
           <label><input type="checkbox" data-layer="labels" checked> 이름</label>
+          <label title="로드맵 노드·엣지와 자원별 점유(실선)·예약 시간창(점선)"><input type="checkbox" data-layer="reservations"> 예약 현황</label>
         </div></details></div>
         <div class="zoom-tools"><button id="zoomOut" aria-label="축소">−</button><button id="zoomIn" aria-label="확대">+</button><button id="fitMap">전체 맞춤</button></div>
       </div>
@@ -313,7 +315,7 @@
       <label>작업 ID<input name="job" placeholder="hq-J0001"></label>
       <label>표시 건수<select name="limit"><option>200</option><option>500</option><option>2000</option></select></label>
       <label class="check"><input type="checkbox" name="allSites"> 모든 현장</label>
-      <button class="primary">조회</button><button type="button" id="eventReset">필터 초기화</button>
+      <button class="primary">조회</button><button type="button" id="eventReset">필터 초기화</button><button type="button" id="eventExport" title="지금 필터로 전체 기간을 CSV 로 받습니다 (최대 10만 행, 관리자)">CSV 내보내기</button>
     </form><p id="eventCount" class="muted"></p></div>
     <div class="table-wrap"><table><thead><tr><th>시각</th><th>이벤트</th><th>심각도</th><th>로봇</th><th>작업</th><th>조작자</th><th>내용</th></tr></thead><tbody id="eventRows"></tbody></table></div>
   </section>

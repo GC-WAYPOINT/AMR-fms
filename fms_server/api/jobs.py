@@ -230,6 +230,77 @@ def get_job(site_id: str, job_id: str, request: Request) -> JobOut:
     return JobOut.of(_job_in_site(request, site_id, job_id))
 
 
+@router.get("/{job_id}/detail")
+def get_job_detail(site_id: str, job_id: str, request: Request) -> dict:
+    """작업 상세 (FR-U-10, SC-U06 · API-072 확장): 소속 미션·선행 작업, 지표, 상태 타임라인, 배정 근거.
+
+    - metrics: assign_wait_s(생성→배정), run_s(배정→끝 또는 지금), traffic_wait_s(교통 대기 구간 합,
+      진행 중인 구간 포함), reroutes(재경로·교착 회피), replans(지연 재계산), detours(교착 회피 횟수)
+    - timeline: 이 작업의 이벤트 (시각순, 최대 300)
+    - why: 마지막 배정 회차 상위 후보의 비용 항목 (FR-S-25). 기록이 없으면 빈 목록
+    """
+    import time as _time
+    from datetime import datetime as _dt
+
+    job = _job_in_site(request, site_id, job_id)
+    store = _store(request)
+    deps = []
+    for dep_id in job.depends_on:
+        try:
+            dep = store.get(dep_id)
+            deps.append({"job_id": dep_id, "status": dep.status.value, "robot_id": dep.robot_id})
+        except JobNotFound:
+            deps.append({"job_id": dep_id, "status": None, "robot_id": None})
+    mission = None
+    db = getattr(request.app.state, "db", None)
+    if db is not None:
+        try:
+            rows = db.query("SELECT m.mission_id, m.mission_type, m.status, m.station_location_id FROM mission_job mj"
+                            " JOIN mission m ON m.mission_id = mj.mission_id WHERE mj.job_id = ?", (job.job_id,))
+        except Exception:
+            rows = []
+        if rows:
+            r = rows[0]
+            mission = {"mission_id": r[0], "code": f"M-{r[0]:04d}", "mission_type": r[1], "status": r[2], "station": r[3]}
+    events = getattr(request.app.state, "events", None)
+    timeline = []
+    if events is not None:
+        timeline = events.query(job=job.job_id, limit=300, ascending=True)
+
+    def epoch(value):
+        try:
+            return _dt.fromisoformat(value).timestamp() if value else None
+        except ValueError:
+            return None
+
+    now = _time.time()
+    created, dispatched, updated = epoch(job.created_at), epoch(job.dispatched_at), epoch(job.updated_at)
+    end = updated if job.status.terminal else now
+    wait = sum(float((e.get("data") or {}).get("seconds") or 0) for e in timeline if e["kind"] == "traffic.wait_end")
+    seg = (job.traffic or {}).get("wait_seg")
+    if seg and not job.status.terminal:
+        wait += max(0.0, now - seg.get("since", now))
+    metrics = {
+        "assign_wait_s": round(dispatched - created, 1) if dispatched and created else None,
+        "run_s": round(end - dispatched, 1) if dispatched and end else None,
+        "traffic_wait_s": round(wait, 1),
+        "reroutes": job.reroutes,
+        "replans": (job.traffic or {}).get("replans", 0),
+        "detours": sum(1 for e in timeline if e["kind"] == "traffic.deadlock_resolve"),
+    }
+    why = []
+    if db is not None:
+        try:
+            from fms_server.assignment_log import AssignmentLog
+            why = AssignmentLog(db).latest(job.job_id)
+        except Exception:
+            why = []
+    return {"job": JobOut.of(job).model_dump(), "mission": mission, "depends_on": deps,
+            "retried_as": [j.job_id for j in store.list(site_id) if j.retry_of == job.job_id],
+            "metrics": metrics, "timeline": timeline, "why": why,
+            "waiting": (job.traffic or {}).get("waiting"), "blocked_by": (job.traffic or {}).get("blocked_by")}
+
+
 @router.post("/{job_id}/dispatch", response_model=JobOut)
 def dispatch_job(site_id: str, job_id: str, body: DispatchRequest, request: Request) -> JobOut:
     job = _job_in_site(request, site_id, job_id)
