@@ -1028,7 +1028,7 @@ class JobCoordinator:
             job.error = f"오더 전송 확인 필요: {exc}"
             self._store.save(job)
         log.info("job 디스패치: %s -> %s (노드 %d개)", job_id, target_robot, len(order.nodes))
-        self._event("job.assigned", job, nodes=len(order.nodes), waited=self._since(job.created_at),
+        self._event("job.assigned", job, map_id=assignment.map_id, nodes=len(order.nodes), waited=self._since(job.created_at),
                     reroutes=job.reroutes, snapshot=snapshot)
         self._ai_decisions.pop((job.job_id, target_robot), None)
         return job
@@ -1067,7 +1067,8 @@ class JobCoordinator:
         job.touch()
         self._store.save(job)
         log.info("다층 job 디스패치: %s -> %s (stage %d개)", job.job_id, robot_id, len(plan))
-        self._event("job.assigned", job, stages=len(plan), waited=self._since(job.created_at),
+        self._event("job.assigned", job, map_ids=sorted({r["map_id"] for r in resolved}),
+                    stages=len(plan), waited=self._since(job.created_at),
                     snapshot=self._assign_snapshot(job, rec.state) if rec and rec.state else None)
         self._step_multi(job)
         return job

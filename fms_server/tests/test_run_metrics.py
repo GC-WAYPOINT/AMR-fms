@@ -232,3 +232,45 @@ def test_retried_job_inherits_run_without_changing_mission_or_job_schema(setup):
     retried.retry_of = original.job_id
     jobs.save(retried)
     assert set(store.compute("run-a", "hq", ["R1", "R2"])["job_ids"]) == {original.job_id, retried.job_id}
+
+
+def test_single_map_traffic_snapshot_without_resolved_steps(setup):
+    store, db, events, jobs, scenario, _ = setup
+    j = job(jobs)
+    j.resolved_steps = []
+    j.traffic = {"map_id": "f1"}
+    jobs.save(j)
+    assert store.compute("run-a", "hq", ["R1", "R2"])["job_ids"] == [j.job_id]
+
+
+def test_system_wait_and_busy_are_in_same_scope_but_not_job_throughput(setup):
+    store, db, events, jobs, scenario, _ = setup
+    j = job(jobs, external_id=None, system="charge")
+    events.record("job.success", site_id="hq", robot_id="R1", job_id=j.job_id, ts=T+80, system="charge")
+    events.record("robot.usage", site_id="hq", robot_id="R1", ts=T+100, status="working", seconds=100)
+    events.record("traffic.wait_end", site_id="hq", robot_id="R1", job_id=j.job_id,
+                  ts=T+70, seconds=20, phase="at_wait")
+    result = store.compute("run-a", "hq", ["R1", "R2"])
+    assert result["metrics"]["completed"] == 0 and result["metrics"]["wait_ratio"] == .2
+    assert result["kpi"]["totals"]["system_jobs"] == 1
+
+
+def test_actual_dispatch_without_zones_records_map_evidence(setup, env):
+    import time
+    store, db, events, jobs, scenario, client = setup
+    _, registry, actual_jobs, coord, _, online = env
+    online('AMR-001'); online('AMR-002')
+    store.jobs = actual_jobs
+    store.clock = time.time
+    with db.transaction() as conn:
+        conn.execute("UPDATE experiment_run SET status='RUNNING', started_at=?, finished_at=NULL", (time.time()-1,))
+    previous = coord._events, coord.traffic.events
+    coord._events = coord.traffic.events = events
+    try:
+        j = actual_jobs.create('hq', [{'type':'move','target':'a1'}], 'AMR-001', external_id='run-a-M1')
+        coord.dispatch(j.job_id)
+        assert j.resolved_steps == [] and not j.traffic
+        assert events.query(job=j.job_id, kind='job.assigned')[0]['data']['map_id'] == 'f1'
+        assert store.compute('run-a','hq',['AMR-001','AMR-002'])['job_ids'] == [j.job_id]
+    finally:
+        coord._events, coord.traffic.events = previous

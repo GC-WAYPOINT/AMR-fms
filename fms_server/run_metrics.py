@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import time
 from datetime import datetime
@@ -71,6 +72,16 @@ class RunMetricStore:
                 "SELECT site_id,map_id FROM mission WHERE run_id=?", (run_id,))):
             raise RunMetricConflict("실행에 연결된 미션의 현장·맵이 다르다")
         run_ids = [r[0] for r in self.db.query("SELECT run_id FROM experiment_run")]
+        self.events.flush()
+        with self.events.db_lock:
+            assignments = self.events.db.execute(
+                "SELECT job_id,data FROM events WHERE site_id=? AND kind='job.assigned' AND ts<?",
+                (site_id, end)).fetchall()
+        recorded_maps = {}
+        for job_id, raw in assignments:
+            data = json.loads(raw)
+            recorded_maps.setdefault(job_id, set()).update(
+                data.get("map_ids") or ([data["map_id"]] if data.get("map_id") else []))
         candidates = self.jobs.list(site_id)
         owned, children = set(linked), {}
         for job in candidates:
@@ -87,18 +98,27 @@ class RunMetricStore:
                     pending.append(child)
         job_ids, run_jobs = set(), []
         for job in candidates:
-            mine = job.job_id in owned
+            assigned = _epoch(job.dispatched_at)
+            finished = _epoch(job.updated_at) if job.status.value in ("success", "failed", "canceled") else end
+            active = job.robot_id in robots and assigned is not None and assigned < end and finished > start
+            mine = job.job_id in owned or (job.system and active)
             if mine:
-                if ({step["map_id"] for step in job.resolved_steps} != {run["map_id"]}
+                maps = {step["map_id"] for step in job.resolved_steps}
+                # 단일 맵 작업은 resolved_steps 없이 교통 스냅샷에 맵을 저장한다.
+                if not maps and (job.traffic or {}).get("map_id") and not job.plan:
+                    maps = {job.traffic["map_id"]}
+                if not maps:
+                    maps = recorded_maps.get(job.job_id, set())
+                # 아직 배정되지 않은 작업은 주행 지표를 만들지 않는다. 배정된 기록은 맵 증거를 요구한다.
+                if not maps and assigned is None:
+                    maps = {run["map_id"]}
+                if (maps != {run["map_id"]}
                         or (job.robot_id and job.robot_id not in robots)):
                     raise RunMetricConflict("실행 작업의 맵·로봇이 지정한 범위와 다르다")
                 job_ids.add(job.job_id)
                 run_jobs.append(job)
                 continue
-            assigned = _epoch(job.dispatched_at)
-            finished = _epoch(job.updated_at) if job.status.value in ("success", "failed", "canceled") else end
-            if (not job.system and job.robot_id in robots and assigned is not None
-                    and assigned < end and finished > start):
+            if not job.system and active:
                 raise RunMetricConflict("선택한 로봇에 실행 밖 일반 작업이 섞여 있다")
         snapshot = self.recorder.usage_snapshot() if self.recorder else ()
         result = kpi.compute(self.events, site_id, start, end, robot_ids=robots,
