@@ -4,8 +4,19 @@ from fms_server.tests.test_traffic import env  # noqa: F401  (fixture)
 BASE = '/api/v1/sites/hq/jobs'
 
 
-def test_job_detail_shows_dependencies_metrics_and_timeline(env):
+def test_job_detail_shows_dependencies_metrics_and_timeline(env, tmp_path):
+    from fms_server.events import EventLog
     e = env
+    app = e['client'].app
+    saved, app.state.events = app.state.events, EventLog(tmp_path / 'ev')   # 세션 공유 events.db 의 같은 job_id 를 피한다
+    try:
+        _check(e)
+    finally:
+        app.state.events.stop()
+        app.state.events = saved
+
+
+def _check(e):
     first = e['jobs'].create('hq', [dict(type='move', target='east')], 'R1')
     second = e['jobs'].create('hq', [dict(type='move', target='west')], 'R2', depends_on=[first.job_id])
     e['coord'].dispatch(first.job_id)
