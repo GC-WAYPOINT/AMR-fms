@@ -340,6 +340,71 @@ class ReservationTable:
             self._plans[order_id] = plan
             return plan
 
+    def _existing(self, plan_filter, exclude_order):
+        """같은 맵·버전의 다른 계획이 아직 쓰는 자원 시간창 (같은 계획의 겹친 창은 합친다)."""
+        existing = []
+        for plan in self._plans.values():
+            if plan.order_id == exclude_order or not plan_filter(plan):
+                continue
+            merged = []
+            live = (s for i,s in enumerate(plan.slots) if i not in plan.cleared_slots)
+            for s in sorted(live, key=lambda s: (s.conflict_key, s.enter)):
+                if merged and merged[-1].conflict_key == s.conflict_key and merged[-1].exit >= s.enter:
+                    merged[-1] = replace(merged[-1], exit=max(merged[-1].exit, s.exit))
+                else:
+                    merged.append(s)
+            existing.extend(merged)
+        return existing
+
+    def replan(self, order_id, now, *, threshold=2.):
+        """FR-S-08 지연 재계산. 로봇이 다음 자원 진입 예정 시각보다 threshold 초 넘게 늦으면 뒤 예약을 미룬다.
+
+        - 아직 허가하지 않은 뒤 자원(held·cleared 아님): 시간창 전체를 지연만큼 미루고, 다른 계획과 용량이
+          겹치면 빈 시간까지 더 미룬다 (reserve 와 같은 탐색).
+        - 허가했지만 아직 안 나간 자원: 창 시작(enter)은 그대로 두고 예상 시각과 이탈 시각을 미룬다 (실제 점유를 줄이지 않는다).
+        - 이미 나간(cleared) 자원은 건드리지 않는다. 통행권 경계(grant_end)도 바꾸지 않는다.
+        늦지 않았으면 None, 미뤘으면 (새 계획, 지연 초).
+        """
+        with self._lock:
+            plan = self._plans.get(order_id)
+            if plan is None or not plan.lookahead_nodes or not plan.released:
+                return None
+            # 아직 도착하지 않은 다음 노드 (현재 노드는 exit_seq == last_progress 라 빠진다)
+            upcoming = [s for i,s in enumerate(plan.slots)
+                        if i not in plan.cleared_slots and s.kind == 'NODE'
+                        and s.exit_seq is not None and s.exit_seq > plan.last_progress]
+            if not upcoming:
+                return None
+            nxt = min(upcoming, key=lambda s: s.expected_enter)
+            delay = now - nxt.expected_enter
+            if delay <= threshold:
+                return None
+            future = [i for i,s in enumerate(plan.slots)
+                      if i not in plan.cleared_slots and i not in plan.held_slots]
+            existing = self._existing(lambda p: (p.site_id,p.map_id,p.map_version)
+                                      == (plan.site_id,plan.map_id,plan.map_version), order_id)
+            shift = delay
+            candidates = [plan.slots[i] for i in future]
+            for _ in range(len(existing)*len(candidates)+1):
+                blocked = [self._capacity_blocked(s, existing, shift) for s in candidates]
+                next_shift = max((b for b in blocked if b is not None), default=None)
+                if next_shift is None:
+                    break
+                shift = max(next_shift, math.nextafter(shift, math.inf))
+            slots = list(plan.slots)
+            for i in future:
+                s = slots[i]
+                slots[i] = replace(s, enter=s.enter+shift, exit=s.exit+shift,
+                                   expected_enter=s.expected_enter+shift, expected_exit=s.expected_exit+shift)
+            for i in plan.held_slots:
+                s = slots[i]
+                # 진입 예상 시각도 미뤄 다음 판정이 같은 지연을 다시 세지 않게 한다. 창 시작(enter)은 줄이지 않는다.
+                slots[i] = replace(s, exit=s.exit+delay, expected_exit=s.expected_exit+delay,
+                                   expected_enter=s.expected_enter+delay)
+            plan = replace(plan, slots=tuple(slots))
+            self._plans[order_id] = plan
+            return plan, shift
+
     def release_all(self, order_id):
         """실제 퇴장·정지 증거 확인 후에만 호출한다. 시각 경과로 부르지 않는다."""
         with self._lock:
