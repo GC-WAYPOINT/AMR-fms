@@ -256,3 +256,17 @@ def test_replan_respects_other_robots_windows():
     c_other = [s for s in other.slots if s.conflict_key == c_mine[0].conflict_key]
     assert all(a.exit <= b.enter or b.exit <= a.enter for a in c_mine for b in c_other)   # 용량 1 자원이 겹치지 않는다
     assert shift >= 3
+
+
+def test_dry_reserve_reports_wait_without_changing_table():
+    """FN-22 dry_reserve: 같은 자원을 쓰는 예약이 있으면 대기(초)를 계산하되 테이블은 그대로 둔다 (FR-S-22)."""
+    table = ReservationTable()
+    first = reserve(table, slots())
+    before = [p.snapshot() for p in table.plans()]
+    wait = table.dry_reserve(site_id='hq', map_id='hall', map_version='v1', slots=slots(), t0=100)
+    assert wait > 0
+    assert [p.snapshot() for p in table.plans()] == before
+    second = reserve(table, slots(), 'two')
+    assert math.isclose(second.start_at - 100, wait)            # 실제 예약과 같은 대기
+    assert table.dry_reserve(site_id='hq', map_id='hall', map_version='v2', slots=slots(), t0=100) == 0
+    assert first.order_id == 'one'

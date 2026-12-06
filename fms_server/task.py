@@ -788,6 +788,58 @@ class JobCoordinator:
         return {"site_id": site_id, "generated_at": round(now, 3),
                 "robots": rows, "count": len(rows)}
 
+    # -- 통합 비용 (FR-S-22, 설계서 FN-22 · 그림 6.12 7~8단계) ------------------------------
+    # 1차 비용 상위 k개(정책 topk, 기본 5) 후보만 예약 테이블에서 시험 계산(dry_reserve)해 대기 포함 도착 시각 순으로
+    # 다시 줄 세운다. 시험 계산은 현장마다 주기당 dry_run_budget_ms(기본 300ms)까지만 하고, 그 뒤 후보는 1차 비용
+    # 순서 그대로 뒤에 둔다. 예약 테이블이 있는 RESERVATION 맵의 단일 맵 작업만 대상이다 (ZONE 은 1차 비용 그대로).
+
+    def _integrated_rank(self, job, order: list, records, site, alloc: dict, terms: dict, budgets: dict) -> list:
+        try:
+            resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
+        except Exception:
+            return order
+        maps = {step["map_id"] for step in resolved}
+        if len(maps) != 1:
+            return order
+        map_id = next(iter(maps))
+        if self.traffic.options(job.site_id, map_id)["traffic_control"] != "RESERVATION":
+            return order
+        deadline = budgets.setdefault(job.site_id,
+                                      time.monotonic() + float(alloc.get("dry_run_budget_ms") or 300) / 1000.0)
+        by_id = {r.robot_id: r for r in records}
+        scored = []
+        for rid in order[:int(alloc.get("topk") or 5)]:
+            if time.monotonic() > deadline:
+                break   # 시간 상한: 남은 후보는 1차 비용 순서
+            record, assignment = by_id.get(rid), site.robots.get(rid)
+            if record is None or assignment is None or assignment.map_id != map_id:
+                continue
+            estimate = self._dry_arrival(job, record, assignment, resolved)
+            if estimate is None:
+                continue
+            terms.setdefault(rid, {}).update(dry_wait_s=estimate["wait_s"], arrival_s=estimate["arrival_s"])
+            scored.append((estimate["arrival_s"], order.index(rid), rid))
+        if not scored:
+            return order
+        tested = [rid for _, _, rid in sorted(scored)]
+        return tested + [rid for rid in order if rid not in tested]
+
+    def _dry_arrival(self, job, record, assignment, resolved) -> Optional[dict]:
+        """후보 로봇으로 오더를 시험 준비해 {wait_s, travel_s, arrival_s}. 예약 테이블은 바꾸지 않는다."""
+        try:
+            probe = copy.deepcopy(job)
+            probe.robot_id = record.robot_id
+            probe.resolved_steps = resolved
+            probe.order_id = f"{job.job_id}-ai-probe"
+            probe.order_update_id = 1
+            probe.traffic = {}
+            order = compile_to_order(probe, self._registry)
+            self.traffic.prepare(probe, order, assignment.map_id, record.state, dry=True)
+            return probe.traffic.get("dry_reservation")
+        except Exception:
+            log.debug("통합 비용 시험 계산 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
+            return None
+
     def _ai_candidate_cost(self, job, policy, record, assignment, metrics) -> tuple[float, Optional[str]]:
         """AI 대기 비용과 작업 후 SOC를 후보 순위에 더한다. 안전 허가는 건드리지 않는다."""
         if self.ai is None:
@@ -809,7 +861,8 @@ class JobCoordinator:
                 probe.order_id = f"{job.job_id}-ai-probe"
                 probe.order_update_id = 1
                 order = compile_to_order(probe, self._registry)
-                order = self.traffic.prepare(probe, order, assignment.map_id, record.state)
+                # dry: RESERVATION 맵이면 시험 오더를 예약 테이블에 넣지 않는다 (예전에는 probe 예약이 남았다)
+                order = self.traffic.prepare(probe, order, assignment.map_id, record.state, dry=True)
                 probe.order_snapshot = order.model_dump(mode="json")
                 snapshot = self._assign_snapshot(probe, record.state)
         except Exception:
@@ -1616,6 +1669,7 @@ class JobCoordinator:
         self.tick_multifloor()
         now = time.time() if now is None else now
         from fms_server.assign import cost_rank, rank_candidates
+        dry_budget: dict = {}      # 현장 → 이번 주기 통합 비용 시험 계산 마감 (monotonic, FR-S-22)
         self._dispatch_planned()   # 사전 배정 로봇이 비었으면 그 작업부터 (FR-S-21)
         pending = sorted((j for j in self._store.list()
                           if j.status == JobStatus.PENDING and j.auto_assign),
@@ -1687,6 +1741,8 @@ class JobCoordinator:
                                       others=self._positions(), ai_scale=ai_scale)
                     if alloc.get("topk"):
                         order = order[:int(alloc["topk"])]   # 후보 수 k (FR-A-12)
+                if strategy in ("COST", "OPT") and alloc.get("integrated_cost") and len(order) > 1:
+                    order = self._integrated_rank(job, order, records, site, alloc, terms, dry_budget)
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None

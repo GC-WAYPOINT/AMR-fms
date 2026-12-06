@@ -277,36 +277,49 @@ class ReservationTable:
         with self._lock:
             if order_id in self._plans:
                 raise ReservationError('이미 예약된 오더입니다.')
-            existing = []
-            for plan in self._plans.values():
-                if (plan.site_id, plan.map_id, plan.map_version) != (site_id, map_id, map_version):
-                    continue
-                # 같은 로봇이 한 자원을 여러 차례 쓰는 겹친 안전 여유는 중복 용량으로 세지 않는다.
-                merged = []
-                live = (s for i,s in enumerate(plan.slots) if i not in plan.cleared_slots)
-                for s in sorted(live, key=lambda s: (s.conflict_key, s.enter)):
-                    if merged and merged[-1].conflict_key == s.conflict_key and merged[-1].exit >= s.enter:
-                        merged[-1] = replace(merged[-1], exit=max(merged[-1].exit, s.exit))
-                    else:
-                        merged.append(s)
-                existing.extend(merged)
-            shift = t0
-            for _ in range(len(existing)*len(slots)+1):
-                blocked = [self._capacity_blocked(s, existing, shift) for s in slots]
-                next_shift = max((s for s in blocked if s is not None), default=None)
-                if next_shift is None:
-                    break
-                shift = max(next_shift, math.nextafter(shift, math.inf))
-                if shift-t0 > max_wait:
-                    raise ReservationError('예약 가능한 시간창을 대기 한도 안에서 찾지 못했습니다.')
-            else:
-                raise ReservationError('예약 시간창 탐색 한도를 넘었습니다.')
+            shift = self._find_shift(site_id, map_id, map_version, slots, t0, max_wait)
             shifted = tuple(replace(s, enter=s.enter+shift, exit=s.exit+shift,
                                     expected_enter=s.expected_enter+shift, expected_exit=s.expected_exit+shift) for s in slots)
             plan = Reservation(site_id, map_id, map_version, robot_id, order_id, job_id, t0, shift, shifted,
                                robot_radius=robot_radius,lookahead_nodes=lookahead_nodes)
             self._plans[order_id] = plan
             return plan
+
+    def _find_shift(self, site_id, map_id, map_version, slots, t0, max_wait, exclude_order=None):
+        """slots 를 다른 계획과 겹치지 않게 넣을 수 있는 가장 이른 출발 시각 (호출자가 락을 잡는다)."""
+        existing = []
+        for plan in self._plans.values():
+            if (plan.site_id, plan.map_id, plan.map_version) != (site_id, map_id, map_version):
+                continue
+            if exclude_order is not None and plan.order_id == exclude_order:
+                continue
+            # 같은 로봇이 한 자원을 여러 차례 쓰는 겹친 안전 여유는 중복 용량으로 세지 않는다.
+            merged = []
+            live = (s for i,s in enumerate(plan.slots) if i not in plan.cleared_slots)
+            for s in sorted(live, key=lambda s: (s.conflict_key, s.enter)):
+                if merged and merged[-1].conflict_key == s.conflict_key and merged[-1].exit >= s.enter:
+                    merged[-1] = replace(merged[-1], exit=max(merged[-1].exit, s.exit))
+                else:
+                    merged.append(s)
+            existing.extend(merged)
+        shift = t0
+        for _ in range(len(existing)*len(slots)+1):
+            blocked = [self._capacity_blocked(s, existing, shift) for s in slots]
+            next_shift = max((s for s in blocked if s is not None), default=None)
+            if next_shift is None:
+                return shift
+            shift = max(next_shift, math.nextafter(shift, math.inf))
+            if shift-t0 > max_wait:
+                raise ReservationError('예약 가능한 시간창을 대기 한도 안에서 찾지 못했습니다.')
+        raise ReservationError('예약 시간창 탐색 한도를 넘었습니다.')
+
+    def dry_reserve(self, *, site_id, map_id, map_version, slots, t0, max_wait=3600.):
+        """예약 테이블을 바꾸지 않고 출발 대기(초)를 계산한다 (설계서 FN-22, 통합 비용 FR-S-22)."""
+        positive(t0, 't0', zero=True)
+        if not slots:
+            raise ReservationError('예약 자원이 필요합니다.')
+        with self._lock:
+            return self._find_shift(site_id, map_id, map_version, slots, t0, max_wait) - t0
 
     def restore(self, plan):
         with self._lock:

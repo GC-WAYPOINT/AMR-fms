@@ -913,7 +913,9 @@ class TrafficController:
         return {"site_id": site, "map_id": map_id, "generated_at": round(now, 3),
                 "nodes": rows, "count": len(rows), "peak_wait_s": round(peak, 3)}
 
-    def prepare(self, job, order, map_id, state):
+    def prepare(self, job, order, map_id, state, *, dry=False):
+        """dry=True: 시험 준비 (AI 후보 특징·통합 비용). RESERVATION 이면 예약하지 않고 job.traffic['dry_reservation'] 에
+        대기 포함 도착 예상만 남긴다 (FR-S-22)."""
         if job.traffic:
             self.end_wait(job, "reorder")   # 재경로·다층 단계로 오더를 새로 만들면 이전 대기 구간은 끝난다
         store = self.registry.map_store(job.site_id)
@@ -1048,14 +1050,21 @@ class TrafficController:
             job.traffic["stations"] = stations
         if roadmap is not None:
             job.traffic['roadmap'] = {'map_version': roadmap['version'], 'paths': roadmap['paths']}
-        if reservation_mode:
+        if reservation_mode and dry:
+            from fms_server.reservations import ReservationError
+            try:
+                job.traffic['dry_reservation'] = self.reservations.dry_prepare(job, original_order, roadmap, state,
+                                                                               options, nodes)
+            except ReservationError as exc:
+                raise TrafficError(str(exc)) from None
+        elif reservation_mode:
             from fms_server.reservations import ReservationError
             try:
                 self.reservations.prepare(job, original_order, roadmap, state, options, nodes)
             except ReservationError as exc:
                 job.traffic = {}
                 raise TrafficError(str(exc)) from None
-        if self.events is not None and route_forecast and not str(job.order_id or "").endswith("-ai-probe"):
+        if self.events is not None and route_forecast and not dry and not str(job.order_id or "").endswith("-ai-probe"):
             self.events.record("route.choice", site_id=job.site_id, robot_id=job.robot_id,
                                job_id=job.job_id, map_id=map_id,
                                policy=job.traffic["route_policy"],

@@ -9,7 +9,7 @@
 - pending_retry_sec: PENDING 미션 재분해 주기 (FR-S-18).
 - allocator·w_*·default_max_inbound: 작업 할당 전략 (FR-S-04, `allocation`). 동시 접근 상한은 전략과 상관없이 적용 (FR-S-24).
 - topk·use_ai_congestion·congestion_lambda: COST 후보 수 상한, AI 대기 가산 사용·배율 (FR-A-12, `strategy`).
-- integrated_cost·dry_run_budget_ms(FR-S-22)·exclude_anomaly_robots(AI-3)는 저장만 한다. traffic_control·lookahead_nodes·
+- integrated_cost·dry_run_budget_ms: 통합 비용 (FR-S-22, COST·OPT 이고 RESERVATION 맵일 때). exclude_anomaly_robots(AI-3)는 저장만 한다. traffic_control·lookahead_nodes·
   safety_margin_sec 는 맵별 교통 설정(`PUT .../maps/{map_id}/traffic`)이 없는 맵의 기본값으로 쓴다 (#37, `traffic_defaults`).
   RESERVATION 은 작업용 로드맵이 있는 맵에만 적용된다. deadlock_*는 저장만 한다.
 - preassign·reassign_*·opt_period_sec: 사전 배정·재배치 (FR-S-21, COST·OPT 일 때만).
@@ -215,11 +215,14 @@ class StrategyConfig:
             return dict(hit[1])
         rows = self._db.query("SELECT allocator, w_travel, w_wait, w_battery, w_congestion, w_due, topk,"
                               " default_max_inbound, use_ai_congestion, congestion_lambda, preassign,"
-                              " reassign_threshold_pct, reassign_max, reassign_lock_sec, opt_period_sec, opt_limit_sec FROM strategy_config WHERE site_id = ? AND is_active = 1"
+                              " reassign_threshold_pct, reassign_max, reassign_lock_sec, opt_period_sec, opt_limit_sec, integrated_cost,"
+                              " dry_run_budget_ms FROM strategy_config WHERE site_id = ? AND is_active = 1"
                               " ORDER BY config_id DESC LIMIT 1", (site_id,))
         out = {"allocator": DEFAULTS["allocator"], "weights": {}, "topk": 5,
                "default_max_inbound": DEFAULTS["default_max_inbound"], "use_ai_congestion": False,
-               "congestion_lambda": 0.8, "configured": False}
+               "congestion_lambda": 0.8, "configured": False,
+               "integrated_cost": STRATEGY_DEFAULTS["integrated_cost"],
+               "dry_run_budget_ms": STRATEGY_DEFAULTS["dry_run_budget_ms"]}
         out.update({k: DEFAULTS[k] for k in PLAN_KEYS})
         if rows:
             row = dict(rows[0])
@@ -227,7 +230,8 @@ class StrategyConfig:
                    "weights": {k: row[k] for k in ("w_travel", "w_wait", "w_battery", "w_congestion", "w_due")},
                    "default_max_inbound": row["default_max_inbound"],
                    "use_ai_congestion": bool(row["use_ai_congestion"]), "congestion_lambda": row["congestion_lambda"],
-                   "configured": True}
+                   "configured": True, "integrated_cost": bool(row["integrated_cost"]),
+                   "dry_run_budget_ms": row["dry_run_budget_ms"]}
             out.update({k: bool(row[k]) if k == "preassign" else row[k] for k in PLAN_KEYS})
         self._cache[("alloc", site_id)] = (now, out)
         return dict(out)
