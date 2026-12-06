@@ -3,7 +3,8 @@
 const $ = s => document.querySelector(s);
 const enc = encodeURIComponent;
 const app = {
-  page:'map', sites:[], site:null, detail:null, robotSites:new Map(), map:null, locations:[], pickupStations:[], robots:new Map(), jobs:[], steps:[], edit:null, selection:null, mapToken:0, siteToken:0
+  page:'map', sites:[], site:null, detail:null, robotSites:new Map(), map:null, locations:[], pickupStations:[], robots:new Map(), jobs:[], steps:[], edit:null, selection:null, mapToken:0, siteToken:0,
+  congestionHeatmap:null, batteryRemaining:new Map()
 };
 const titles = {
   map:'실시간 맵', robots:'로봇', jobs:'작업 게시판', presets:'작업 프리셋', maps:'맵 관리', locations:'목적지·도킹', elevators:'엘리베이터', settings:'현장 설정', events:'이력', ops:'운영 제어', alerts:'알림', stats:'통계', pixels:'맵 픽셀 수정'
@@ -217,6 +218,8 @@ async function selectSite(id, map=null) {
   app.jobs=[];
   app.presets=[];
   app.steps=[];
+  app.congestionHeatmap=null;
+  app.batteryRemaining=new Map();
   resetEdit();
   app.map=null;
   clearMap();
@@ -254,7 +257,22 @@ async function refreshSite(token=app.siteToken) {
   const current=detail.maps.find(m=>m.map_id===app.map);
   if(oldMap!==app.map||oldVersion!==current?.active_version)await loadMap();
   else draw();
+  await refreshAIPredictions(token);
   window.pixelEditor?.sync();
+}
+async function refreshAIPredictions(token=app.siteToken) {
+  if(!app.site)return;
+  const site=app.site,map=app.map;
+  const [battery,heatmap]=await Promise.allSettled([
+    request(`/api/v1/ai/sites/${enc(site)}/battery-remaining`),
+    map?request(`/api/v1/ai/sites/${enc(site)}/maps/${enc(map)}/congestion-heatmap`):Promise.resolve(null)
+  ]);
+  if(token!==app.siteToken||site!==app.site||map!==app.map)return;
+  app.batteryRemaining=battery.status==='fulfilled'
+    ?new Map(battery.value.robots.map(robot=>[robot.robot_id,robot])):new Map();
+  app.congestionHeatmap=heatmap.status==='fulfilled'?heatmap.value:null;
+  refreshRobotInfo();
+  draw();
 }
 $('#siteSelect').onchange=()=>run(()=>selectSite($('#siteSelect').value));
 $('#mapSelect').onchange=()=>run(async()=>{
@@ -264,7 +282,7 @@ $('#mapSelect').onchange=()=>run(async()=>{
     $('#mapSelect').value=app.map||'';
     return;
   }
-  app.map=$('#mapSelect').value||null;await loadMap();renderAnnotations();window.pixelEditor?.sync();
+  app.map=$('#mapSelect').value||null;await loadMap();await refreshAIPredictions();renderAnnotations();window.pixelEditor?.sync();
 });
 $('#refresh').onclick=()=>run(async()=>{
   if(window.pointEditor && !window.pointEditor.canLeave())return;
@@ -644,7 +662,7 @@ const canvas=$('#mapCanvas'),ctx=canvas.getContext('2d');
 const view={
   image:null,meta:null,annotations:{
   },version:null,scale:1,tx:0,ty:0,w:0,h:0,hits:[],layers:{
-    robots:true,zones:true,obstacles:true,locations:true,docks:true,labels:true,reservations:false
+    robots:true,heatmap:true,zones:true,obstacles:true,locations:true,docks:true,labels:true,reservations:false
   }
 };
 function clearMap() {
@@ -794,12 +812,32 @@ function drawObstacles() {
   }
   ctx.restore();
 }
+function drawCongestionHeatmap() {
+  if(!view.layers.heatmap)return;
+  const nodes=app.congestionHeatmap?.nodes||[];
+  if(!nodes.length)return;
+  ctx.save();
+  for(const node of nodes){
+    if(!Number.isFinite(node.x)||!Number.isFinite(node.y))continue;
+    const p=point(node),intensity=Math.max(0,Math.min(1,Number(node.intensity)||0));
+    const radius=14+intensity*30;
+    const gradient=ctx.createRadialGradient(p.x,p.y,2,p.x,p.y,radius);
+    gradient.addColorStop(0,`rgba(224, 73, 86, ${.28+intensity*.45})`);
+    gradient.addColorStop(1,'rgba(224, 73, 86, 0)');
+    ctx.fillStyle=gradient;ctx.beginPath();ctx.arc(p.x,p.y,radius,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle=intensity>.66?'#e04956':intensity>.33?'#e18a3b':'#d5b646';
+    ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(p.x,p.y,5,0,Math.PI*2);ctx.stroke();
+    if(view.layers.labels)text(`${Number(node.expected_wait_s||0).toFixed(1)}초`,p.x+8,p.y-8,ctx.strokeStyle);
+  }
+  ctx.restore();
+}
 function draw() {
   ctx.clearRect(0,0,view.w,view.h);
   if(!view.image||!view.meta)return;
   ctx.imageSmoothingEnabled=false;
   ctx.drawImage(view.image,view.tx,view.ty,view.image.width*view.scale,view.image.height*view.scale);
   view.hits=[];
+  drawCongestionHeatmap();
   if(view.layers.zones)for(const z of view.annotations.zones||[]){
     if(window.zoneEditor?.editingId===z.zone_id)continue;
     const pts=z.polygon.map(point);
@@ -926,7 +964,9 @@ function draw() {
       kind:'robot',data:r,x:p.x,y:p.y,r:size+8
     });
   }
-  $('#mapLive').textContent=`로봇 ${robots.length}대${view.layers.robots?'':' · 로봇 표시 꺼짐'}`;
+  const predicted=app.congestionHeatmap?.count||0;
+  const heatmapText=view.layers.heatmap?`혼잡 예측 ${predicted}곳`:'혼잡 표시 꺼짐';
+  $('#mapLive').textContent=`로봇 ${robots.length}대 · ${heatmapText}${view.layers.robots?'':' · 로봇 표시 꺼짐'}`;
   const ppm=view.scale/view.meta.resolution;
   const meters=Math.pow(10,Math.floor(Math.log10(90/ppm)));
   const width=meters*ppm;
@@ -944,7 +984,7 @@ function refreshRobotInfo() {
   if(app.selection?.kind!=='robot'||$('#objectInfo').hidden)return;
   const id=app.selection.data.robot_id;
   const robot=app.robots.get(id)||{robot_id:id,liveness:'LOST',state:null};
-  window.robotDetails.render($('#objectContent'),robot,selectedRobotJob(robot));
+  window.robotDetails.render($('#objectContent'),robot,selectedRobotJob(robot),app.batteryRemaining.get(id));
 }
 function showRobot(id) {
   const r=app.robots.get(id);
@@ -966,7 +1006,7 @@ function showObject(hit) {
   $('#objectInfo').hidden=false;
   $('#objectInfo').classList.toggle('robot-popup',hit.kind==='robot');
   if(hit.kind==='robot'){
-    window.robotDetails.render(box,d,selectedRobotJob(d));
+    window.robotDetails.render(box,d,selectedRobotJob(d),app.batteryRemaining.get(d.robot_id));
     if(app.page!=='map'){
       const dialog=document.createElement('dialog');
       dialog.className='panel robot-dialog';
