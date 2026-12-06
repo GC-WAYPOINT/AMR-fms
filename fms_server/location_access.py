@@ -17,12 +17,11 @@ def configured(registry, job):
 
 def check_dispatch(coordinator,job):
     from fms_server.task import JobError
-    for loc,_ in configured(coordinator._registry,job).values():
-        count = sum(any(c.target==loc.name for c in other.commands[other.resume_from:])
-                    for other in coordinator._store.list(job.site_id)
-                    if other.job_id!=job.job_id and other.status.value in ('assigned','working','canceling'))
-        if count >= loc.max_approaching:
-            raise JobError(f'목적지 {loc.name} 동시 접근 상한 {loc.max_approaching}대 대기')
+    # 자동 배정과 직접 배정 모두 main의 같은 상한 계산을 사용한다.
+    _, config = coordinator._allocation(job.site_id)
+    reason = coordinator._inbound_full(job, int(config.get('default_max_inbound') or 0))
+    if reason:
+        raise JobError(reason)
 
 
 def insert_waits(registry,job,order):

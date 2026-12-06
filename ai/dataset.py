@@ -895,12 +895,14 @@ def build_dataset(
     table_meta = {}
     for name, rows in tables.items():
         path = target / f"{name}.parquet"
-        pd.DataFrame(rows).to_parquet(path, index=False)
+        frame = pd.DataFrame(rows)
+        frame.to_parquet(path, index=False)
         files.append(path.name)
         table_meta[name] = {
             "rows": len(rows),
             "train": sum(row["split"] == "train" for row in rows),
             "val": sum(row["split"] == "val" for row in rows),
+            "features": list(frame.columns),
         }
     rejected_path = target / "rejected.json"
     rejected_path.write_text(json.dumps(rejected, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

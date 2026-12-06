@@ -46,7 +46,7 @@ class DeadlockRecovery:
         return r
 
     def _clear_old(self,job,state):
-        from fms_server.traffic import intersects,radius
+        from fms_server.traffic import intersects,radius,STATION_CLEAR_M
         t=self.c.traffic
         leases=[(k,v) for k,v in t.data['leases'].items() if v['job']==job.job_id]
         if any(v['kind']=='zone' and intersects(v['bounds'],state.pose,radius(state)) for _,v in leases):
@@ -54,12 +54,17 @@ class DeadlockRecovery:
         plans=[p for p in t.reservations.table.plans() if p.job_id==job.job_id]
         if any(geometry_distance(p.slots[i].geometry,((state.pose.x,state.pose.y),))<=p.robot_radius+.1
                for p in plans for i in p.held_indices):return False
+        station_keys=[key for key,lease in t.station_leases.items() if lease['job']==job.job_id]
+        for key in station_keys:
+            loc=self.c._registry.location_store(job.site_id).get(t.station_leases[key]['location'])
+            if math.hypot(state.pose.x-loc.x,state.pose.y-loc.y)<=STATION_CLEAR_M+radius(state):return False
         for p in plans:t.reservations.table.release_all(p.order_id)
         remaining=t.reservations.table.rebase_waiting(job.site_id,job.traffic['map_id'],state.map_version,now=time.time())
         t.reservations._save_retimed(remaining)
         for k,v in leases:
             t._event('traffic.release',v,k,reason='교착 회피 후 실제 이탈·정지 확인')
             del t.data['leases'][k]
+        for key in station_keys:t._release_station(key,'deadlock_escape')
         t.save()
         return True
 

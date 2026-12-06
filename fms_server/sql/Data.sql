@@ -14,6 +14,8 @@
 --   mission·container 에 site_id 추가 : location 이름은 현장마다 따로라 현장 없이는 가리킬 수 없다.
 --   CREATE ... IF NOT EXISTS : 재시작 때마다 실행한다.
 --   slot_lock·mission_job 추가 : location(JSON)의 reserved_mission_id, job(JSON)의 mission_id 를 대신한다 (FR-S-18).
+--   job_dependency 미사용   : 선후관계는 jobs.json 의 depends_on 에 둔다 (FR-S-20). 작업과 같은 파일에 같이 저장해야
+--                            작업만 있고 선행이 빠진 채로 배정되는 일이 없다. 재시도 시 선행 이전도 같은 저장소 안에서 한다.
 --   관리자 시드 INSERT 제거 : 해시 자리 표시자('$2b$12$<설치 시 생성>')로는 로그인할 수 없다. 계정 생성은 사용자 관리 기능에서 한다.
 --   시각 컬럼(*_at, locked_until) DATETIME → REAL : UTC 기준 Unix epoch 초(소수 = 밀리초 이하). events.db 의 ts 와 같은 단위라
 --                            이벤트와 실험·AI 기록을 변환 없이 시간으로 엮는다. 기본값은 (julianday('now') - 2440587.5) * 86400.0
@@ -206,6 +208,7 @@ CREATE TABLE IF NOT EXISTS container (
 );
 CREATE INDEX IF NOT EXISTS idx_container_status ON container (status);
 
+-- 미사용 (머리말 참고): 선후관계 원본은 sites/{site_id}/jobs.json 의 depends_on 이다. 설계서 스키마라 남겨 둔다.
 -- 논리 참조: (job_id) → job(job_id) — sites/{site_id}/jobs.json
 -- 논리 참조: (pre_job_id) → job(job_id) — sites/{site_id}/jobs.json
 CREATE TABLE IF NOT EXISTS job_dependency (

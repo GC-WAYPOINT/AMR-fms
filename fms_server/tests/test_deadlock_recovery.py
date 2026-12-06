@@ -113,3 +113,13 @@ def test_idle_cycle_member_is_tracked_for_actual_resolution(env,monkeypatch):
     e['fleet'].apply_state(peer.model_copy(update={'pose':peer.pose.model_copy(update={'x':14})}))
     manager.tick({'deadlocks':[]},time.time())
     assert ctx['done']
+
+
+def test_escape_keeps_main_location_lease_until_body_leaves(env):
+    e=env;a,b=setup(e);t=e['coord'].traffic
+    key='hq/f1:east';t.station_leases[key]={'job':a.job_id,'robot':a.robot_id,'location':'east','site_id':'hq'}
+    state=e['fleet'].get('R1').state
+    near=state.model_copy(update={'pose':state.pose.model_copy(update={'x':13,'y':3})})
+    assert not e['coord'].deadlocks._clear_old(a,near) and key in t.station_leases
+    far=state.model_copy(update={'pose':state.pose.model_copy(update={'x':3,'y':8})})
+    assert e['coord'].deadlocks._clear_old(a,far) and key not in t.station_leases

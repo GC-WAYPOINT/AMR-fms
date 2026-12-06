@@ -112,6 +112,16 @@ gate(진입 방향)마다 대기 node 뒤로 대기열 자리를 둘 수 있다 
 교통 예약·대기 작업이 있으면 맵 활성화·구역/설비 편집과 해당 로봇의 등록 해제·다른 맵 재배정을 차단한다.
 예약이 남은 종료 작업도 삭제할 수 없다.
 
+## location 대기 지점·동시 접근 제한 (FR-S-24)
+
+같은 작업대(스테이션)로 로봇이 몰리면 앞자리를 기다리는 로봇이 통로를 메워 다른 로봇까지 막는다 (EXT-08 10대 시험에서 실제로 멈췄다). 두 가지로 막는다.
+
+- **동시 접근 상한**: 한 location 으로 향하는 진행 중 작업(assigned·working)이 상한에 닿으면 그 location 으로 가는 게시판 작업은 배정하지 않고 `pending` 으로 둔다 (`error` 에 "X 동시 접근 상한 (n/cap)"). 상한은 location 의 `max_inbound`, 없으면 작업 장소(스테이션·보관·버퍼)만 현장 기본 `strategy_config.default_max_inbound`(기본 2, [운영 규칙](operations.md)). 경유점·주차·충전소에는 기본 상한이 없다. 할당 전략(GREEDY·COST)과 상관없이 적용한다.
+- **대기 지점**: location 에 `wait_point`(같은 맵의 다른 location 이름)를 정하면, 그 location 으로 가는 오더에 대기 지점 node 를 location node 바로 앞에 넣는다. 그 location 을 다른 작업이 쓰고 있거나(임대) 다른 로봇이 0.9 m 안에 멈춰 서 있으면(지나가는 로봇은 제외) **대기 지점까지만** 허가하고 `waiting` = "S 사용 중 — 대기 지점 SW 에서 대기" 로 표시한다. 서 있는 로봇이 작업 없는 로봇이면 [비켜주기](#유휴-로봇-비켜주기)를 요청한다.
+- 임대는 location 앞의 점유 존을 다 지난 뒤(존 허가를 받은 뒤)에 잡고, 로봇이 그 location node 를 지나거나 작업이 끝나면 푼다 (`traffic.location_reserve` / `traffic.location_release` 이벤트). 임대는 메모리에만 있어 서버를 다시 켜면 다음 State 로 다시 잡는다. location 을 기다리는 로봇은 wait-for 간선(`location:` 자원)으로 교착 감지에 들어간다.
+- 설정: `PUT /api/v1/sites/{site}/locations/{name}` 에 `{"wait_point": "SW", "max_inbound": 1}` (`wait_point: ""` = 지움, `max_inbound: 0` = 현장 기본). 다른 location 의 대기 지점으로 쓰이는 location 은 지울 수 없고, 이름을 바꾸면 참조가 따라간다.
+- RESERVATION 전략에서는 대기 지점 node 를 아직 넣지 않는다 (시공간 예약이 node 를 직접 다룬다). 동시 접근 상한은 적용된다.
+
 ## 교착·정체 감지
 
 FMS 는 1초마다 **wait-for 그래프**를 만든다: "로봇 A 가 B 가 가진 자원(대기 node·점유 존·층 정원·승강기 임대)을 기다림".

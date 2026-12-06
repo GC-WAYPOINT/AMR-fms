@@ -9,6 +9,9 @@
     POST /api/v1/robots/{id}/actions         로봇 명령 (API-065): PAUSE·RESUME·EMERGENCY_STOP·RELEASE_ESTOP·RESET_ERROR.
                                              202 {action_id, robot_id, action, accepted_at}. 위 개별 경로와 달리
                                              ONLINE 이 아니면 409(ERR-4004), 이미 같은 상태면 409(ERR-4007)
+    POST /api/v1/robots/{id}/faults          장애 주입·해제 (API-067, FR-A-22, admin). 202 {fault_id, fault, action_id, cleared}.
+                                             ONLINE 이 아니면 409(ERR-4004), state 를 못 받았으면 404(ERR-3003), 값 오류 422
+    GET  /api/v1/robots/faults               진행 중 점진 이상 주입 목록 (장애 주입 화면 SC-A16, admin)
     WS   /api/v1/robots/stream     스냅샷 1회 + 이후 변경 이벤트 스트림
 
 오더 발행은 job API(api/jobs.py)가 한다.
@@ -38,6 +41,12 @@ router = APIRouter(prefix="/api/v1", tags=["robots"])
 @router.get("/robots", response_model=FleetView)
 def list_robots(request: Request) -> FleetView:
     return FleetView.from_fleet(request.app.state.fleet, request.app.state.sites)
+
+
+@router.get("/robots/faults")
+def list_faults(request: Request):
+    """진행 중 점진 이상 주입 (FR-A-22). remaining_sec 은 지속 시간이 있을 때만."""
+    return {"faults": request.app.state.faults.active()}
 
 
 @router.get("/robots/{robot_id}", response_model=RobotView)
@@ -194,6 +203,50 @@ def robot_action(robot_id: str, body: RobotActionRequest, request: Request):
     accepted = datetime.fromtimestamp(sent.timestamp, timezone.utc).isoformat(timespec="milliseconds")
     return {"action_id": sent.action_id, "robot_id": robot_id, "action": action,
             "accepted_at": accepted.replace("+00:00", "Z")}
+
+
+class FaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fault: Literal["SPEED_DEGRADE", "BATTERY_DRAIN", "POSE_NOISE", "STALL", "FATAL", "CLEAR"]
+    factor: Optional[float] = Field(default=None, description="SPEED_DEGRADE 속도 배율 (0,1] · BATTERY_DRAIN 소모 배율 [1,20]")
+    sigma: Optional[float] = Field(default=None, description="POSE_NOISE 위치 잡음 표준편차 m [0,5]")
+    prob: Optional[float] = Field(default=None, description="STALL 움직이는 중 초당 멈출 확률 [0,1]")
+    stall_sec: Optional[float] = Field(default=None, description="STALL 한 번 멈추는 시간 (초)")
+    ramp_sec: Optional[float] = Field(default=None, description="램프 시간 (초, 0 = 바로 최대)")
+    duration_sec: Optional[float] = Field(default=None, description="지속 시간 (초, 없거나 0 = 해제할 때까지)")
+    error_type: Optional[str] = Field(default=None, description="FATAL 일 때 오류 유형 문자열 (기본 INJECTED_FATAL)")
+    target: Optional[Literal["SPEED_DEGRADE", "BATTERY_DRAIN", "POSE_NOISE", "STALL"]] = Field(
+        default=None, description="CLEAR 일 때 해제할 유형 (없으면 그 로봇의 점진 이상 전부)")
+
+
+@router.post("/robots/{robot_id}/faults", status_code=202)
+def inject_fault(robot_id: str, body: FaultRequest, request: Request):
+    """
+    장애 주입·해제 (API-067, FR-A-22, 설계서 6.3-20). 시험용이며 admin 권한이다.
+    instant INJECT_FAULT(점진 이상 4종·FATAL) 또는 CLEAR_FAULT 를 보내고 이벤트 fault.injected / fault.cleared 를
+    남긴다. 이 이벤트가 AI-3 평가 라벨의 원본이다 (`fms_server/faults.py`).
+    """
+    from fms_server.faults import FaultError, build_params
+    fleet = request.app.state.fleet
+    record = fleet.get(robot_id)
+    if record is None or record.state is None:
+        return _error(404, "ERR-3003", f"로봇 {robot_id} 의 state 를 아직 못 받았다")
+    liveness = record.liveness(fleet.stale_after)
+    if liveness != RobotLiveness.ONLINE:
+        return _error(409, "ERR-4004", f"로봇 {robot_id} 이(가) {liveness.value} 상태라 장애를 주입할 수 없다")
+    try:
+        req = build_params(body.fault, factor=body.factor, sigma=body.sigma, prob=body.prob,
+                           stall_sec=body.stall_sec, ramp_sec=body.ramp_sec, duration_sec=body.duration_sec,
+                           error_type=body.error_type, target=body.target)
+    except FaultError as exc:
+        return _error(422, "ERR-2001", str(exc))
+    from fms_server.api.events import actor_of
+    assignment = request.app.state.sites.assignment_for(robot_id)
+    mqtt = request.app.state.mqtt
+    result = request.app.state.faults.apply(
+        robot_id, req, site_id=assignment.site_id if assignment else None, actor=actor_of(request),
+        send=lambda rid, kind, params: send_instant(mqtt, rid, kind, params))
+    return {"robot_id": robot_id, **result}
 
 
 @router.websocket("/robots/stream")

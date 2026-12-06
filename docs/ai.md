@@ -90,6 +90,16 @@ PYTHONPATH=. .venv/bin/python -m ai.experiment_report \
 
 조합 누락과 대응 seed 부재는 오류로 중단한다. 결과는 `summary.json`, `report.md`, 지표별 SVG이며 표에는 평균±표준편차와 대응표본 검정 p값이 포함된다.
 
+## 관리자 React 화면
+
+ADMIN 계정으로 `/react/`에 로그인하면 상단의 **AI 관리** 메뉴에서 다음 화면을 사용할 수 있다.
+
+- `#/ai/policy`: 현장을 골라 현재 배정 가중치를 편집하거나 튜닝 샘플 JSON으로 추천값을 계산·적용한다.
+- `#/ai/models`: 종류·맵별 모델 성능 이력, 데이터셋, 하이퍼파라미터, 지표와 학습 곡선을 비교한다.
+- `#/ai/training`: 학습 실행 진행률과 결과를 조회하고, 1시간 이상 보고가 없는 실행을 정리한다.
+- `#/ai/datasets`: manifest의 원천 실행·seed 분할과 테이블별 샘플·특징 목록을 조회한다.
+- `#/experiments/compare`: 위 명령으로 생성한 `summary.json`을 선택해 조건·로봇 수별 평균±표준편차, 대응표본 p값과 비교 그래프를 확인한다. 파일은 브라우저에서만 읽으며 서버에 업로드하지 않는다.
+
 ## 운영 반영
 
 서버 시작 시 `models/{kind}/{name}`을 검색하고, 채택된 최신 `model.joblib`을 종류·맵별로 활성화한다.

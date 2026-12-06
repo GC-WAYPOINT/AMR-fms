@@ -4,7 +4,8 @@
 
 실험 러너가 읽는 YAML 시나리오(설계서 FL-05)를 FMS 에 검증·저장한다. 저장소는 업무 DB `fms.db` 의 `experiment_scenario`(TB-19, `sql/Data.sql`)이고, YAML 원문과 sha256 을 그대로 둔다. 코드: `fms_server/experiments.py`(검증·저장), `fms_server/api/experiments.py`(REST).
 
-러너가 시나리오를 받아 실제로 돌리는 것(YAML 실행, seed·초기 재고·미션 주입)은 AMR-simulator SIM-12 범위이고, 관리자 화면(SC-A12)은 `frontend/` React 기반(INF-02) 위에 만든다. 둘 다 아직 없다.
+- 관리자 화면(SC-A12): `/react/#/admin/experiments/scenarios` (`frontend/src/ScenariosPage.jsx`). 목록, 폼 ↔ YAML 양방향 동기(폼을 고치면 YAML 을 다시 써서 주석이 사라진다), 검증(오류 줄 번호), 저장·삭제, 실행 명령 복사. 장애 주입 계획(`faults`)은 YAML 에서만 고친다.
+- 실행: AMR-simulator `experiments/runner.py` (SIM-12). 시나리오 파일 또는 이 FMS 에 저장한 이름을 받아 seed 마다 격리 브로커·FMS·로봇으로 돌리고, AI 데이터셋 입력 계약대로 실행 폴더(`meta.json`·`mqtt.jsonl.gz`·`state.jsonl`·`events.jsonl`·`faults.jsonl`·`summary.json` …)를 남긴다. 키별 구현 범위(미션은 미션 요청 API 전까지 게시판 작업으로 대신, `allocator`·`ai` 는 기록만)는 러너 머리말에 있다. `--upload` 는 `gs://$WAYPOINT_BUCKET/raw/{run_id}/` 로 올린다 (FR-S-17 · AIS-03, `experiments/upload_run.py`).
 
 ## API (권한 ADMIN)
 
@@ -18,7 +19,7 @@
 | API-139 | `POST /api/v1/experiments/scenarios/validate {yaml}` | 저장 없이 검증. 200 `{valid, summary, warnings, run_command}` |
 
 - 항목: `scenario_id, name, map_id, cond, robot_count, duration_sec, seeds, yaml, sha256, created_by, created_at, updated_at, run_command`.
-- `run_command` 는 화면의 [실행 명령 복사] 용 `runner run --scenario <name> --seed <첫 seed> --fms <FMS_PUBLIC_URL>` 이다.
+- `run_command` 는 화면의 [실행 명령 복사] 용 `.venv/bin/python experiments/runner.py run --scenario <name> --seed <첫 seed> --fms <FMS_PUBLIC_URL>` 이다 (AMR-simulator 리포 루트에서 실행).
 - 오류: YAML 422 `{code: "ERR-2008", detail: "3번째 줄: robots 는 1~50 이어야 한다 …", errors: [{line, field, reason}]}` (MSG-111, 모든 오류를 한 번에), 없음 404 `ERR-3008`, 이름 중복 409 `ERR-3007`. 요청에 `name` 을 주면 YAML 의 `name` 과 같아야 한다.
 - 저장·삭제는 이벤트 `experiment.scenario_saved` / `experiment.scenario_deleted` 로 남는다.
 

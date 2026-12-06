@@ -59,13 +59,15 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 
 ## 미션 분해 (`missions.py`)
 
-- FR-S-18 (설계서 UC-S11 · 6.2-24 · FN-18~21). 운영자는 유형·자재·스테이션·우선순위·납기만 정하고, 꺼낼 컨테이너·놓을 슬롯·작업은 `MissionPlanner` 가 정한다. REST API 는 아직 없다 (미션 요청 FR-U-08). lifespan 이 `app.state.missions` 에 싣는다.
+- FR-S-18 (설계서 UC-S11 · 6.2-24 · FN-18~21). 운영자는 유형·자재·스테이션·우선순위·납기만 정하고, 꺼낼 컨테이너·놓을 슬롯·작업은 `MissionPlanner` 가 정한다. 요청·미리보기 API 는 `api/missions.py` ([API 표](../fms_server/README.md)). 경로는 location 이름이 현장마다 따로라 현장 아래(`/sites/{site}/missions`)에 두고, 스테이션은 이름으로 받으며 map_id 는 스테이션의 맵으로 정한다. lifespan 이 `app.state.missions` 에 싣는다.
 - 템플릿: 공급(SUPPLY) = 보관 슬롯 PICK → 스테이션 DROP, 회수(RETRIEVE) = 스테이션 PICK → 빈 버퍼(`type=buffer`) DROP, 반환(RETURN) = 스테이션 PICK → 빈 보관 슬롯 DROP, 교체(EXCHANGE) = 회수 → 공급. 공급·교체는 자재 코드가 필요하고, 회수·반환은 스테이션에 놓인 컨테이너를 대상으로 한다.
 - 스테이션 용량은 1이다. 교체는 스테이션이 비어 있으면 회수 없이 공급만 만든다. 공급인데 스테이션에 빈 박스(`EMPTY`)가 있으면 그 박스의 회수를 선행으로 붙이고, 자재가 남은 박스가 있거나 다른 미션이 스테이션을 잡았으면 `NO_FREE_SLOT` 이다. 회수가 붙으면 회수 근거를 `picks.retrieve` 에 남긴다.
 - 선택 비용(초) = 이동 시간 + λ·혼잡·이동 시간 + μ·대기열. 이동 시간은 그 맵 로봇들의 평균 위치 → PICK → DROP 직선 거리 / 0.5 m/s, 혼잡은 AI-1 예측(연결 전 0), 대기열은 그 location 을 목적지로 가진 끝나지 않은 작업 수. 납기까지 300초 미만이면 이동 시간에 2배 가중을 둔다 (UC-S11 ③a, 기준은 설계서에 없어 `URGENT_SEC`·`URGENT_TRAVEL_WEIGHT` 상수). 1·2위 후보와 비용 항목, 가중값(`travel_weight`)을 `mission.picks` 에 남긴다.
 - 잠금(`InventoryStore.lock`/`unlock`): 컨테이너는 `container.reserved_mission_id` 조건부 UPDATE, 빈 슬롯·대상 스테이션은 `slot_lock` 행 INSERT (PRIMARY KEY 가 잠금). 한 트랜잭션이라 하나라도 잡혀 있으면 전부 되돌린다. 충돌하면 그 후보를 빼고 다시 고른다. 잠긴 슬롯에는 컨테이너를 등록할 수 없다.
-- 작업: PICK·DROP 두 명령짜리 게시판 작업을 만들고 `mission_job` 으로 미션에 연결한다. 작업 우선순위는 미션 우선순위(1~5, 클수록 먼저)를 그대로 쓴다. 선행이 있는 작업은 `job_dependency` 를 남기고 `auto_assign=False` 로 둔다 (BLOCKED 상태와 해제는 FR-S-20).
-- 후보가 없으면 미션은 PENDING(사유 `NO_STOCK`·`NO_FREE_SLOT`)으로 남고, allocator tick 이 10초마다 다시 분해한다. 미션 완료·잠금 해제(FR-S-19), 취소(FR-U-11)는 아직 없다.
+- 작업: PICK·DROP 두 명령짜리 게시판 작업을 만들고 `mission_job` 으로 미션에 연결한다. 작업 우선순위는 미션 우선순위(1~5, 클수록 먼저)를 그대로 쓴다. 선행이 있는 작업(교체·빈 박스 회수의 공급)은 `depends_on` 으로 만들어 blocked 로 두고, 회수가 success 면 pending 으로 풀린다 ([선후관계](../fms_server/README.md#선후관계-fr-s-20)).
+- 후보가 없으면 미션은 PENDING(사유 `NO_STOCK`·`NO_FREE_SLOT`)으로 남고, allocator tick 이 10초마다 다시 분해한다.
+- 취소(FR-U-11): `MissionPlanner.cancel` 이 미션을 먼저 CANCELED·잠금 해제로 닫고(작업 종료 리스너가 ON_HOLD 로 바꾸지 않게) 하위 작업을 후속부터 `JobCoordinator.cancel` 로 취소한다 (`missions.cancel_job`, main 이 연결). 실린 컨테이너의 정리 작업은 mission_job 에 넣지 않는다.
+- 추적·미션 상태(FR-S-19): `JobCoordinator.command_listeners`·`finish_listeners` 에 `on_command_done`·`on_job_finished` 를 건다 (코디네이터 락 안, paho 스레드). 컨테이너 위치 갱신은 [재고](../fms_server/README.md#재고-자재컨테이너). 미션 작업이 모두 success 면 COMPLETED, 실패·취소면 선행 실패 정책에 따라 ON_HOLD(`mission_on_hold` 알림, 잠금 유지) 또는 FAILED. COMPLETED·FAILED 는 상태 변경과 잠금 해제를 한 트랜잭션으로 한다. 재시도한 작업은 `retry_of` 를 따라 원래 미션 작업 자리로 본다.
 - 락 순서: `JobCoordinator.lock` 안에서 location 목록을 먼저 읽고, DB 트랜잭션 안에서는 다른 락을 잡지 않는다. 작업 생성은 DB 트랜잭션 밖에서 하고, 실패하면 잠금을 푼다.
 
 ## AI 데이터 정제
@@ -84,6 +86,13 @@ FMS는 이 리포의 common을 직접 사용한다. 로봇·뷰어는 별도 AMR
 - 새 주기 로직은 스레드를 만들지 않고 `allocator.py` 1초 루프의 tick 목록에 얹는다: 로봇 이벤트, 교통 안전(`task.tick_safety`), 배터리·대기 복귀(`battery.py`), 예약 실행(`scheduler.py`), 알림.
 - 현장 정지·대피 상태는 `site.json` 의 `ops` 에 있다 (`sites.py` `paused_for`/`evacuating`/`allocation_blocked`). `coordinator.py` 가 나중에 접속한 로봇에도 `PAUSE` 를 보낸다. 정지·대피는 교통 예약·승강기 임대를 풀지 않는다.
 - 배정은 `assign.py` 의 `rank_candidates` 로 후보 순서를 정하고 `dispatch` 가 가용성을 다시 검사한다. `route_cost.py` 의 맵별 정책이 켜지면 예상 대기를 거리 비용으로 환산해 후보·통로 순서에만 더하고, 예약·진입 허가 규칙은 그대로다.
+- 할당 전략 (FR-S-04): 현장 `strategy_config.allocator` (`StrategyConfig.allocation`, 행이 없으면 GREEDY). 변경은 `PUT /sites/{site}/config/strategy` (FR-A-12, [README](../fms_server/README.md)).
+  - GREEDY (기본): 위 `rank_candidates` 순서 그대로 (거리 + 승강기 + 배터리).
+  - COST: `assign.cost_rank` 가 같은 후보를 5항 가중합으로 다시 줄 세운다. 이동 시간 = (거리 + 승강기 환산) / 0.5 m/s, 대기 = 같은 목적지로 먼저 가는 진행 중 작업 수 × 30 초 + AI 대기 가산, 배터리 = 100 − 충전량, 혼잡 = 목적지 3 m 안 다른 로봇 수 × 10 초, 납기 = 도착 예상이 마감을 넘는 초. 가중치는 `w_travel`·`w_wait`·`w_battery`·`w_congestion`·`w_due` (기본 1.0·0.5·0.8·0.6·1.2). AI 대기 가산은 정책 `use_ai_congestion` 이 켜졌을 때만 `congestion_lambda` 배로 더하고, 순위는 상위 `topk` 대까지만 시도한다.
+  - OPT: 구현 전 (FR-S-23, #75). 설계서대로 COST 로 대신한다.
+  - COST·OPT 에서는 스테이션(type `station`)으로 가는 진행 중 작업이 `default_max_inbound` 이상이면 그 작업을 후보에서 뺀다 (`job.error` 에 이유). 선행 작업이 남은 작업은 원래 `blocked` 라 게시판에 오르지 않는다.
+- 운영 규칙 (FR-A-23): `strategy_config.py` 가 `fms.db` `strategy_config` 의 현장별 활성 행을 읽는다 (바꿀 때마다 새 행, 이전 행은 비활성 = 이력, 1초 캐시). `JobCoordinator.dependency_policy`·`MissionPlanner.dependency_policy` 가 현장 선행 실패 정책을 읽고, 설정한 적이 없으면 `task.DEPENDENCY_FAILURE_POLICY`(HOLD).
+- 배정 근거 (FR-S-25): 배정이 성공하면 `JobCoordinator.assignment_recorders` 가 후보 로봇별 비용 항목(GREEDY: `travel`·`floor`·`battery`·`wait`·`total`, m 환산 / COST: `travel`·`wait`·`battery`·`congestion`·`due`·`total`, 초 환산)·순위·선택 여부를 `fms.db` `assignment_log` 에 남긴다 (`assignment_log.py`, 상위 5대 + 선택 로봇, 쓴 전략·계기 `ASSIGN`). 작업 상세의 배정 근거는 `AssignmentLog.latest(job_id)` (마지막 회차 상위 3행). 기록 실패는 배정을 막지 않는다.
 - 자동 충전·대기 복귀·칸 내 복구는 `JobStore.create_system` 으로 만드는 시스템 작업이다 (`Job.system`). 일반 작업과 같은 dispatch·교통·승강기 경로를 탄다. KPI·게시판·재시도에서는 구분한다.
 - 충전소·주차 지점 선택은 `charger_pool.py` 한 곳에 있다. `battery.py` 가 쓴다.
 - 승강기 임대는 `elevator_leases.json` 에 저장한다. `task._reconcile_elevator_leases` 가 시작할 때 주인 없는 임대를 놓되 "확인 필요"(칸 안 로봇) 표시는 남긴다.
