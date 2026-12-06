@@ -548,3 +548,22 @@ def test_expected_wait_penalty_can_route_around_busy_zone(env):
 
     assert [item[0].zone_id for item in planner.route(start, goal)] == ["busy"]
     assert planner.route(start, goal, {"busy": 30.0}) == []
+
+
+def test_wrong_way_oneway_zone_is_routed_around(env):
+    """일방통행(gate 하나) 존을 반대 방향으로 지나는 최단 경로면 오류 대신 돌아간다 (cleanroom2 일방통행 문)."""
+    from common.map_annotations import TrafficGate, Zone, ZoneType, rectangle_polygon
+    from fms_server.traffic import TrafficError, ZonePlanner
+    westbound = TrafficGate(gate_id="W", wait=Pose(x=10, y=5, theta=3.14159), exit=Pose(x=6, y=5, theta=3.14159))
+    zone = Zone(zone_id="oneway", name="서행 전용", type=ZoneType.OCCUPANCY,
+                polygon=rectangle_polygon(7, 3, 2, 4), gates=[westbound])
+    store = env["registry"].map_store("hq")
+    planner = ZonePlanner(store.load_map_model("f1"), [zone], env["fleet"].get("R1").state)
+    west = planner.route(Pose(x=14, y=5, theta=3.14159), Pose(x=2, y=5, theta=3.14159))
+    assert [z.zone_id for z, _ in west] == ["oneway"]                 # 허용 방향은 그대로 지난다
+    assert planner.route(Pose(x=2, y=5, theta=0), Pose(x=14, y=5, theta=0)) == []   # 반대 방향은 존을 피해 돈다
+    walled = Zone(zone_id="wall", name="막힌", type=ZoneType.OCCUPANCY,
+                  polygon=rectangle_polygon(7, 0, 2, 10), gates=[westbound])  # 맵 높이 전체: 돌아갈 길이 없다
+    planner2 = ZonePlanner(store.load_map_model("f1"), [walled], env["fleet"].get("R1").state)
+    with pytest.raises(TrafficError):
+        planner2.route(Pose(x=2, y=5, theta=0), Pose(x=14, y=5, theta=0))

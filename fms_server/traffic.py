@@ -38,6 +38,7 @@ PASS_THROUGH_DISTANCE = 1.5  # m. 줄 맨 앞 로봇이 대기 node 에 이만�
 STATION_MATCH_M = 0.05      # 오더 node 와 location 좌표가 이만큼 가까우면 그 location 으로 가는 node (FR-S-24)
 STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 멈춰 서 있으면 사용 중으로 본다
 STATION_MOVING_V = 0.05     # 이 속도(m/s) 이상이면 지나가는 로봇으로 본다
+WRONG_WAY_PENALTY_M = 1e6   # 일방통행 존을 반대 방향으로 지나는 경로에 붙이는 비용(m) — 다른 길이 있으면 그리로
 STOP_CLEARANCE = 0.12  # 도착 허용 오차를 포함해 임시 정차 위치가 경계 밖에 있도록 한다.
 
 
@@ -363,16 +364,31 @@ class ZonePlanner:
         resident = {id(z) for z in self.zones if z.gates
                     and any(intersects(bounds(z), p, self.margin) for p in (start, goal))}
         crossings, origin = [], start
-        for _ in range(sum(len(z.gates) for z in self.zones) + 1):
-            points = self.path(origin, goal, zone_penalties)
+        # 일방통행(진입 gate 하나) 존을 반대 방향으로 지나는 최단 경로가 나오면, 그 존을 아주 비싸게 두고 같은 출발점에서
+        # 다시 구한다 — 다른 통로(반대 방향 일방통행 문 등)로 돌아가게. 돌아갈 길이 없으면 예전처럼 오류.
+        penalties = dict(zone_penalties or {})
+        avoided = set()
+        for _ in range(sum(len(z.gates) for z in self.zones) + len(self.zones) + 1):
+            points = self.path(origin, goal, penalties)
             spans, xs, ys, vertex = self._spans(points)
             restart = None
+            retry = False
+            n0 = len(crossings)                                       # 이번 구간에서 붙인 것만 다시 구할 때 지운다
             for k, (zone, first, last) in enumerate(spans):
                 low = spans[k - 1][2] if k else -1                   # 이전 존 구간의 끝 표본
                 high = spans[k + 1][1] if k + 1 < len(spans) else len(xs)
                 if zone.gates and id(zone) not in resident:
-                    gate = self._pick_gate(zone, (xs[max(first - 1, 0)], ys[max(first - 1, 0)]),
-                                           (xs[min(last + 1, len(xs) - 1)], ys[min(last + 1, len(xs) - 1)]))
+                    try:
+                        gate = self._pick_gate(zone, (xs[max(first - 1, 0)], ys[max(first - 1, 0)]),
+                                               (xs[min(last + 1, len(xs) - 1)], ys[min(last + 1, len(xs) - 1)]))
+                    except TrafficError:
+                        if zone.zone_id in avoided:
+                            raise
+                        avoided.add(zone.zone_id)
+                        penalties[zone.zone_id] = WRONG_WAY_PENALTY_M
+                        del crossings[n0:]
+                        retry = True
+                        break
                     crossings.append((zone, gate))
                     restart = gate.exit
                     break
@@ -391,6 +407,8 @@ class ZonePlanner:
                 exit_pose = self._pose(xs, ys, after, last) if after is not None else None
                 wx, wy = self.model.world_to_pixel(wait.x, wait.y) if wait else (-1, -1)
                 crossings.append((zone, AutomaticGate(wait, exit_pose, f"auto-{wx}-{wy}")))
+            if retry:
+                continue
             if restart is None:
                 return crossings
             origin = restart
