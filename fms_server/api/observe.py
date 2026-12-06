@@ -37,9 +37,20 @@ def get_kpi(site_id: str, request: Request, bucket: str = "hour",
     if start is None:
         start = end - (24 * 3600 if bucket == "hour" else 14 * 86400)
     try:
-        return kpi.compute(request.app.state.events, site_id, start, end, bucket)
+        return kpi.compute(request.app.state.events, site_id, start, end, bucket,
+                           usage_snapshot=request.app.state.robot_events.usage_snapshot())
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/metrics/kpi")
+def get_metric_kpi(request: Request, site_id: str, bucket: str = "hour",
+                   start: Optional[float] = Query(default=None, alias="from"),
+                   end: Optional[float] = Query(default=None, alias="to")):
+    """API-090. 현장은 기존 API와 같이 명시한다. 기존 /sites/{site}/kpi 응답은 보존한다."""
+    result = get_kpi(site_id, request, bucket, start, end)
+    return {"site_id": site_id, "from": result["from"], "to": result["to"],
+            **kpi.metric_values(result, request.app.state.events, request.app.state.jobs.list(site_id))}
 
 
 @router.get("/alerts")

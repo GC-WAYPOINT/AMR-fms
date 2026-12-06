@@ -187,6 +187,8 @@ class AuthStore:
 
 
 def required_role(method: str, path: str) -> str:
+    if path == "/api/v1/metrics/kpi":
+        return "operator"  # API-090 (기존 현장 KPI 조회 권한은 유지)
     if path.startswith("/api/v1/ai/predict/"):
         return "viewer"
     if any(path.startswith(prefix) for prefix in _ADMIN_PREFIXES) or _FAULTS.match(path):
