@@ -66,7 +66,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 - FR-S-09 회피 상태는 `deadlock_recovery.py`와 기존 작업 JSON에 둔다. 새 State로 취소·정지·실제 이탈을 확인하고 작업을 재개한다. [문서](docs/deadlock-recovery.md).
 
-- FR-S-24는 `location_access.py`로 기존 교통 허가에 결합한다. 설정한 대기 위치의 접근 상한 기본값은 2다. [문서](docs/location-access.md).
+- FR-S-24는 main의 `wait_point/max_inbound`를 사용한다. ZONE은 `traffic.py`의 location 임대, RESERVATION은 `location_access.py`의 대기 경계를 사용하고 상한 계산은 `_inbound_full()`로 공유한다. #61은 팀장이 main에서 완료했다. [문서](docs/location-access.md).
 
 - FR-A-08 편집은 기존 맵 관리의 `static/roadmap-editor.js`, 저장 전 검사는 `api/roadmaps.py`의 /validate다. [문서](docs/roadmap-editing.md).
 
