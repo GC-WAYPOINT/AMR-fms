@@ -121,7 +121,7 @@ def test_strategy_config_allocation(tmp_path):
                                       'default_max_inbound': 2, 'use_ai_congestion': False,
                                       'congestion_lambda': 0.8, 'configured': False, 'preassign': True,
                                       'reassign_threshold_pct': 10.0, 'reassign_max': 2, 'reassign_lock_sec': 2.0,
-                                      'opt_period_sec': 5.0}
+                                      'opt_period_sec': 5.0, 'opt_limit_sec': 1.0}
     store.update_dispatch('hq', {'default_max_inbound': 3})
     with db.transaction() as conn:
         conn.execute("UPDATE strategy_config SET allocator = 'COST', w_due = 2.0 WHERE site_id = 'hq' AND is_active = 1")
