@@ -645,6 +645,7 @@ class JobCoordinator:
         self.dependency_policy = None
         # 장애 재배정 (FR-S-10, 12/5 팀장 결정: 조건부 자동 재배정). 메모리에만 둔다 (재시작하면 비워진다).
         self._replan_at: dict[str, float] = {}     # site_id -> 마지막 재계획 시각 (FR-S-21)
+        self._opt_requests: dict = {}                  # 현장 → 락 밖에서 풀 OPT 입력 (FR-S-23)
         self._opt_warned: set[str] = set()          # ortools 없음 경고를 한 번만 남긴 현장 (FR-S-23)
         self._quarantine: dict[str, dict] = {}    # robot_id -> {order_id, job_id, last_cancel}: 옛 오더 취소 확인 전 배정 제외
         self._pending_drop: dict[str, dict] = {}  # robot_id -> {job_id, container, target}: 적재 후 장애, 복귀하면 DROP_ONLY
@@ -1592,8 +1593,17 @@ class JobCoordinator:
     def _policy(self, site_id: str) -> Optional[dict]:
         return self.battery.policy(site_id) if self.battery is not None else None
 
-    @_serialized
     def allocate_pending(self, now: Optional[float] = None):
+        """게시판 배정 한 주기. 배정·사전 배정은 락 안에서, OPT 풀이(CP-SAT, 최대 opt_limit_sec)는 락 밖에서 한다.
+
+        풀이 동안 API·State 처리가 락을 기다리지 않게 하려는 것이다. 풀이 결과는 다시 락을 잡고 그때 상태로 반영한다
+        (`_apply_opt_plan` 이 작업 상태를, `dispatch` 가 로봇 가용성을 다시 확인한다).
+        """
+        self._allocate_locked(now)
+        self._solve_opt_requests()
+
+    @_serialized
+    def _allocate_locked(self, now: Optional[float] = None):
         """게시판 배정. 작업은 우선순위(높은 것 먼저) → 게시 순, 로봇은 비용(거리·배터리) 순.
 
         전체 최적 할당은 하지 않는다 (우선순위 순 greedy). 충돌 검사는 dispatch에서 다시 한다.
@@ -1970,23 +1980,55 @@ class JobCoordinator:
         urgent = any(j.status == JobStatus.PENDING and j.priority >= 5 and _epoch(j.created_at) > last for j in jobs)
         if now - last < period and not urgent:
             return True
+        if not allocator_opt.available():
+            if site.site_id not in self._opt_warned:
+                self._opt_warned.add(site.site_id)
+                log.warning("OPT 전략이지만 ortools 가 설치돼 있지 않다 — COST 로 대체: %s", site.site_id)
+            return False   # 풀 수 없다 — 이번 tick 은 COST (_replan_at 은 아직 안 바꿨다)
         self._replan_at[site.site_id] = now
         inputs = self._opt_inputs(site, jobs, alloc, now)
         if inputs is None:
             return True   # 맡길 작업이나 로봇이 없다
-        robots, opt_jobs, tmat, info = inputs
-        plan = allocator_opt.solve(robots, opt_jobs, tmat, limit_s=float(alloc.get("opt_limit_sec") or 1.0))
-        if plan is None:
-            if not allocator_opt.available():
-                if site.site_id not in self._opt_warned:
-                    self._opt_warned.add(site.site_id)
-                    log.warning("OPT 전략이지만 ortools 가 설치돼 있지 않다 — COST 로 대체: %s", site.site_id)
-            else:
-                log.info("OPT 제한 시간 안에 해 없음 — 이번 주기는 COST: %s", site.site_id)
-            self._replan_at[site.site_id] = last   # _replan 이 이번 tick 에 돌게 되돌린다
-            return False
-        self._apply_opt_plan(plan, info, alloc, urgent)
+        # 풀이는 락 밖에서 (allocate_pending → _solve_opt_requests). 같은 현장의 이전 요청은 새 것으로 바꾼다.
+        self._opt_requests[site.site_id] = (inputs, alloc, urgent, last)
         return True
+
+    def _solve_opt_requests(self) -> None:
+        """_opt_plan 이 남긴 풀이 요청을 락 밖에서 풀고, 락을 다시 잡아 반영한다. 해가 없으면 그 현장은 COST 로 계산한다."""
+        from fms_server import allocator_opt
+        with self._lock:
+            requests, self._opt_requests = self._opt_requests, {}
+        for site_id, ((robots, opt_jobs, tmat, info), alloc, urgent, last) in requests.items():
+            plan = allocator_opt.solve(robots, opt_jobs, tmat, limit_s=float(alloc.get("opt_limit_sec") or 1.0))
+            with self._lock:
+                # 풀이 동안 바뀐 작업은 저장소의 지금 객체로 본다 (사라진 작업은 뺀다)
+                fresh = {}
+                for job_id in info["jobs"]:
+                    try:
+                        fresh[job_id] = self._store.get(job_id)
+                    except Exception:
+                        continue
+                info["jobs"] = fresh
+                if plan is not None:
+                    plan_first = plan.first_jobs()
+                    if all(job_id in fresh for job_id in plan_first.values()):
+                        self._apply_opt_plan(plan, info, alloc, urgent)
+                        continue
+                    log.info("OPT 풀이 중 작업이 바뀌어 이번 결과는 버린다: %s", site_id)
+                    self._replan_at[site_id] = last   # 다음 tick 에 다시 푼다
+                    continue
+                log.info("OPT 제한 시간 안에 해 없음 — 이번 주기는 COST: %s", site_id)
+                self._replan_at[site_id] = last   # _replan 이 이번 주기에 돌게 되돌린다
+                try:
+                    site = self._registry.get_site(site_id)
+                except Exception:
+                    continue
+                if site.allocation_blocked:
+                    continue
+                jobs = [j for j in self._store.list() if j.site_id == site_id
+                        and j.status in (JobStatus.PENDING, JobStatus.PLANNED)]
+                self._replan(site, jobs, alloc, time.time())
+                self._preassign(site, jobs, alloc, time.time())
 
     def _opt_inputs(self, site, jobs: list, alloc: dict, now: float):
         """solve 입력 (robots, jobs, tmat, info). 맡길 작업이나 로봇이 없으면 None. 거리는 같은 맵 직선 근사."""

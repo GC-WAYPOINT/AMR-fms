@@ -5,7 +5,7 @@
 작업 수는 최대 MAX_JOBS, 로봇당 MAX_PER_ROBOT 건으로 잘라 제한 시간(기본 1초) 안에 풀리게 한다.
 시간 안에 해가 없거나 ortools 가 설치돼 있지 않으면 None — 호출하는 쪽(JobCoordinator)이 그 주기를 COST 로 계산한다.
 
-ortools 는 선택 의존성이다 (`pip install ortools==9.15.6755`). 없으면 `available()` 이 False 이고 OPT 는 늘 COST 로 대체된다.
+ortools 는 선택 의존성이다 (`pip install -r requirements-opt.txt`). 없으면 `available()` 이 False 이고 OPT 는 늘 COST 로 대체된다.
 이 모듈은 코디네이터·저장소를 모른다. 시간 행렬은 호출하는 쪽이 초 단위로 만들어 넘긴다.
 """
 from __future__ import annotations

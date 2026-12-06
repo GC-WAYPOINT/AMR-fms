@@ -115,6 +115,36 @@ def test_opt_falls_back_to_cost(env, cfg, monkeypatch):
     assert row['strategy'] == 'COST'
 
 
+@needs_ortools
+def test_opt_solves_outside_coordinator_lock(env, cfg, monkeypatch):
+    """CP-SAT 풀이(최대 opt_limit_sec) 동안 코디네이터 락을 잡고 있지 않는다 — API·State 처리가 기다리지 않게."""
+    coord = env[3]
+    real, held = allocator_opt.solve, []
+
+    def spy(*a, **k):
+        held.append(coord.lock._is_owned())
+        return real(*a, **k)
+
+    monkeypatch.setattr(allocator_opt, 'solve', spy)
+    busy(env)
+    cfg['cfg'] = dict(OPT)
+    job = post(env, 'a3')
+    coord.allocate_pending()
+    assert held == [False]
+    assert job.status == JobStatus.PLANNED and job.planned_robot == 'AMR-001'
+
+
+def test_opt_without_ortools_uses_cost_same_tick(env, cfg, monkeypatch):
+    """ortools 가 없으면 풀이 요청을 남기지 않고 같은 주기에 COST 로 계산한다."""
+    coord = env[3]
+    monkeypatch.setattr(allocator_opt, 'available', lambda: False)
+    busy(env)
+    cfg['cfg'] = dict(OPT)
+    job = post(env, 'a3')
+    coord.allocate_pending()
+    assert job.status == JobStatus.PLANNED and coord._opt_requests == {}
+
+
 def test_allocation_config_carries_opt_limit(tmp_path):
     from fms_server.appdb import AppDb
     from fms_server.strategy_config import StrategyConfig

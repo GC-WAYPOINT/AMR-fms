@@ -20,6 +20,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest fms_server/tests/ -q
 ```
 
+OPT 할당 전략(FR-S-23)을 쓰려면 선택 의존성도 설치한다: `.venv/bin/pip install -r requirements-opt.txt` (ortools, 약 30MB). 없으면 OPT 현장은 COST 로 대체된다.
+
 브로커와 로봇은 AMR-simulator 리포 루트에서 띄운다:
 
 ```bash
