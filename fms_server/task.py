@@ -2553,6 +2553,7 @@ class JobCoordinator:
         if not cycle_zones:
             return ordered[0]
         self._detour_why = f"빈 주차 {len(pool)}곳 중 확인한 {min(len(ordered), DETOUR_CANDIDATES)}곳이 모두 순환 존을 지나거나 경로 없음"
+        crossing = None
         for spot in ordered[:DETOUR_CANDIDATES]:
             try:
                 gates = self.traffic.preview_gates(job, assignment.map_id, state,
@@ -2562,7 +2563,13 @@ class JobCoordinator:
                 continue   # 갈 수 없는 자리
             if not {zone_id for zone_id, _ in gates} & cycle_zones:
                 return spot
-        return None
+            if crossing is None:
+                crossing = spot
+        # 순환 존을 안 지나는 자리가 없으면, 경로가 있는 가장 가까운 자리를 쓴다. 희생 로봇이 대기 node 를 놓으면
+        # 존 안의 로봇이 나갈 수 있다 (cleanroom2 하차 구역 통로: 안쪽 로봇이 나가려는 길을 바깥 로봇의 대기 node 가 막았다).
+        if crossing is not None:
+            self._detour_why += " — 순환 존을 지나는 가장 가까운 자리로 대체"
+        return crossing
 
     def tick_reroute(self, now: Optional[float] = None) -> None:
         """장애물에 막혀 서 있는 작업이 맵 전역 장애물을 피하는 다른 통로(자동문 등)로 갈 수 있으면 오더를 다시 만든다.
