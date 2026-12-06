@@ -69,7 +69,8 @@ def test_compare_reports_best_metric_dataset_and_params(tmp_path):
         "model_id": second, "value": 3.0, "lower_is_better": True,
     }
     assert next(item for item in result["models"] if item["id"] == first)["dataset"]["version"] == "v1"
-    assert next(item for item in result["models"] if item["id"] == second)["active"] is True
+    active = next(item for item in result["models"] if item["id"] == second)
+    assert active["active"] is True and active["artifact"] == "joblib"
 
 
 def test_torchscript_candidate_is_listed_but_cannot_be_activated(tmp_path):
