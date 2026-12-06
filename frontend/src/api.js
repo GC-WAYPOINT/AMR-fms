@@ -49,7 +49,9 @@ export async function request(path, options = {}) {
   const result = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 401 && token) {
-      sessionStorage.setItem(RETURN_KEY, window.location.hash.slice(1).split('?')[0] || '/')
+      // 동시에 401 을 받은 다른 요청이 이미 만료 화면으로 보냈으면 돌아갈 경로를 덮어쓰지 않는다
+      const route = window.location.hash.slice(1).split('?')[0] || '/'
+      if (route !== '/session-expired' && route !== '/login') sessionStorage.setItem(RETURN_KEY, route)
       clearSession()
       window.location.hash = '#/session-expired'
     }

@@ -8,6 +8,11 @@ import DatasetsPage from './DatasetsPage.jsx'
 import ExperimentComparePage from './ExperimentComparePage.jsx'
 import FaultsPage from './FaultsPage.jsx'
 import ScenariosPage from './ScenariosPage.jsx'
+import MissionsPage from './MissionsPage.jsx'
+import MissionDetailPage from './MissionDetailPage.jsx'
+import JobDetailPage from './JobDetailPage.jsx'
+import InventoryPage from './InventoryPage.jsx'
+import DispatchRulesPage from './DispatchRulesPage.jsx'
 import { getStoredUser, logout, storeSession, takeReturnRoute } from './api.js'
 import './App.css'
 
@@ -26,7 +31,8 @@ function App() {
   useEffect(() => {
     const updateRoute = () => setRoute(currentRoute())
     window.addEventListener('hashchange', updateRoute)
-    if (!user && route !== '/login' && route !== '/session-expired') navigate('/login')
+    const live = currentRoute()   // 401 처리기가 방금 바꾼 경로 (state 의 route 는 한 박자 늦을 수 있다)
+    if (!user && live !== '/login' && live !== '/session-expired') navigate('/login')
     return () => window.removeEventListener('hashchange', updateRoute)
   }, [route, user])
 
@@ -63,7 +69,18 @@ const ADMIN_PAGES = {
   '/admin/experiments/scenarios': { label: '실험 시나리오', page: ScenariosPage },
   '/experiments/compare': { label: '실험 비교', page: ExperimentComparePage },
   '/admin/faults': { label: '장애 주입', page: FaultsPage },
+  '/admin/policy': { label: '정책', page: DispatchRulesPage },
 }
+
+// 운영자 이상 화면 (로그인한 누구나 조회, 요청·취소는 운영자 이상). 경로 변수는 정규식으로 받는다.
+const OPS_PAGES = {
+  '/missions': { label: '미션', page: MissionsPage },
+  '/inventory': { label: '재고', page: InventoryPage },
+}
+const PARAM_PAGES = [
+  { pattern: /^\/missions\/(\d+)$/, render: (m, user) => <MissionDetailPage missionId={m[1]} user={user} /> },
+  { pattern: /^\/jobs\/(.+)$/, render: (m, user) => <JobDetailPage jobId={decodeURIComponent(m[1])} user={user} /> },
+]
 
 function isCurrent(path, item) {
   const route = currentRoute()
@@ -71,6 +88,15 @@ function isCurrent(path, item) {
 }
 
 function Page({ route, user }) {
+  const ops = OPS_PAGES[route]
+  if (ops) {
+    const Component = ops.page
+    return <Component user={user} />
+  }
+  for (const p of PARAM_PAGES) {
+    const m = route.match(p.pattern)
+    if (m) return p.render(m, user)
+  }
   const admin = ADMIN_PAGES[route]
   if (admin && user?.role === 'ADMIN') {
     const Component = admin.page
@@ -91,6 +117,12 @@ function Shell({ user, onLogout, children }) {
         </a>
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
+          {Object.entries(OPS_PAGES).map(([path, item]) => (
+            <a key={path} href={`#${path}`}
+              aria-current={currentRoute() === path || currentRoute().startsWith(`${path}/`) ? 'page' : undefined}>
+              {item.label}
+            </a>
+          ))}
           {isAdmin && Object.entries(ADMIN_PAGES).filter(([, item]) => item.label).map(([path, item]) => (
             <a key={path} href={`#${path}`} aria-current={isCurrent(path, item) ? 'page' : undefined}>
               {item.label}
@@ -125,6 +157,7 @@ function HomePage({ user }) {
 function SessionExpiredPage({ onReset }) {
   useEffect(() => { onReset() }, [onReset])
   return (
+    <main className="page-content">
     <section className="welcome-panel session-expired" role="alert">
       <div>
         <p className="eyebrow">SESSION</p>
@@ -133,6 +166,7 @@ function SessionExpiredPage({ onReset }) {
         <a className="button button-primary" href="#/login">로그인</a>
       </div>
     </section>
+    </main>
   )
 }
 
