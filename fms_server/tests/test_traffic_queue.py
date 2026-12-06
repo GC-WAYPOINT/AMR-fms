@@ -1,8 +1,15 @@
 """점유 존 대기열: 줄 서기(선입선출)·먼저 올 로봇 우선·다른 방향 줄의 도착 순서."""
+import time
 from fms_server.tests.test_traffic import BASE, dispatch, env, latest, leases, pose, zone_body  # noqa: F401
 
 # 서쪽 gate 의 대기열: 대기 node (5,3) 뒤로 (4,3), (3,3). 오더 node 순서는 [줄 끝, 2번째, 대기, 출구, 목적지].
 TAIL, SECOND, WAIT, EXIT, GOAL = range(5)
+
+
+def heartbeat(e):
+    # 실제 로봇처럼 대기 중에도 보고한다. 위치·오더·진행 경계는 그대로 유지한다.
+    for record in e['fleet'].all():
+        e['fleet'].apply_state(record.state.model_copy(update={'timestamp': time.time()}))
 
 
 def queue_zone(e, queue=((4, 3), (3, 3))):
@@ -134,7 +141,10 @@ def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
         env['report'](rid, x, y)
     for rid, x, y in [('R1', 14, 9), ('R2', 14, 1), ('R3', 15, 5)]:
         env['report'](rid, x, y)
-    jobs = {rid: dispatch(env, rid, 'east')[0] for rid in starts}
+    jobs = {}
+    for rid in starts:
+        heartbeat(env)
+        jobs[rid] = dispatch(env, rid, 'east')[0]
     tail = queue[-1]
     first = 'Q0'
     rest = sorted((rid for rid in starts if rid != first),
@@ -147,6 +157,7 @@ def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
     traffic._zone_entered = record
     reached = {rid: -1 for rid in starts}
     for _ in range(200):
+        heartbeat(env)
         for rid, job in jobs.items():
             order = latest(job)
             frontier = max((n.sequence_id for n in order.nodes if n.released), default=-1)
