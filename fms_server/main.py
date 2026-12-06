@@ -170,7 +170,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     faults = FaultManager(mqtt.send_instant, events.record)   # FR-A-22
     allocator.ticks.append(("faults", faults.tick))   # 지속 시간 끝난 주입을 fault.cleared(EXPIRED) 로
     app.state.faults = faults
-    overlap = OverlapMonitor(fleet, events.record, registry=registry)   # FR-S-12 200ms 겹침 판정
+    overlap = OverlapMonitor(fleet, events.record, registry=registry)   # FR-S-12 겹침 판정 (State 수신마다, 최소 200ms 간격)
     app.state.overlap = overlap
     app.state.alerts, app.state.webhooks, app.state.event_stream = alerts, webhooks, event_stream
     app.state.anomaly_monitor = anomaly_monitor

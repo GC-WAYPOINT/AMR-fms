@@ -36,3 +36,19 @@ def test_only_same_map_and_localized_robots_are_compared():
     put(fleet, "B", 0.1, 0, map_id="m2")                    # 다른 층
     put(fleet, "C", 0.1, 0.1, map_id="m1", localization=LocalizationState.UNLOCALIZED)
     assert mon.tick(0.0) == [] and log == []
+
+
+def test_state_reports_drive_judgement_at_most_every_period():
+    fleet, log, clock = Fleet(), [], [0.0]
+    mon = OverlapMonitor(fleet, lambda kind, **d: log.append(kind), clock=lambda: clock[0])
+    mon.start()
+    put(fleet, "A", 0, 0)
+    put(fleet, "B", 0.2, 0)                     # 겹침, 그러나 직전 판정(A 보고)에서 200ms 안 지났다
+    assert log == []
+    clock[0] = 0.25
+    put(fleet, "B", 0.2, 0)
+    assert log == ["traffic.overlap"]
+    mon.stop()
+    clock[0] = 1.0
+    put(fleet, "B", 5, 0)
+    assert log == ["traffic.overlap"]           # 멈춘 뒤에는 판정하지 않는다

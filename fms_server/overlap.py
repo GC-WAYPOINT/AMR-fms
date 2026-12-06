@@ -9,6 +9,9 @@
 - 새 겹침(직전 판정에서는 아니던 쌍)만 `traffic.overlap` 이벤트(L-04 OVERLAP, warning)로 남긴다. 겹침이 풀리면
   `traffic.overlap_end` 로 지속 시간·최소 거리를 남긴다 (같은 접근이 200ms 마다 반복 기록되지 않게).
 - 신선한(ONLINE·LOCALIZED) 로봇만, 같은 맵(map_id = 맵 uid)끼리만 비교한다.
+- 리포 규칙(새 주기 로직에 스레드를 만들지 않는다)과 1초 배정 루프로는 200ms 를 맞출 수 없어, 로봇 State 수신
+  (`Fleet` 리스너, paho 스레드)마다 판정하되 직전 판정에서 200ms 가 지났을 때만 한다. 위치가 바뀌는 것은 State
+  수신 때뿐이라 판정 주기는 min(200ms, 보고 주기)가 된다. 판정은 로봇 쌍 거리 계산과 이벤트 큐 넣기뿐이라 짧다.
 """
 from __future__ import annotations
 
@@ -36,8 +39,9 @@ class OverlapMonitor:
         self.fleet, self.record, self.registry, self.period, self._clock = fleet, record, registry, period, clock
         self.active: dict[tuple[str, str], dict] = {}   # 지금 겹친 쌍 -> {since, min, map, x, y}
         self.total = 0                                  # 서버 시작 뒤 새 겹침 수
-        self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._last = -1e9
+        self._lock = threading.Lock()
+        self._unsubscribe = None
 
     def _robots(self):
         out = []
@@ -99,24 +103,29 @@ class OverlapMonitor:
                 "active": [{"robots": list(p), "since": e["since"], "min_distance": round(e["min"], 3)}
                            for p, e in self.active.items()]}
 
-    # -- 주기 실행 ------------------------------------------------------------
+    # -- State 수신마다 (최소 간격 period) ---------------------------------------
 
     def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="overlap", daemon=True)
-        self._thread.start()
+        if self._unsubscribe is None:
+            self._unsubscribe = self.fleet.add_listener(self._on_fleet_event)
 
-    def _run(self) -> None:
-        while not self._stop.wait(self.period):
-            try:
-                self.tick()
-            except Exception:
-                log.exception("겹침 판정 실패")
+    def _on_fleet_event(self, event) -> None:
+        if event.kind not in ("state", "connection", "removed"):
+            return
+        now = self._clock()
+        if not self._lock.acquire(blocking=False):
+            return   # 다른 판정이 진행 중이다
+        try:
+            if now - self._last < self.period:
+                return
+            self._last = now
+            self.tick(now)
+        except Exception:
+            log.exception("겹침 판정 실패")
+        finally:
+            self._lock.release()
 
     def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
-            self._thread = None
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
