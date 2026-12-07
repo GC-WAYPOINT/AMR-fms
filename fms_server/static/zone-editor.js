@@ -200,7 +200,7 @@ window.zoneEditor = (() => {
     if (zone?.speed_limit) field('speedLimit').value = zone.speed_limit;
     field('type').value = pickup ? 'prohibit' : zone?.door ? 'autodoor'
       : zone?.type === 'occupancy' && !gates.length ? 'occupancy_auto'
-      : zone?.type === 'occupancy' && gates.length === 1 ? 'oneway' : (zone?.type || 'prohibit');
+      : (zone?.type || 'prohibit');   // 일방통행(oneway)은 저장 형식이 방향 하나짜리 점유 존과 같아 불러올 때 구별하지 않는다
     field('doorId').value = zone?.door?.door_id || '';
     if (zone?.door) {
       field('doorAx').value = Number(zone.door.node_a.x.toFixed(3)); field('doorAy').value = Number(zone.door.node_a.y.toFixed(3));
