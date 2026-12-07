@@ -747,6 +747,17 @@ function fit() {
   view.ty=(view.h-view.image.height*view.scale)/2;
   draw();
 }
+// 자동문 진입점 표식: 내각 80°·80°·20° 이등변 삼각형. 뾰족한 꼭짓점(20°)이 진입점 좌표(p)에 놓이고,
+// 몸통은 ang(문 쪽을 향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
+const DOOR_MARKER_HEIGHT=26;   // 화면 px, 꼭짓점에서 밑변까지
+function drawDoorMarker(p,ang,color,selected=false){
+  const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(10*Math.PI/180);   // 꼭지각 20° → 밑변 반폭 = h·tan10°
+  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(ang);
+  ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(-h,-half);ctx.lineTo(-h,half);ctx.closePath();
+  ctx.fillStyle=color+(selected?'ff':'aa');ctx.strokeStyle=color;ctx.lineWidth=selected?2.5:1.5;
+  ctx.fill();ctx.stroke();ctx.restore();
+}
+
 function point(p) {
   const m=view.meta;
   return {
@@ -858,9 +869,10 @@ function draw() {
     if(z.type==='occupancy'){
       if(z.door){
         // 자동문: 양쪽 진입점만 그린다 (방향별 대기·출구는 이 둘에서 파생)
-        for(const [pose,title] of [[z.door.node_a,'문 A'],[z.door.node_b,'문 B']]){
-          const p=point(pose);ctx.beginPath();ctx.arc(p.x,p.y,5,0,Math.PI*2);ctx.stroke();
-          if(view.layers.labels)text(title,p.x+7,p.y-7,color);
+        const pa=point(z.door.node_a),pb=point(z.door.node_b),toB=Math.atan2(pb.y-pa.y,pb.x-pa.x);
+        for(const [p,ang,title] of [[pa,toB,'문 A'],[pb,toB+Math.PI,'문 B']]){
+          drawDoorMarker(p,ang,color);
+          if(view.layers.labels)text(title,p.x+9,p.y-9,color);
         }
         if(view.layers.labels&&traffic?.door?.door)text(`문 ${traffic.door.door}`,pts[0].x+6,pts[0].y+46,color);
       }else for(const g of z.gates||[])for(const [pose,title] of [[g.wait,'대기'],[g.exit,'출구']]){

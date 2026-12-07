@@ -13,7 +13,7 @@ window.zoneEditor = (() => {
   let pickup = false, node = null, ret = null, step = 'zone', nodeGesture = null;
   let gates = [];
   // 자동문: 진입점 A·B. 사용자가 고치기 전(doorTouched=false)에는 구역 모양에서 기본 위치를 계산해 보여 준다.
-  let doorNodes = null, doorTouched = false;
+  let doorNodes = null, doorTouched = false, doorGesture = null;   // doorGesture: 마우스로 끌고 있는 진입점 {side, off}
   // 구역 복사: 원본 구역 기준 node 의 상대 위치. 복사본을 옮기거나 돌리면 node 가 따라간다 (null 이면 고정).
   let anchors = null;
   // 맵 클릭으로 node 찍기: {gate: 번호, key: 'wait'|'exit'|'queue'} 또는 {door: 'a'|'b'} (자동문 대기열). null 이면 꺼짐.
@@ -147,7 +147,7 @@ window.zoneEditor = (() => {
     $('#zoneHint').textContent = hint();
   }
   function cancel() {
-    active = false; rect = null; gesture = null; node = null; ret = null; nodeGesture = null; pickup = false; anchors = null;
+    active = false; rect = null; gesture = null; doorGesture = null; node = null; ret = null; nodeGesture = null; pickup = false; anchors = null;
     placing = null;
     panel.hidden = true;
     canvas.classList.remove('zone-drawing');
@@ -313,11 +313,46 @@ window.zoneEditor = (() => {
     if (busy || (next !== 'zone' && !rect) || (next === 'return' && !node)) return;
     step = next; sync(); draw();
   }
+  // 자동문 진입점 표식(삼각형) 위인지 판정한다. 꼭짓점과 몸통 중심 중 가까운 쪽 기준.
+  function doorAt(p) {
+    const n = currentDoorNodes();
+    if (!n) return null;
+    const pa = point(n.a), pb = point(n.b), toB = Math.atan2(pb.y - pa.y, pb.x - pa.x);
+    let best = null;
+    for (const [side, q, ang] of [['a', pa, toB], ['b', pb, toB + Math.PI]]) {
+      const body = {x: q.x - Math.cos(ang) * DOOR_MARKER_HEIGHT * 0.65, y: q.y - Math.sin(ang) * DOOR_MARKER_HEIGHT * 0.65};
+      const d = Math.min(Math.hypot(p.x - q.x, p.y - q.y), Math.hypot(p.x - body.x, p.y - body.y));
+      if (d <= 14 && (!best || d < best.d)) best = {side, d, tip: n[side]};
+    }
+    return best;
+  }
+  function moveDoor(e) {
+    const w = bounded(world(mouse(e))), g = doorGesture;
+    if (!doorTouched) {   // 처음 끄는 순간 현재 기본값을 붙잡아 두고 한 점만 바꾼다
+      const n = defaultDoorNodes();
+      doorNodes = n && {a: {...n.a}, b: {...n.b}};
+      doorTouched = true;
+    }
+    if (anchors) anchors.door = null;   // 직접 옮긴 문 node 는 더 이상 구역을 따라 움직이지 않는다
+    doorNodes[g.side] = {x: w.x + g.off.x, y: w.y + g.off.y};
+    const k = g.side === 'a' ? ['doorAx', 'doorAy'] : ['doorBx', 'doorBy'];
+    field(k[0]).value = Number(doorNodes[g.side].x.toFixed(3));
+    field(k[1]).value = Number(doorNodes[g.side].y.toFixed(3));
+  }
   function pointerDown(e) {
     if (!active) return false;
     if (busy) return true;
     const p = mouse(e);
     if (placing) { place(world(p)); return true; }
+    if (autodoor()) {
+      const hit = doorAt(p);
+      if (hit) {
+        const w = world(p);
+        doorGesture = {side: hit.side, off: {x: hit.tip.x - w.x, y: hit.tip.y - w.y}, old: doorTouched ? structuredClone(doorNodes) : null};
+        canvas.setPointerCapture(e.pointerId);
+        draw(); return true;
+      }
+    }
     if (nodeStep()) {
       const w = world(p);
       if (!inBounds(w)) { notify('맵 범위 안의 위치를 선택하세요.'); return true; }
@@ -342,6 +377,7 @@ window.zoneEditor = (() => {
   function pointerMove(e) {
     if (!active) return false;
     if (busy) return true;
+    if (doorGesture) { moveDoor(e); draw(); return true; }
     if (nodeGesture) {
       const p = mouse(e), dx = p.x - nodeGesture.screen.x, dy = p.y - nodeGesture.screen.y;
       if (Math.hypot(dx, dy) > 6) editing().theta = Math.atan2(dy, dx);
@@ -368,6 +404,11 @@ window.zoneEditor = (() => {
   }
   function pointerUp(e) {
     if (!active) return false;
+    if (doorGesture) {
+      moveDoor(e); doorGesture = null;
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      draw(); return true;
+    }
     if (nodeGesture) {
       pointerMove(e);
       nodeGesture = null;
@@ -391,6 +432,12 @@ window.zoneEditor = (() => {
     return true;
   }
   function pointerCancel() {
+    if (doorGesture) {
+      doorNodes = doorGesture.old; doorTouched = !!doorGesture.old; doorGesture = null;
+      const n = currentDoorNodes();
+      doorKeys.forEach((k, i) => { field(k).value = n ? Number([n.a.x, n.a.y, n.b.x, n.b.y][i].toFixed(3)) : ''; });
+      draw(); return;
+    }
     if (nodeGesture) { setEditing(nodeGesture.old); nodeGesture = null; sync(); draw(); return; }
     if (!gesture) return;
     rect=gesture.rect; gesture=null; follow(); sync(); draw();
@@ -439,9 +486,13 @@ window.zoneEditor = (() => {
     } else if (autodoor()) {
       const n = currentDoorNodes();
       if (n) {
-        const ab = Math.atan2(n.b.y - n.a.y, n.b.x - n.a.x);
-        drawNode({...n.a, theta: ab}, color, '문 A', false);
-        drawNode({...n.b, theta: ab + Math.PI}, '#e2bd79', '문 B', false);
+        // 진입점은 삼각형 표식(뾰족한 끝 = 좌표)이고 마우스로 끌어 옮긴다.
+        const pa = point(n.a), pb = point(n.b), toB = Math.atan2(pb.y - pa.y, pb.x - pa.x);
+        for (const [side, c, label, ang] of [['a', color, '문 A', toB], ['b', '#e2bd79', '문 B', toB + Math.PI]]) {
+          const q = point(n[side]);
+          drawDoorMarker(q, ang, c, doorGesture?.side === side);
+          text(label, q.x + 13, q.y - 13, c);
+        }
         queuePoses(doorQueues.a, n.a).forEach((q, k) => drawNode(q, color, `A 줄 ${k + 2}`, false));
         queuePoses(doorQueues.b, n.b).forEach((q, k) => drawNode(q, '#e2bd79', `B 줄 ${k + 2}`, false));
       }
