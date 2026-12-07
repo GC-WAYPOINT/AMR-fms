@@ -753,6 +753,30 @@ function fit() {
   view.ty=(view.h-view.image.height*view.scale)/2;
   draw();
 }
+// 충전 도킹 스테이션 아이콘: 벽에 붙는 납작한 직사각형. 로봇이 들어오는 쪽 면이 충전 단자(접점 두 개와 번개 표시)다.
+// theta 는 도킹 완료 자세의 방향, side 는 단자 쪽 (+1 이면 진행 방향 앞, -1 이면 뒤). 중심(0,0) 기준이라 호출자가 translate 해 둔다.
+const CHARGER_ICON={length:28,thickness:9,contact:3};
+// 충전소의 진입 노드(이름 규칙 `<충전소> 진입`)가 진행 방향 앞이면 +1, 뒤(없을 때 포함)면 -1.
+const approachName=name=>`${name} 진입`;
+function chargerTerminalSide(l){
+  const a=(app.locations||[]).find(x=>x.name===approachName(l.name)&&x.map_id===l.map_id);
+  if(!a)return -1;
+  const theta=l.pose?.theta??l.theta??0;
+  return (a.x-(l.pose?.x??l.x))*Math.cos(theta)+(a.y-(l.pose?.y??l.y))*Math.sin(theta)>0?1:-1;
+}
+function drawChargerIcon(color,theta,side,selected=false){
+  const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2;
+  ctx.save();ctx.rotate(theta||0);
+  ctx.lineWidth=selected?3:2;ctx.strokeStyle=color;ctx.fillStyle='#152334';
+  ctx.beginPath();ctx.rect(-h,-L/2,T,L);ctx.fill();ctx.stroke();       // 본체
+  ctx.fillStyle=color;
+  ctx.fillRect(side>0?h-2.5:-h,-L/2+1,2.5,L-2);                          // 단자 면의 띠
+  for(const y of [-L/4,L/4])ctx.fillRect(side>0?h:-h-C,y-1.5,C,3);       // 튀어나온 접점
+  ctx.beginPath();                                                        // 번개 (본체 가운데)
+  ctx.moveTo(-side*1.5,-4);ctx.lineTo(side*-0.5,0);ctx.lineTo(side*1.5,0);ctx.lineTo(-side*1.5,4);
+  ctx.lineWidth=1.4;ctx.stroke();
+  ctx.restore();
+}
 // 자동문 표식(진입점·대기열 자리): 꼭지각 36° 이등변 삼각형(너무 뾰족하면 클릭하기 어렵다). 뾰족한 꼭짓점이 좌표(p)에 놓이고,
 // 몸통은 ang(향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
 const DOOR_MARKER_HEIGHT=22;   // 화면 px, 꼭짓점에서 밑변까지
@@ -934,12 +958,16 @@ function draw() {
     ctx.strokeStyle=color;
     ctx.fillStyle='#152334';
     ctx.lineWidth=selected?3:2;
-    if(dock){
+    if(l.type==='charger'){
+      // 단자는 진입 노드 쪽 면. 진입 노드가 없으면 FORWARD 진입(뒤쪽에서 들어옴)으로 본다.
+      drawChargerIcon(color,l.pose.theta||0,chargerTerminalSide(l),selected);
+    }
+    else if(dock){
       ctx.beginPath();
       ctx.rect(-8,-8,16,16);
       ctx.fill();
       ctx.stroke();
-      text(l.type==='charger'?'ϟ':'P',-4,4,color);
+      text('P',-4,4,color);
     }
     else{
       ctx.rotate(Math.PI/4);
@@ -947,14 +975,16 @@ function draw() {
       ctx.strokeRect(-5,-5,10,10);
       ctx.rotate(-Math.PI/4);
     }
-    ctx.rotate(l.pose.theta||0);
-    ctx.beginPath();
-    ctx.moveTo(10,0);
-    ctx.lineTo(23,0);
-    ctx.lineTo(18,-4);
-    ctx.moveTo(23,0);
-    ctx.lineTo(18,4);
-    ctx.stroke();
+    if(l.type!=='charger'){
+      ctx.rotate(l.pose.theta||0);
+      ctx.beginPath();
+      ctx.moveTo(10,0);
+      ctx.lineTo(23,0);
+      ctx.lineTo(18,-4);
+      ctx.moveTo(23,0);
+      ctx.lineTo(18,4);
+      ctx.stroke();
+    }
     ctx.restore();
     const mark=l.type==='pickup'?'⇲ ':l.type==='tray_return'?'⇱ ':'';
     if(view.layers.labels&&(dock||mark||view.scale/view.meta.resolution>16||selected))text(mark+l.name,p.x+13,l.type==='tray_return'?p.y+24:p.y-12,color);

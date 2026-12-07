@@ -213,6 +213,39 @@ def _parse_command(entry: dict):
     return ActionCommand(kind, target, params=copy.deepcopy(params))
 
 
+def expand_docking_approach(registry):
+    """도킹 명령 앞에 진입 노드(`<충전소> 진입`)로 가는 move 를 끼운다 (충전소와 함께 만든 노드가 있을 때만).
+
+    로봇은 진입 노드로 move 로 와서 충전기에 직선으로 밀착한다. 이미 그 노드로 가는 명령이 앞에 있으면 더 넣지 않는다.
+    resolved_steps 가 주어졌으면 같은 위치에 해당 단계를 끼워 명령과 길이를 맞춘다.
+    """
+    from fms_server.mapkit.chargers import approach_name
+
+    def expand(site_id, parsed, resolved):
+        locations = registry.location_store(site_id)
+        out, steps = [], ([] if resolved else resolved)
+        for i, command in enumerate(parsed):
+            if isinstance(command, ActionCommand) and command.kind == "docking" and command.target:
+                name = approach_name(command.target)
+                previous = out[-1] if out else None
+                if not (isinstance(previous, MoveCommand) and previous.target == name):
+                    try:
+                        charger, node = locations.get(command.target), locations.get(name)
+                        map_id, pose = locations.resolve_pose(name)
+                    except (LocationError, LocationNotFound):
+                        charger = node = None
+                    if charger and node and charger.type == "charger" and node.type == "waypoint" \
+                            and charger.map_id == node.map_id:
+                        out.append(MoveCommand(target=name))
+                        if resolved:
+                            steps.append({"map_id": map_id, "pose": pose.model_dump()})
+            out.append(command)
+            if resolved:
+                steps.append(resolved[i])
+        return out, steps
+    return expand
+
+
 def resolve_steps(commands, site_id, registry):
     """작업 생성 시 목적지의 좌표·맵을 복사한다. wait는 직전 위치를 사용한다."""
     locations = registry.location_store(site_id)
@@ -354,6 +387,8 @@ class JobStore:
         self._sites_root = Path(data_root) / "sites"
         self._jobs: dict[str, Job] = {}
         self._seq: dict[str, int] = {}   # site_id -> 마지막으로 쓴 번호
+        # 작업 생성 시 명령을 보정하는 후크 (site_id, 명령, 해석된 단계) -> (명령, 해석된 단계). 도킹 진입 노드 삽입이 쓴다.
+        self.command_expander = None
         self._load_all()
 
     # -- 영속화 ----------------------------------------------------------
@@ -411,6 +446,8 @@ class JobStore:
         if not commands:
             raise JobError("job 에 명령이 하나도 없다")
         parsed = [_parse_command(e) for e in commands]
+        if self.command_expander is not None:
+            parsed, resolved_steps = self.command_expander(site_id, parsed, resolved_steps)
         if robot_id is not None:
             _check_seg(robot_id, "robot_id")
         not_before, deadline = parse_time(not_before, "not_before"), parse_time(deadline, "deadline")

@@ -232,7 +232,16 @@ def update_location(
 def delete_location(site_id: str, name: str, request: Request):
     store = _store(request, site_id)
     try:
+        removed = store.get(name)
         store.delete(name)
+        if removed.type == "charger":
+            # 도킹 스테이션과 함께 만든 진입 노드도 지운다 (직접 만든 다른 용도의 같은 이름은 건드리지 않는다).
+            from fms_server.mapkit.chargers import approach_name
+            try:
+                if store.get(approach_name(name)).type == "waypoint":
+                    store.delete(approach_name(name))
+            except LocationNotFound:
+                pass
     except LocationNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except LocationError as exc:

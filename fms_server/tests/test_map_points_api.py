@@ -104,6 +104,49 @@ def test_docking_station_update_rejects_stale_missing_and_out_of_bounds(env):
     assert client.put(BASE+'/docking-stations/작업',json=dict(base_version=v1,x=3,y=0)).status_code==422   # 충전소가 아님
 
 
+def test_docking_station_creates_approach_node_and_moves_it_with_the_station(env):
+    client,registry,store,version,_=env
+    locations=registry.location_store('hq')
+    r=client.post(BASE+'/docking-stations',json=payload(version,name='충전-A',entry='FORWARD',theta=0))
+    assert r.status_code==200,r.text
+    assert r.json()['approach']=='충전-A 진입'
+    node=locations.get('충전-A 진입')
+    # FORWARD 진입은 충전기 뒤쪽(방향 반대) 0.6 m, 방향은 같다
+    assert node.type=='waypoint' and node.map_id=='f1'
+    assert (round(node.x,3),round(node.y,3),node.theta)==(1.4,1,0)
+    v1=r.json()['version']
+    r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=v1,x=3,y=0,theta=math.pi/2,entry='BACKWARD'))
+    assert r.status_code==200,r.text
+    node=locations.get('충전-A 진입')                  # BACKWARD 는 앞쪽 0.6 m
+    assert (round(node.x,3),round(node.y,3),round(node.theta,3))==(3,0.6,round(math.pi/2,3))
+
+
+def test_deleting_charger_destination_removes_its_approach_node_only(env):
+    client,registry,store,version,_=env
+    locations=registry.location_store('hq')
+    client.post(BASE+'/docking-stations',json=payload(version,name='충전-A'))
+    locations.create('직접 만든 진입','f1',0,0,0,'waypoint')
+    assert client.delete('/api/v1/sites/hq/locations/충전-A').status_code==200
+    names={l.name for l in locations.list()}
+    assert '충전-A' not in names and '충전-A 진입' not in names and '직접 만든 진입' in names
+
+
+def test_docking_job_gets_a_move_to_the_approach_node_first(env):
+    client,registry,store,version,_=env
+    client.post(BASE+'/docking-stations',json=payload(version,name='충전-A'))
+    registry.location_store('hq').create('일반 충전','f1',0,0,0,'charger')            # 진입 노드 없는 충전소는 그대로
+    jobs=app.state.jobs
+    dock=lambda target:[{'type':'docking','target':target,'params':{'entry':'FORWARD','undock_distance':.6,'min_charge':80}}]
+    job=jobs.create('hq',dock('충전-A'),'AMR-001')
+    assert [(c.kind,c.target) for c in job.commands]==[('move','충전-A 진입'),('docking','충전-A')]
+    again=jobs.create('hq',[{'type':'move','target':'충전-A 진입'},*dock('충전-A')],'AMR-001')
+    assert len(again.commands)==2                                                      # 이미 앞에 있으면 더 넣지 않는다
+    steps=[{'map_id':'f1','pose':{'x':2,'y':1,'theta':0}}]
+    with_steps=jobs.create('hq',dock('충전-A'),'AMR-001',resolved_steps=steps)
+    assert len(with_steps.resolved_steps)==2 and round(with_steps.resolved_steps[0]['pose']['x'],3)==1.4
+    assert [c.kind for c in jobs.create('hq',dock('일반 충전'),'AMR-001').commands]==['docking']
+
+
 @pytest.mark.parametrize('change',[
     {'x':10},{'y':-3},{'theta':4},{'name':''},{'entry':'SIDEWAYS'},
 ])

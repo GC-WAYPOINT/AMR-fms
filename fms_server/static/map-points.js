@@ -103,11 +103,29 @@ window.pointEditor = (()=>{
     return true;
   }
   function pointerCancel(){if(gesture){pose=gesture.old;gesture=null;sync();draw();}}
+  // 서버 charger_pool.DOCK_UNDOCK_DISTANCE 와 같은 거리: FORWARD 는 충전기 뒤쪽, BACKWARD 는 앞쪽
+  const DOCK_APPROACH_DISTANCE=0.6;
+  function chargerApproachPose(p,entry){
+    const sign=entry==='BACKWARD'?1:-1;
+    return {x:p.x+sign*DOCK_APPROACH_DISTANCE*Math.cos(p.theta),y:p.y+sign*DOCK_APPROACH_DISTANCE*Math.sin(p.theta),theta:p.theta};
+  }
   function drawEditor(){
     if(!active||!pose||!view.image)return;
     const p=point(pose),color=kind==='dock'?'#77d8c3':'#e2bd79';
     ctx.save();ctx.translate(p.x,p.y);ctx.rotate(pose.theta);ctx.fillStyle='#152334';ctx.strokeStyle=color;ctx.lineWidth=2;
-    ctx.beginPath();if(kind==='dock')ctx.rect(-10,-10,20,20);else ctx.arc(0,0,9,0,Math.PI*2);ctx.fill();ctx.stroke();
+    if(kind==='dock'){
+      // 충전기: 납작한 직사각형, 단자 면이 진입 쪽. FORWARD 는 뒤쪽에서, BACKWARD 는 앞쪽에서 들어온다.
+      ctx.rotate(-pose.theta);
+      drawChargerIcon(color,pose.theta,input('entry').value==='BACKWARD'?1:-1);
+      ctx.rotate(pose.theta);
+      // 진입 노드 위치 미리보기 (저장하면 이 자리에 노드도 같이 생긴다)
+      const ap=chargerApproachPose(pose,input('entry').value),q=point(ap);
+      ctx.restore();ctx.save();ctx.translate(q.x,q.y);ctx.fillStyle='#152334';ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.setLineDash([3,3]);
+      ctx.rotate(Math.PI/4);ctx.strokeRect(-5,-5,10,10);ctx.rotate(-Math.PI/4);ctx.setLineDash([]);
+      ctx.restore();text('진입 노드',q.x+9,q.y-9,color);
+      text(input('name').value.trim()||'새 위치',p.x+18,p.y-17,color);return;
+    }
+    ctx.beginPath();ctx.arc(0,0,9,0,Math.PI*2);ctx.fill();ctx.stroke();
     ctx.setLineDash([5,4]);ctx.beginPath();ctx.moveTo(12,0);ctx.lineTo(65,0);ctx.stroke();ctx.setLineDash([]);
     ctx.beginPath();ctx.moveTo(65,0);ctx.lineTo(55,-6);ctx.lineTo(55,6);ctx.closePath();ctx.fillStyle=color;ctx.fill();
     ctx.restore();text(input('name').value.trim()||'새 위치',p.x+15,p.y-17,color);
@@ -120,6 +138,7 @@ window.pointEditor = (()=>{
     pose={x,y,theta:Math.atan2(Math.sin(theta),Math.cos(theta))};draw();
   });
   input('name').addEventListener('input',()=>draw());
+  input('entry').addEventListener('change',()=>draw());
   form.addEventListener('submit',e=>{
     e.preventDefault();run(async()=>{
       if(!pose||busy)return;

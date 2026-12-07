@@ -47,7 +47,7 @@ from fms_server.coordinator import SiteCoordinator
 from fms_server.fleet import Fleet
 from fms_server.mqtt_client import FmsMqttClient
 from fms_server.sites import SiteRegistry
-from fms_server.task import JobCoordinator, JobStore
+from fms_server.task import JobCoordinator, JobStore, expand_docking_approach
 from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
@@ -116,6 +116,8 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     app.state.auth = auth
     broadcaster = FleetBroadcaster(fleet, registry)
     jobs = JobStore(settings.data_root)
+    # 도킹 명령 앞에 진입 노드 move 를 끼운다. 현장 레지스트리는 app.state 에서 매번 읽는다 (시험이 바꿔 끼운다).
+    jobs.command_expander = lambda site_id, parsed, resolved: expand_docking_approach(app.state.sites)(site_id, parsed, resolved)
     policy_tuner = PolicyTuner(settings.data_root)
     elevator_ctl = ElevatorController(settings, events=events,
                                       lease_path=Path(settings.data_root) / "elevator_leases.json")

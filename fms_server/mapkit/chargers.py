@@ -26,6 +26,24 @@ def read_chargers(data):
     return chargers
 
 
+APPROACH_SUFFIX = ' 진입'   # 도킹 스테이션 `<이름>` 과 함께 만드는 진입 노드(목적지) 이름 `<이름> 진입`
+
+
+def approach_name(charger_name: str) -> str:
+    return f'{charger_name}{APPROACH_SUFFIX}'
+
+
+def approach_pose(x: float, y: float, theta: float, entry: str):
+    """진입 노드 자세. 로봇은 여기까지 move 로 와서 충전기에 직선으로 밀착한다.
+
+    충전기 자세(도킹 완료 자세)에서 DOCK_UNDOCK_DISTANCE 만큼 FORWARD 면 뒤쪽, BACKWARD 면 앞쪽이고 방향은 같다.
+    로봇의 DOCK 동작이 계산하는 진입 지점(executor approach_point)과 같은 자리다.
+    """
+    from fms_server.charger_pool import DOCK_UNDOCK_DISTANCE
+    sign = 1.0 if entry == 'BACKWARD' else -1.0
+    return (x + sign * DOCK_UNDOCK_DISTANCE * math.cos(theta), y + sign * DOCK_UNDOCK_DISTANCE * math.sin(theta), theta)
+
+
 def require_charger(store, map_id, pose, entry):
     import json
     from fms_server.task import JobError

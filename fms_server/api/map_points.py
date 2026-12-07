@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from fms_server.locations import LocationError, LocationNotFound
-from fms_server.mapkit.chargers import Charger
+from fms_server.mapkit.chargers import Charger, approach_name, approach_pose
 from fms_server.mapkit.store import MapStoreError, MapVersionConflict, _EDIT_LOCK
 from fms_server.sites import SiteError, SiteNotFound
 
@@ -57,16 +57,28 @@ def _create(request, site, map_id, body, *, docking=False):
                     id=body.name, x=body.x, y=body.y, theta=body.theta, entry=body.entry))
             loc, warnings = locations.create(body.name, map_id, body.x, body.y, body.theta,
                                              type='charger' if docking else body.type)
+            approach = None
+            if docking:
+                # 도킹 스테이션과 함께 진입 노드를 만든다. 로봇은 이 노드로 move 로 와서 충전기에 밀착한다.
+                ax, ay, atheta = approach_pose(body.x, body.y, body.theta, body.entry)
+                try:
+                    approach, extra = locations.create(approach_name(body.name), map_id, ax, ay, atheta, 'waypoint')
+                    warnings = [*warnings, *extra]
+                except LocationError as exc:
+                    warnings = [*warnings, f'진입 노드를 만들지 못했습니다: {exc}']
             if result:
                 try:
                     store.activate(map_id, result.version)
                 except Exception:
+                    if approach is not None:
+                        locations.delete(approach.name)
                     locations.delete(loc.name)
                     raise
         notified = request.app.state.coordinator.notify_map_activated(site, map_id) if result else []
         return {'name': loc.name, 'map_id': map_id, 'type': loc.type,
                 'x': loc.x, 'y': loc.y, 'theta': loc.theta,
                 'version': result.version if result else body.base_version,
+                'approach': approach.name if approach is not None else None,
                 'warnings': warnings, 'notified_robots': notified}
     except MapVersionConflict as exc:
         raise HTTPException(409, str(exc)) from None
@@ -125,13 +137,33 @@ def update_docking_station(site_id: str, map_id: str, name: str, body: DockingSt
             if loc.map_id != map_id or loc.type != 'charger':
                 raise LocationError('이 맵의 충전소 목적지가 아닙니다.')
             old = (loc.x, loc.y, loc.theta)
+            previous = store.charger_entry(map_id, name)
             result = store.update_charger(map_id, body.base_version, name, x=body.x, y=body.y,
                                           theta=body.theta, entry=body.entry)
+            entry = body.entry or (previous.entry if previous else '') or 'FORWARD'
             loc, warnings = locations.update(name, x=body.x, y=body.y, theta=body.theta)
+            # 진입 노드도 함께 옮긴다 (없으면 만든다 — 노드 도입 전에 만든 충전소).
+            ax, ay, atheta = approach_pose(body.x, body.y, body.theta, entry)
+            approach_old = None
+            try:
+                try:
+                    current = locations.get(approach_name(name))
+                except LocationNotFound:
+                    locations.create(approach_name(name), map_id, ax, ay, atheta, 'waypoint')
+                    approach_old = False
+                else:
+                    approach_old = (current.x, current.y, current.theta)
+                    locations.update(approach_name(name), x=ax, y=ay, theta=atheta)
+            except LocationError as exc:
+                warnings = [*warnings, f'진입 노드를 갱신하지 못했습니다: {exc}']
             try:
                 store.activate(map_id, result.version)
             except Exception:
                 locations.update(name, x=old[0], y=old[1], theta=old[2])
+                if approach_old is False:
+                    locations.delete(approach_name(name))
+                elif approach_old:
+                    locations.update(approach_name(name), x=approach_old[0], y=approach_old[1], theta=approach_old[2])
                 raise
         notified = request.app.state.coordinator.notify_map_activated(site_id, map_id)
         return {'name': loc.name, 'map_id': map_id, 'type': loc.type, 'x': loc.x, 'y': loc.y, 'theta': loc.theta,
