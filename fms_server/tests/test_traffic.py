@@ -11,7 +11,7 @@ from common.schemas import BusySubState, LocalizationState, Order, Pose, RobotSt
 from fms_server.fleet import Fleet
 from fms_server.main import app
 from fms_server.sites import SiteRegistry
-from fms_server.task import JobCoordinator, JobError, JobStore
+from fms_server.task import JobCoordinator, JobError, JobStatus, JobStore
 from fms_server.tests.factories import make_state
 from fms_server.tests.test_task import FakeMqtt
 
@@ -567,3 +567,20 @@ def test_wrong_way_oneway_zone_is_routed_around(env):
     planner2 = ZonePlanner(store.load_map_model("f1"), [walled], env["fleet"].get("R1").state)
     with pytest.raises(TrafficError):
         planner2.route(Pose(x=2, y=5, theta=0), Pose(x=14, y=5, theta=0))
+
+
+def test_finished_job_zone_lease_released_when_robot_gets_new_order(env):
+    # 작업이 끝나자마자 다음 오더를 받은 로봇은 멈춘 상태가 관측되지 않는다. 끝난 작업의 존 허가가 남으면 안 된다.
+    add_zone(env)
+    a, oa = dispatch(env, 'R1', 'east')
+    env['report']('R1', 5, 3, oa, node=0)
+    env['report']('R1', 8, 3, latest(a), node=0)
+    assert len(leases(env, 'zone')) == 1
+    a.status = JobStatus.SUCCESS
+    env['jobs'].save(a)
+    ob = latest(a).model_copy(update={'order_id': 'next-order'})   # 다음 작업의 오더
+    env['report']('R1', 8, 3, ob, node=0)
+    assert len(leases(env, 'zone')) == 1          # 아직 존 안이다
+    env['report']('R1', 11, 3, ob, node=0)
+    env['coord'].tick_traffic()
+    assert [l['job'] for l in leases(env, 'zone')] != [a.job_id]

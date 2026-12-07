@@ -1373,23 +1373,27 @@ class TrafficController:
                                 {n["node_id"] for n in (j.order_snapshot or {}).get("nodes", [])}))))
             if lease.get("automatic") and s.map_version != lease.get("version"):
                 continue
+            # 작업이 끝났고 로봇이 이미 다른 오더를 받았다 — 멈춘 상태(stopped)를 볼 틈이 없었던 허가다.
+            # 이것을 안 풀면 끝난 작업의 존 허가가 남아 다른 로봇을 막는다 (cleanroom2 하차 구역 통로, 10분 뒤 교착).
+            replaced = (j.status.terminal and lease.get("order") is not None
+                        and s.order_id is not None and s.order_id != lease["order"])
             if lease["kind"] == "zone":
-                clear = (passed or (stopped and j.status.terminal)) and not intersects(lease["bounds"], s.pose, radius(s))
+                clear = (passed or replaced or (stopped and j.status.terminal)) and not intersects(lease["bounds"], s.pose, radius(s))
             elif lease["kind"] == "wait" and lease.get("automatic"):
                 p = lease["pose"]
                 owner = self.data["leases"].get(f'zone:{lease["map"]}:{lease["zone"]}', {})
                 admitted = (owner.get("robot") == lease["robot"] and s.order_id == owner.get("order")
                             and s.order_id is not None and s.order_update_id >= owner["update"])
-                clear = ((passed or admitted or stopped and j.status.terminal)
+                clear = ((passed or admitted or replaced or stopped and j.status.terminal)
                          and math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > radius(s) + lease["radius"])
             elif lease["kind"] == "wait":
-                clear = (passed or (stopped and j.status.terminal))
+                clear = (passed or replaced or (stopped and j.status.terminal))
             elif lease["kind"] == "queue":
                 # 대기열 자리: 그 node 를 지나(다음 node 도달) 차체가 자리에서 벗어났거나, 작업이 끝나 멈췄다.
                 p = lease["pose"]
                 moved_on = (s.order_id == lease["order"] and s.last_node_sequence_id > lease["seq"]
                             and math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > lease["radius"])
-                clear = moved_on or (stopped and j.status.terminal)
+                clear = moved_on or replaced or (stopped and j.status.terminal)
             else:
                 if s.order_id == lease.get("order") and not lease.get("ack"):
                     lease["ack"] = True
