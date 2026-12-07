@@ -22,6 +22,8 @@ window.zoneEditor = (() => {
   const DOOR_OFFSET = 0.8;   // 서버 api/zones.py DOOR_NODE_OFFSET 과 같다
   const doorKeys = ['doorAx', 'doorAy', 'doorBx', 'doorBy'];
   const field = name => form.elements.namedItem(name);
+  // 자동문 대기열 자리: theta 가 있으면 직접 돌린 방향(없으면 앞 자리를 바라본다)
+  const queueCopy = p => ({x: p.x, y: p.y, ...(typeof p.theta === 'number' ? {theta: p.theta} : {})});
   const dimensionKeys = ['x', 'y', 'width', 'height', 'rotation'];
   const nodeKeys = ['nodeX', 'nodeY', 'nodeHeading'];
   const returnKeys = ['returnX', 'returnY', 'returnHeading'];
@@ -178,8 +180,8 @@ window.zoneEditor = (() => {
     doorNodes = zone?.door ? {a: {...zone.door.node_a}, b: {...zone.door.node_b}} : null;
     doorTouched = !!zone?.door;
     gates.forEach(g => { g.queue = g.queue || []; });
-    doorQueues = {a: (zone?.door?.queue_a || []).map(p => ({x: p.x, y: p.y})),
-                  b: (zone?.door?.queue_b || []).map(p => ({x: p.x, y: p.y}))};
+    doorQueues = {a: (zone?.door?.queue_a || []).map(queueCopy),
+                  b: (zone?.door?.queue_b || []).map(queueCopy)};
     renderGates();
     renderDoorQueues();
     field('name').value = station?.name || zone?.name || '';
@@ -257,7 +259,11 @@ window.zoneEditor = (() => {
       a.queue.forEach((q, k) => { if (q) g.queue[k] = place(q); });
     });
     for (const side of ['a', 'b'])
-      anchors.doorQueues[side].forEach((q, k) => { if (q) { const w = place(q); doorQueues[side][k] = {x: w.x, y: w.y}; } });
+      anchors.doorQueues[side].forEach((q, k) => {
+        if (!q) return;
+        const w = place(q), custom = typeof doorQueues[side][k]?.theta === 'number';
+        doorQueues[side][k] = {x: w.x, y: w.y, ...(custom ? {theta: w.theta} : {})};
+      });
     if (anchors.door && doorNodes) {
       const a = place(anchors.door.a), b = place(anchors.door.b);
       doorNodes = {a: {x: a.x, y: a.y}, b: {x: b.x, y: b.y}};
@@ -334,9 +340,14 @@ window.zoneEditor = (() => {
   }
   function moveDoor(e) {
     const w = bounded(world(mouse(e))), g = doorGesture;
+    if (g.aim) {   // 방향만 바꾼다 (커서가 자리에 거의 겹치면 무시)
+      const q = doorQueues[g.side][g.index], c = world(mouse(e));
+      if (Math.hypot(c.x - q.x, c.y - q.y) > view.meta.resolution) q.theta = Math.atan2(c.y - q.y, c.x - q.x);
+      return;
+    }
     const to = {x: w.x + g.off.x, y: w.y + g.off.y};
     if (g.index !== null) {   // 대기열 자리
-      doorQueues[g.side][g.index] = to;
+      doorQueues[g.side][g.index] = {...doorQueues[g.side][g.index], ...to};   // theta 는 유지
       if (anchors?.doorQueues) anchors.doorQueues[g.side][g.index] = null;   // 직접 옮긴 자리는 구역을 따라가지 않는다
       return;
     }
@@ -360,7 +371,9 @@ window.zoneEditor = (() => {
       const hit = doorAt(p);
       if (hit) {
         const w = world(p);
-        doorGesture = {side: hit.side, index: hit.index, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
+        // 대기열 자리는 Shift 를 누르고 끌면 위치는 그대로 두고 방향만 커서 쪽으로 돌린다.
+        const aimOnly = e.shiftKey && hit.index !== null;
+        doorGesture = {side: hit.side, index: hit.index, aim: aimOnly, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
                        old: {nodes: doorTouched ? structuredClone(doorNodes) : null, queues: structuredClone(doorQueues)}};
         canvas.setPointerCapture(e.pointerId);
         draw(); return true;
@@ -615,6 +628,17 @@ window.zoneEditor = (() => {
       row.append(el('span', `${label} 쪽 대기열 ${doorQueues[side].length ? doorQueues[side].length + '자리' : '없음'}`));
       doorQueues[side].forEach((q, k) => {
         const item = el('div', `${label} 줄 ${k + 2}: (${q.x.toFixed(2)}, ${q.y.toFixed(2)}) `);
+        const angle = el('input');
+        angle.type = 'number'; angle.step = '1'; angle.placeholder = '자동'; angle.title = '방향(°). 비우면 앞 자리를 바라봅니다. 맵에서는 Shift+드래그로도 돌릴 수 있습니다.';
+        angle.style.width = '5em';
+        if (typeof q.theta === 'number') angle.value = Number((q.theta * 180 / Math.PI).toFixed(1));
+        angle.addEventListener('input', () => {
+          const v = angle.value.trim();
+          if (v === '' || !Number.isFinite(Number(v))) delete doorQueues[side][k].theta;
+          else doorQueues[side][k].theta = wrap(Number(v) * Math.PI / 180);
+          draw();
+        });
+        item.append(' 방향 ', angle, '° ');
         item.append(button('삭제', () => { doorQueues[side].splice(k, 1); anchors?.doorQueues[side].splice(k, 1); renderDoorQueues(); draw(); }));
         row.append(item);
       });
@@ -685,7 +709,7 @@ window.zoneEditor = (() => {
             data.door_nodes = [{x: v[0], y: v[1]}, {x: v[2], y: v[3]}];
           }
           if (doorQueues.a.length || doorQueues.b.length)
-            data.door_queues = [doorQueues.a.map(q => ({x: q.x, y: q.y})), doorQueues.b.map(q => ({x: q.x, y: q.y}))];
+            data.door_queues = [doorQueues.a.map(queueCopy), doorQueues.b.map(queueCopy)];
         }
         if (data.type === 'occupancy') {
           if (!gates.length || gates.some(g => !g.wait || !g.exit)) throw new Error('방향별 대기 node와 출구 node를 선택하세요.');

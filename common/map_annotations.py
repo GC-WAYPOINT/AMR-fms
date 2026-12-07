@@ -169,11 +169,20 @@ class TrafficGate(BaseModel):
         return self
 
 
+class QueuePoint(Point):
+    """자동문 대기열 자리. theta 를 주면 그 방향(rad)을 쓰고, 없으면 앞 자리를 바라보게 정한다."""
+
+    theta: float | None = Field(default=None, allow_inf_nan=False)
+
+
 def queue_poses(points, head) -> list[Pose]:
-    """대기열 점들(대기 node 바로 뒤부터 줄 끝까지)의 자세. 각 자리는 앞 자리(마지막엔 head)를 바라본다."""
+    """대기열 점들(대기 node 바로 뒤부터 줄 끝까지)의 자세. 각 자리는 앞 자리(마지막엔 head)를 바라본다.
+
+    점에 theta 가 있으면(자동문 대기열 자리를 직접 돌린 경우) 그 방향을 쓴다."""
     poses, ahead = [], head
     for p in points:
-        poses.append(Pose(x=p.x, y=p.y, theta=math.atan2(ahead.y - p.y, ahead.x - p.x)))
+        theta = getattr(p, "theta", None)
+        poses.append(Pose(x=p.x, y=p.y, theta=math.atan2(ahead.y - p.y, ahead.x - p.x) if theta is None else theta))
         ahead = p
     return poses
 
@@ -193,9 +202,9 @@ class AutoDoor(BaseModel):
                          description="문 제어기 MQTT 토픽 id. 현장 사이에서도 겹치면 안 된다")
     node_a: Point
     node_b: Point
-    queue_a: list[Point] = Field(default_factory=list, max_length=16,
+    queue_a: list[QueuePoint] = Field(default_factory=list, max_length=16,
                                  description="A 쪽 대기열 (A 바로 뒤부터 줄 끝까지). A 에서 들어가는 로봇이 선다")
-    queue_b: list[Point] = Field(default_factory=list, max_length=16, description="B 쪽 대기열")
+    queue_b: list[QueuePoint] = Field(default_factory=list, max_length=16, description="B 쪽 대기열")
 
     @model_validator(mode="after")
     def _check_nodes(self) -> "AutoDoor":

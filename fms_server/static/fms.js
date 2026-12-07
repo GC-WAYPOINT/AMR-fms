@@ -755,7 +755,8 @@ const DOOR_COLORS={a:'#4fd1c5',b:'#f6ad55'};   // 문 A 쪽(청록)·B 쪽(주�
 // 대기열 자리 q 가 향하는 화면 각도: 줄의 앞 자리(없으면 진입점 head)쪽.
 function doorQueueAngles(points,head){
   let ahead=point(head);
-  return points.map(q=>{const p=point(q),a=Math.atan2(ahead.y-p.y,ahead.x-p.x);ahead=p;return a;});
+  // theta 가 저장돼 있으면(직접 돌린 자리) 그 방향, 없으면 앞 자리 쪽
+  return points.map(q=>{const p=point(q),a=typeof q.theta==='number'?q.theta:Math.atan2(ahead.y-p.y,ahead.x-p.x);ahead=p;return a;});
 }
 function drawDoorMarker(p,ang,color,selected=false){
   const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(DOOR_MARKER_HALF_ANGLE);

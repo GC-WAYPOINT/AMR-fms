@@ -168,6 +168,20 @@ def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
     assert entered == [first, *rest]
 
 
+def test_autodoor_queue_point_theta_is_stored_and_overrides_default_heading(env):
+    body = dict(base_version=env['version'], name='문', type='autodoor', x=7, y=4, width=2, height=2,
+                door_queues=[[dict(x=5.2, y=5, theta=1.5), dict(x=4.2, y=5)], []])   # 첫 자리만 직접 돌린 방향
+    r = env['client'].post(BASE + '/zones', json=body)
+    assert r.status_code == 200, r.text
+    door = env['registry'].map_store('hq').load_annotations('f1').zone_by_id(r.json()['zone_id']).door
+    assert [q.theta for q in door.queue_a] == [1.5, None]
+    poses = door.gates()[0].queue
+    assert poses[0].theta == 1.5                                  # 지정한 방향
+    assert abs(poses[1].theta) < 1e-9                             # 지정 안 한 자리는 앞 자리(+x 쪽)를 바라본다
+    body['door_queues'][0][0]['theta'] = 'nan'
+    assert env['client'].post(BASE + '/zones', json=body).status_code == 422
+
+
 def test_autodoor_queue_lines_up_behind_entry_node(env):
     body = dict(base_version=env['version'], name='문', type='autodoor', x=7, y=4, width=2, height=2,
                 door_queues=[[dict(x=5.2, y=5), dict(x=4.2, y=5)], []])   # 진입점 A (6.2,5) 뒤로 두 자리

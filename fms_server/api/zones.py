@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import math
 
-from common.map_annotations import (AutoDoor, TrafficGate, Zone, ZoneType, rectangle_frame, rectangle_polygon,
+from common.map_annotations import (AutoDoor, QueuePoint, TrafficGate, Zone, ZoneType, rectangle_frame, rectangle_polygon,
                                     rectangles_overlap)
 from common.schemas import Point
 from fms_server.mapkit.store import MapStoreError, MapVersionConflict, ZoneNotFound
@@ -33,7 +33,7 @@ class RectangleZoneRequest(BaseModel):
     # 자동문(type=autodoor) 전용. 점유 존 + door 로 저장한다 (로봇은 일반 점유 존으로 본다).
     door_id: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_-]+$', max_length=64)  # 없으면 zone_id
     door_nodes: list[Point] | None = Field(default=None, min_length=2, max_length=2)       # [A, B]. 없으면 문 양쪽 기본 위치
-    door_queues: list[list[Point]] | None = Field(default=None, min_length=2, max_length=2)  # [A 쪽, B 쪽] 대기열
+    door_queues: list[list[QueuePoint]] | None = Field(default=None, min_length=2, max_length=2)  # [A 쪽, B 쪽] 대기열
 
     @model_validator(mode='after')
     def validate_zone(self):
