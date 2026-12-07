@@ -102,7 +102,7 @@ window.pointEditor = (()=>{
     const p=screen(e);
     if(kind==='dock'&&pose){   // 진입 노드 마름모를 잡으면 그것만 옮긴다
       const a=point(curApproach());
-      if(Math.hypot(p.x-a.x,p.y-a.y)<=14){
+      if(Math.hypot(p.x-a.x,p.y-a.y)<=14*iconScale(14)){
         gesture={approach:true,old:approach?{...approach}:null};
         canvas.setPointerCapture(e.pointerId);sync();draw();return true;
       }
@@ -139,10 +139,11 @@ window.pointEditor = (()=>{
       drawApproachMarker(p,point(curApproach()),color,!!approach,'진입 노드');
       text(input('name').value.trim()||'새 위치',p.x+18,p.y-17,color);return;
     }
+    const k=iconScale(18);ctx.scale(k,k);ctx.lineWidth=2/k;
     ctx.beginPath();ctx.arc(0,0,9,0,Math.PI*2);ctx.fill();ctx.stroke();
     ctx.setLineDash([5,4]);ctx.beginPath();ctx.moveTo(12,0);ctx.lineTo(65,0);ctx.stroke();ctx.setLineDash([]);
     ctx.beginPath();ctx.moveTo(65,0);ctx.lineTo(55,-6);ctx.lineTo(55,6);ctx.closePath();ctx.fillStyle=color;ctx.fill();
-    ctx.restore();text(input('name').value.trim()||'새 위치',p.x+15,p.y-17,color);
+    ctx.restore();text(input('name').value.trim()||'새 위치',p.x+15*k,p.y-17*k,color);
   }
   for(const key of ['x','y','heading'])input(key).addEventListener('input',()=>{
     if(!pose||busy)return;

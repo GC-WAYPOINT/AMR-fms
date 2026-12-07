@@ -760,6 +760,10 @@ function fit() {
 // 충전 도킹 스테이션 아이콘: 벽에 붙는 납작한 직사각형. 로봇이 들어오는 쪽 면이 충전 단자(접점 두 개와 번개 표시)다.
 // theta 는 도킹 완료 자세의 방향, side 는 단자 쪽 (+1 이면 진행 방향 앞, -1 이면 뒤). 중심(0,0) 기준이라 호출자가 translate 해 둔다.
 const CHARGER_ICON={length:28,thickness:9,contact:3};
+// 확대해도 아이콘이 맵 픽셀 MIN_ICON_MAP_PX 칸보다 작아 보이지 않게 하는 배율. extent 는 아이콘의 기본 크기(화면 px).
+// view.scale 은 맵 픽셀 하나의 화면 크기라서, 줌인하면 아이콘이 최소 3칸 크기로 같이 커진다.
+const MIN_ICON_MAP_PX=3;
+const iconScale=extent=>Math.max(1,MIN_ICON_MAP_PX*view.scale/extent);
 // 단자 면은 로봇이 들어오는 쪽: BACKWARD 진입이면 진행 방향 앞(+1), 아니면(없을 때 포함) 뒤(-1).
 function chargerTerminalSide(l){
   const d=(app.dockStations||[]).find(x=>x.name===l.name);
@@ -769,24 +773,25 @@ function chargerTerminalSide(l){
 function drawApproachMarker(p,q,color,custom,label){
   ctx.save();ctx.strokeStyle=color;ctx.lineWidth=1.2;ctx.setLineDash([3,3]);
   ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();ctx.setLineDash(custom?[]:[3,3]);
-  ctx.translate(q.x,q.y);ctx.rotate(Math.PI/4);ctx.fillStyle='#152334';ctx.lineWidth=1.8;
+  const k=iconScale(14);
+  ctx.translate(q.x,q.y);ctx.rotate(Math.PI/4);ctx.scale(k,k);ctx.fillStyle='#152334';ctx.lineWidth=1.8/k;
   ctx.fillRect(-5,-5,10,10);ctx.strokeRect(-5,-5,10,10);ctx.restore();
-  if(label)text(label,q.x+9,q.y-9,color);
+  if(label)text(label,q.x+9*k,q.y-9*k,color);
 }
 async function refreshDockStations(){
   app.dockStations=app.map?await request(`${mapURL()}/docking-stations`).catch(()=>[]):[];
 }
 function drawChargerIcon(color,theta,side,selected=false){
-  const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2;
-  ctx.save();ctx.rotate(theta||0);
-  ctx.lineWidth=selected?3:2;ctx.strokeStyle=color;ctx.fillStyle='#152334';
+  const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2,k=iconScale(L);
+  ctx.save();ctx.rotate(theta||0);ctx.scale(k,k);
+  ctx.lineWidth=(selected?3:2)/k;ctx.strokeStyle=color;ctx.fillStyle='#152334';
   ctx.beginPath();ctx.rect(-h,-L/2,T,L);ctx.fill();ctx.stroke();       // 본체
   ctx.fillStyle=color;
   ctx.fillRect(side>0?h-2.5:-h,-L/2+1,2.5,L-2);                          // 단자 면의 띠
   for(const y of [-L/4,L/4])ctx.fillRect(side>0?h:-h-C,y-1.5,C,3);       // 튀어나온 접점
   ctx.beginPath();                                                        // 번개 (본체 가운데)
   ctx.moveTo(-side*1.5,-4);ctx.lineTo(side*-0.5,0);ctx.lineTo(side*1.5,0);ctx.lineTo(-side*1.5,4);
-  ctx.lineWidth=1.4;ctx.stroke();
+  ctx.lineWidth=1.4/k;ctx.stroke();
   ctx.restore();
 }
 // 자동문 표식(진입점·대기열 자리): 꼭지각 36° 이등변 삼각형(너무 뾰족하면 클릭하기 어렵다). 뾰족한 꼭짓점이 좌표(p)에 놓이고,
@@ -802,9 +807,10 @@ function doorQueueAngles(points,head){
 }
 function drawDoorMarker(p,ang,color,selected=false){
   const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(DOOR_MARKER_HALF_ANGLE);
-  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(ang);
+  const k=iconScale(h);
+  ctx.save();ctx.translate(p.x,p.y);ctx.rotate(ang);ctx.scale(k,k);
   ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(-h,-half);ctx.lineTo(-h,half);ctx.closePath();
-  ctx.fillStyle=color+(selected?'ff':'aa');ctx.strokeStyle=color;ctx.lineWidth=selected?2.5:1.5;
+  ctx.fillStyle=color+(selected?'ff':'aa');ctx.strokeStyle=color;ctx.lineWidth=(selected?2.5:1.5)/k;
   ctx.fill();ctx.stroke();ctx.restore();
 }
 
@@ -922,20 +928,20 @@ function draw() {
         const pa=point(z.door.node_a),pb=point(z.door.node_b),toB=Math.atan2(pb.y-pa.y,pb.x-pa.x);
         for(const [p,ang,title,c] of [[pa,toB,'문 A',DOOR_COLORS.a],[pb,toB+Math.PI,'문 B',DOOR_COLORS.b]]){
           drawDoorMarker(p,ang,c);
-          if(view.layers.labels)text(title,p.x+9,p.y-9,c);
+          if(view.layers.labels)text(title,p.x+9*iconScale(DOOR_MARKER_HEIGHT),p.y-9*iconScale(DOOR_MARKER_HEIGHT),c);
         }
         // 대기열 자리 (진입점 바로 뒤부터 줄 끝까지). 앞 로봇 쪽을 향한다.
         for(const [side,head] of [['a',z.door.node_a],['b',z.door.node_b]]){
           const q=z.door['queue_'+side]||[],angs=doorQueueAngles(q,head),c=DOOR_COLORS[side];
           q.forEach((pose,k)=>{
             const p=point(pose);drawDoorMarker(p,angs[k],c);
-            if(view.layers.labels)text(`${side.toUpperCase()} 줄 ${k+2}`,p.x+9,p.y-9,c);
+            if(view.layers.labels)text(`${side.toUpperCase()} 줄 ${k+2}`,p.x+9*iconScale(DOOR_MARKER_HEIGHT),p.y-9*iconScale(DOOR_MARKER_HEIGHT),c);
           });
         }
         if(view.layers.labels&&traffic?.door?.door)text(`문 ${traffic.door.door}`,pts[0].x+6,pts[0].y+46,color);
       }else for(const g of z.gates||[])for(const [pose,title] of [[g.wait,'대기'],[g.exit,'출구']]){
-        const p=point(pose);ctx.beginPath();ctx.arc(p.x,p.y,5,0,Math.PI*2);ctx.stroke();
-        if(view.layers.labels)text(title,p.x+7,p.y-7,color);
+        const p=point(pose),gk=iconScale(10);ctx.beginPath();ctx.arc(p.x,p.y,5*gk,0,Math.PI*2);ctx.stroke();
+        if(view.layers.labels)text(title,p.x+7*gk,p.y-7*gk,color);
       }
       if(traffic&&traffic.status!=='free')text(traffic.status==='blocked'?'확인 필요':`${traffic.status==='occupied'?'점유':'예약'} ${traffic.owner||''}`,pts[0].x+6,pts[0].y+32,color);
     }
@@ -965,11 +971,12 @@ function draw() {
     if(!(dock?view.layers.docks:view.layers.locations))continue;
     const p=point(l.pose),selected=app.selection?.key===`location:${l.source}:${l.name}`;
     const color=l.type==='charger'?'#77d8c3':l.type==='parking'?'#b3a1ed':l.type==='pickup'?'#f0a35e':l.type==='tray_return'?'#5ec8f0':l.type==='storage'?'#a3c46b':l.type==='buffer'?'#c49a6b':'#e2bd79';
+    const ik=iconScale(l.type==='charger'?CHARGER_ICON.length:dock?16:14),k=l.type==='charger'?1:ik;   // 충전기 아이콘은 스스로 배율을 적용한다
     ctx.save();
-    ctx.translate(p.x,p.y);
+    ctx.translate(p.x,p.y);ctx.scale(k,k);
     ctx.strokeStyle=color;
     ctx.fillStyle='#152334';
-    ctx.lineWidth=selected?3:2;
+    ctx.lineWidth=(selected?3:2)/k;
     if(l.type==='charger'){
       // 단자는 진입 노드 쪽 면. 진입 노드가 없으면 FORWARD 진입(뒤쪽에서 들어옴)으로 본다.
       drawChargerIcon(color,l.pose.theta||0,chargerTerminalSide(l),selected);
@@ -999,9 +1006,9 @@ function draw() {
     }
     ctx.restore();
     const mark=l.type==='pickup'?'⇲ ':l.type==='tray_return'?'⇱ ':'';
-    if(view.layers.labels&&(dock||mark||view.scale/view.meta.resolution>16||selected))text(mark+l.name,p.x+13,l.type==='tray_return'?p.y+24:p.y-12,color);
+    if(view.layers.labels&&(dock||mark||view.scale/view.meta.resolution>16||selected))text(mark+l.name,p.x+13*ik,l.type==='tray_return'?p.y+24*ik:p.y-12*ik,color);
     view.hits.push({
-      kind:'location',data:l,x:p.x,y:p.y,r:15
+      kind:'location',data:l,x:p.x,y:p.y,r:15*ik
     });
   }
   if(view.layers.docks){   // 충전기 자체 노드: 진입 노드
