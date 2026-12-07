@@ -13,6 +13,7 @@ window.zoneEditor = (() => {
   let pickup = false, node = null, ret = null, step = 'zone', nodeGesture = null;
   let gates = [];
   // 자동문: 진입점 A·B. 사용자가 고치기 전(doorTouched=false)에는 구역 모양에서 기본 위치를 계산해 보여 준다.
+  let gateGesture = null;   // 노드 있는 점유구역에서 끌고 있는 표식 {gate, key: 'wait'|'exit'|'queue', index, off, old}
   let doorNodes = null, doorTouched = false, doorGesture = null;   // doorGesture: 끌고 있는 표식 {side, index(null=진입점, 숫자=대기열 자리), off}
   // 구역 복사: 원본 구역 기준 node 의 상대 위치. 복사본을 옮기거나 돌리면 node 가 따라간다 (null 이면 고정).
   let anchors = null;
@@ -117,7 +118,7 @@ window.zoneEditor = (() => {
       ? '구역에 로봇이 있으면 다음 로봇은 경계 밖에서 기다립니다. 대기 위치는 작업마다 자동으로 정합니다.'
       : occupancy()
       ? (oneway() ? '대기 node 에서 출구 node 방향으로만, 한 대씩 통과합니다. 반대 방향 진입로는 만들지 않습니다. 저장하면 새 맵 버전을 로봇에 전달합니다.'
-        : '한 대씩 통과합니다. 대기·출구는 차체 여유를 두고 배치하세요. 저장하면 새 맵 버전을 로봇에 전달합니다.')
+        : '한 대씩 통과합니다. 진입 방향을 추가하면 구역 양쪽 밖에 대기·출구 node 가 놓이고, 맵의 삼각형을 끌거나 좌표 칸으로 옮깁니다. 대기·출구는 차체 여유를 두고 배치하세요. 저장하면 새 맵 버전을 로봇에 전달합니다.')
       : field('type').value === 'slow' ? '구역 안에서 로봇이 이 속도 이하로 달립니다. 주행을 막지는 않습니다. 감속을 지원하는 로봇 클라이언트가 필요합니다.'
       : field('type').value === 'work' ? '지나가는 경로는 이 구역을 피합니다. 목적지나 출발 위치가 구역 안일 때만 들어갑니다. 작업 전용 구역을 지원하는 로봇 클라이언트가 필요합니다.'
       : '저장하면 새 맵 버전을 활성화하고 로봇에 전달합니다. 엘리베이터 구역은 위치 표시용입니다.';
@@ -362,6 +363,48 @@ window.zoneEditor = (() => {
     field(k[0]).value = Number(to.x.toFixed(3));
     field(k[1]).value = Number(to.y.toFixed(3));
   }
+  // 새 진입 방향: 구역의 긴 변 방향으로 양쪽 경계 밖(0.8 m)에 대기·출구 node 를 기본 배치한다. 방향이 늘 때마다 반대로 놓는다.
+  // 마우스로 끌거나 좌표 칸으로 고친다. 구역을 아직 안 그렸으면 비워 둔다.
+  function newGate() {
+    const g = {gate_id: `gate-${Date.now()}-${Math.random().toString(16).slice(2)}`, wait: null, exit: null, queue: []};
+    if (!rect) return g;
+    const long = rect.width >= rect.height, sign = gates.length % 2 ? -1 : 1;
+    const d = (long ? rect.width : rect.height) / 2 + DOOR_OFFSET;
+    const wait = geometry.world(long ? {x: -sign * d, y: 0} : {x: 0, y: -sign * d}, rect);
+    const exit = geometry.world(long ? {x: sign * d, y: 0} : {x: 0, y: sign * d}, rect);
+    const theta = Math.atan2(exit.y - wait.y, exit.x - wait.x), r3 = n => Number(n.toFixed(3));
+    g.wait = {x: r3(wait.x), y: r3(wait.y), theta, clicked: true};
+    g.exit = {x: r3(exit.x), y: r3(exit.y), theta, clicked: true};
+    return g;
+  }
+  // 대기·출구 node 와 대기열 자리 삼각형 위인지 판정한다 (자동문 표식과 같은 기준)
+  function gateAt(p) {
+    const items = [];
+    gates.forEach((g, gate) => {
+      for (const key of ['wait', 'exit']) if (g[key]) items.push({gate, key, index: null, pose: g[key], ang: g[key].theta || 0});
+      if (g.wait) queuePoses(g.queue, g.wait).forEach((q, index) => items.push({gate, key: 'queue', index, pose: g.queue[index], ang: q.theta}));
+    });
+    let best = null;
+    for (const it of items) {
+      const q = point(it.pose);
+      const body = {x: q.x - Math.cos(it.ang) * DOOR_MARKER_HEIGHT * 0.65, y: q.y - Math.sin(it.ang) * DOOR_MARKER_HEIGHT * 0.65};
+      const d = Math.min(Math.hypot(p.x - q.x, p.y - q.y), Math.hypot(p.x - body.x, p.y - body.y));
+      if (d <= 16 * iconScale(DOOR_MARKER_HEIGHT) && (!best || d < best.d)) best = {...it, d};
+    }
+    return best;
+  }
+  function moveGate(e) {
+    const g = gateGesture, w = bounded(world(mouse(e))), gate = gates[g.gate];
+    const to = {x: Number((w.x + g.off.x).toFixed(3)), y: Number((w.y + g.off.y).toFixed(3))};
+    if (g.key === 'queue') {
+      gate.queue[g.index] = {...gate.queue[g.index], ...to};
+      if (anchors?.gates[g.gate]) anchors.gates[g.gate].queue[g.index] = null;   // 직접 옮긴 자리는 구역을 따라가지 않는다
+    } else {
+      gate[g.key] = {...gate[g.key], ...to, clicked: true};   // clicked: 방향을 대기 -> 출구로 맞춘다
+      if (anchors?.gates[g.gate]) anchors.gates[g.gate][g.key] = null;
+      aim(gate);
+    }
+  }
   function pointerDown(e) {
     if (!active) return false;
     if (busy) return true;
@@ -375,6 +418,16 @@ window.zoneEditor = (() => {
         const aimOnly = e.shiftKey && hit.index !== null;
         doorGesture = {side: hit.side, index: hit.index, aim: aimOnly, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
                        old: {nodes: doorTouched ? structuredClone(doorNodes) : null, queues: structuredClone(doorQueues)}};
+        canvas.setPointerCapture(e.pointerId);
+        draw(); return true;
+      }
+    }
+    if (occupancy() && !pickup) {
+      const hit = gateAt(p);
+      if (hit) {
+        const w = world(p);
+        gateGesture = {gate: hit.gate, key: hit.key, index: hit.index, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
+                       old: structuredClone(gates)};
         canvas.setPointerCapture(e.pointerId);
         draw(); return true;
       }
@@ -404,6 +457,7 @@ window.zoneEditor = (() => {
     if (!active) return false;
     if (busy) return true;
     if (doorGesture) { moveDoor(e); draw(); return true; }
+    if (gateGesture) { moveGate(e); draw(); return true; }
     if (nodeGesture) {
       const p = mouse(e), dx = p.x - nodeGesture.screen.x, dy = p.y - nodeGesture.screen.y;
       if (Math.hypot(dx, dy) > 6) editing().theta = Math.atan2(dy, dx);
@@ -436,6 +490,12 @@ window.zoneEditor = (() => {
       renderDoorQueues();   // 대기열 좌표 표시 갱신
       draw(); return true;
     }
+    if (gateGesture) {
+      moveGate(e); gateGesture = null;
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      renderGates();   // 좌표 칸 갱신
+      draw(); return true;
+    }
     if (nodeGesture) {
       pointerMove(e);
       nodeGesture = null;
@@ -465,6 +525,7 @@ window.zoneEditor = (() => {
       doorKeys.forEach((k, i) => { field(k).value = n ? Number([n.a.x, n.a.y, n.b.x, n.b.y][i].toFixed(3)) : ''; });
       draw(); return;
     }
+    if (gateGesture) { gates = gateGesture.old; gateGesture = null; renderGates(); draw(); return; }
     if (nodeGesture) { setEditing(nodeGesture.old); nodeGesture = null; sync(); draw(); return; }
     if (!gesture) return;
     rect=gesture.rect; gesture=null; follow(); sync(); draw();
@@ -528,10 +589,16 @@ window.zoneEditor = (() => {
         }
       }
     } else if (occupancy()) {
-      gates.forEach((g,i) => {
-        drawNode(g.wait, color, `대기 ${i+1}`, false);
-        drawNode(g.exit, '#e2bd79', `출구 ${i+1}`, false);
-        if (g.wait) queuePoses(g.queue, g.wait).forEach((q, k) => drawNode(q, color, `대기 ${i+1}-줄 ${k + 2}`, false));
+      // 대기·출구 node 와 대기열 자리는 삼각형 표식(뾰족한 끝 = 좌표, 향하는 방향)이고 마우스로 끌어 옮긴다.
+      const label = (pose, title, c) => { const p = point(pose); text(title, p.x + 9 * iconScale(DOOR_MARKER_HEIGHT), p.y - 9 * iconScale(DOOR_MARKER_HEIGHT), c); };
+      gates.forEach((g, i) => {
+        const on = key => gateGesture?.gate === i && gateGesture.key === key;
+        if (g.wait) { drawDoorMarker(point(g.wait), g.wait.theta || 0, GATE_COLORS.wait, on('wait')); label(g.wait, `대기 ${i + 1}`, GATE_COLORS.wait); }
+        if (g.exit) { drawDoorMarker(point(g.exit), g.exit.theta || 0, GATE_COLORS.exit, on('exit')); label(g.exit, `출구 ${i + 1}`, GATE_COLORS.exit); }
+        if (g.wait) queuePoses(g.queue, g.wait).forEach((q, k) => {
+          drawDoorMarker(point(q), q.theta, GATE_COLORS.wait, on('queue') && gateGesture.index === k);
+          label(q, `대기 ${i + 1}-줄 ${k + 2}`, GATE_COLORS.wait);
+        });
       });
     }
   }
@@ -596,16 +663,45 @@ window.zoneEditor = (() => {
         choices.forEach((c,i) => select.append(new Option(c.name, String(i))));
         select.onchange = () => { if (select.value !== 'saved' && anchors?.gates[index]) anchors.gates[index][key] = null;
           gate[key] = select.value === 'saved' ? gate[key]
-          : select.value === '' ? null : {...choices[Number(select.value)].pose}; aim(gate); draw(); };
+          : select.value === '' ? null : {...choices[Number(select.value)].pose}; aim(gate); renderGates(); draw(); };
         const picking = placing?.gate === index && placing.key === key;
-        labelNode.append(select); row.append(labelNode,
+        labelNode.append(select); row.append(labelNode);
+        // 좌표 칸: 맵에서 삼각형을 끌어도 같은 값이 바뀐다. 둘 다 숫자일 때만 반영한다.
+        const xy = ['x', 'y'].map(axis => {
+          const input = el('input');
+          input.type = 'number'; input.step = '0.01'; input.style.width = '6.5em'; input.title = `${title} ${axis.toUpperCase()} 좌표 (m)`;
+          if (gate[key]) input.value = Number(gate[key][axis].toFixed(3));
+          return input;
+        });
+        const applyXY = () => {
+          const x = Number(xy[0].value), y = Number(xy[1].value);
+          if (xy.some(i => i.value === '') || !Number.isFinite(x) || !Number.isFinite(y) || !inBounds({x, y})) return;
+          if (anchors?.gates[index]) anchors.gates[index][key] = null;
+          gate[key] = {...(gate[key] || {theta: 0}), x, y, clicked: true};
+          aim(gate); draw();
+        };
+        xy.forEach(i => i.addEventListener('input', applyXY));
+        row.append(' X ', xy[0], ' Y ', xy[1], ' ',
           button(picking ? '찍기 취소' : `${title} 맵에서 찍기`, () => togglePlacing({gate: index, key})));
       }
       const queueBox = el('div');
       queueBox.className = 'queue-list';
       queueBox.append(el('span', `대기열 ${gate.queue.length ? gate.queue.length + '자리 (대기 node 뒤)' : '없음'}`));
       gate.queue.forEach((q, k) => {
-        const item = el('div', `줄 ${k + 2}: (${q.x.toFixed(2)}, ${q.y.toFixed(2)}) `);
+        const item = el('div', `줄 ${k + 2}: X `);
+        const qxy = ['x', 'y'].map(axis => {
+          const input = el('input');
+          input.type = 'number'; input.step = '0.01'; input.style.width = '6.5em'; input.value = Number(q[axis].toFixed(3));
+          return input;
+        });
+        const applyQ = () => {
+          const x = Number(qxy[0].value), y = Number(qxy[1].value);
+          if (qxy.some(i => i.value === '') || !Number.isFinite(x) || !Number.isFinite(y) || !inBounds({x, y})) return;
+          if (anchors?.gates[index]) anchors.gates[index].queue[k] = null;
+          gate.queue[k] = {...gate.queue[k], x, y}; draw();
+        };
+        qxy.forEach(i => i.addEventListener('input', applyQ));
+        item.append(qxy[0], ' Y ', qxy[1], ' ');
         item.append(button('삭제', () => { gate.queue.splice(k, 1); anchors?.gates[index]?.queue.splice(k, 1); renderGates(); draw(); }));
         queueBox.append(item);
       });
@@ -659,13 +755,15 @@ window.zoneEditor = (() => {
     draw();
   }));
   $('#addTrafficGate').onclick = () => {
-    gates.push({gate_id:`gate-${Date.now()}-${Math.random().toString(16).slice(2)}`,wait:null,exit:null,queue:[]});
-    anchors?.gates.push(null); renderGates();
+    gates.push(newGate());
+    anchors?.gates.push(null); renderGates(); draw();
   };
   field('type').addEventListener('change',()=>{
     if (oneway()) {   // 진입 방향을 하나로 맞춘다
-      if (!gates.length) gates.push({gate_id:`gate-${Date.now()}-${Math.random().toString(16).slice(2)}`,wait:null,exit:null,queue:[]});
+      if (!gates.length) gates.push(newGate());
       gates.length = 1; renderGates();
+    } else if (field('type').value === 'occupancy' && !gates.length && rect) {   // 노드 있는 점유구역으로 바꾸면 기본 진입 방향을 하나 놓는다
+      gates.push(newGate()); anchors?.gates.push(null); renderGates();
     }
     sync(); draw();
   });

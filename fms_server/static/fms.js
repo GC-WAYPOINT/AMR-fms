@@ -801,6 +801,7 @@ function drawChargerIcon(color,theta,side,selected=false){
 // 몸통은 ang(향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
 const DOOR_MARKER_HEIGHT=22;   // 화면 px, 꼭짓점에서 밑변까지
 const DOOR_MARKER_HALF_ANGLE=18*Math.PI/180;   // 꼭지각의 절반 (밑변 반폭 = 높이·tan)
+const GATE_COLORS={wait:'#4fd1c5',exit:'#e2bd79'};   // 노드 있는 점유구역의 대기(청록)·출구(황색) node
 const DOOR_COLORS={a:'#4fd1c5',b:'#f6ad55'};   // 문 A 쪽(청록)·B 쪽(주황). 진입점과 그 쪽 대기열이 같은 색
 // 대기열 자리 q 가 향하는 화면 각도: 줄의 앞 자리(없으면 진입점 head)쪽.
 function doorQueueAngles(points,head){
@@ -942,9 +943,18 @@ function draw() {
           });
         }
         if(view.layers.labels&&traffic?.door?.door)text(`문 ${traffic.door.door}`,pts[0].x+6,pts[0].y+46,color);
-      }else for(const g of z.gates||[])for(const [pose,title] of [[g.wait,'대기'],[g.exit,'출구']]){
-        const p=point(pose),gk=iconScale(10);ctx.beginPath();ctx.arc(p.x,p.y,5*gk,0,Math.PI*2);ctx.stroke();
-        if(view.layers.labels)text(title,p.x+7*gk,p.y-7*gk,color);
+      }else for(const g of z.gates||[]){
+        // 노드 있는 점유구역: 대기·출구 node 와 대기열 자리를 자동문처럼 삼각형으로 그린다 (뾰족한 끝 = 좌표, 향하는 방향).
+        const gk=9*iconScale(DOOR_MARKER_HEIGHT);
+        for(const [pose,title,c] of [[g.wait,'대기',GATE_COLORS.wait],[g.exit,'출구',GATE_COLORS.exit]]){
+          const p=point(pose);drawDoorMarker(p,pose.theta||0,c);
+          if(view.layers.labels)text(title,p.x+gk,p.y-gk,c);
+        }
+        const q=g.queue||[],angs=doorQueueAngles(q,g.wait);
+        q.forEach((pose,k)=>{
+          const p=point(pose);drawDoorMarker(p,angs[k],GATE_COLORS.wait);
+          if(view.layers.labels)text(`대기 줄 ${k+2}`,p.x+gk,p.y-gk,GATE_COLORS.wait);
+        });
       }
       if(traffic&&traffic.status!=='free')text(traffic.status==='blocked'?'확인 필요':`${traffic.status==='occupied'?'점유':'예약'} ${traffic.owner||''}`,pts[0].x+6,pts[0].y+32,color);
     }
