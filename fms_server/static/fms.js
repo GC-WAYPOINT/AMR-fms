@@ -749,7 +749,7 @@ function fit() {
 }
 // 자동문 진입점 표식: 내각 80°·80°·20° 이등변 삼각형. 뾰족한 꼭짓점(20°)이 진입점 좌표(p)에 놓이고,
 // 몸통은 ang(문 쪽을 향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
-const DOOR_MARKER_HEIGHT=26;   // 화면 px, 꼭짓점에서 밑변까지
+const DOOR_MARKER_HEIGHT=18;   // 화면 px, 꼭짓점에서 밑변까지
 function drawDoorMarker(p,ang,color,selected=false){
   const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(10*Math.PI/180);   // 꼭지각 20° → 밑변 반폭 = h·tan10°
   ctx.save();ctx.translate(p.x,p.y);ctx.rotate(ang);

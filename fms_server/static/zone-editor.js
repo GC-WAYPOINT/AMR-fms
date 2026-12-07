@@ -493,8 +493,10 @@ window.zoneEditor = (() => {
           drawDoorMarker(q, ang, c, doorGesture?.side === side);
           text(label, q.x + 13, q.y - 13, c);
         }
-        queuePoses(doorQueues.a, n.a).forEach((q, k) => drawNode(q, color, `A 줄 ${k + 2}`, false));
-        queuePoses(doorQueues.b, n.b).forEach((q, k) => drawNode(q, '#e2bd79', `B 줄 ${k + 2}`, false));
+        // 대기열 자리도 같은 삼각형 표식. 꼭짓점이 자리 좌표, 방향은 줄이 향하는 쪽(theta).
+        const marker = (q, c, label) => { const p = point(q); drawDoorMarker(p, q.theta, c); text(label, p.x + 11, p.y - 11, c); };
+        queuePoses(doorQueues.a, n.a).forEach((q, k) => marker(q, color, `A 줄 ${k + 2}`));
+        queuePoses(doorQueues.b, n.b).forEach((q, k) => marker(q, '#e2bd79', `B 줄 ${k + 2}`));
       }
     } else if (occupancy()) {
       gates.forEach((g,i) => {
