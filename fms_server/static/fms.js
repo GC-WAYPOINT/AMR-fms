@@ -747,11 +747,18 @@ function fit() {
   view.ty=(view.h-view.image.height*view.scale)/2;
   draw();
 }
-// 자동문 진입점 표식: 내각 80°·80°·20° 이등변 삼각형. 뾰족한 꼭짓점(20°)이 진입점 좌표(p)에 놓이고,
-// 몸통은 ang(문 쪽을 향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
-const DOOR_MARKER_HEIGHT=18;   // 화면 px, 꼭짓점에서 밑변까지
+// 자동문 표식(진입점·대기열 자리): 꼭지각 20° 이등변 삼각형을 가로로 30% 좁힌 모양. 뾰족한 꼭짓점이 좌표(p)에 놓이고,
+// 몸통은 ang(향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
+const DOOR_MARKER_HEIGHT=26;   // 화면 px, 꼭짓점에서 밑변까지
+const DOOR_MARKER_WIDTH=0.7;   // 80·80·20 삼각형 밑변 대비 너비 비율
+const DOOR_COLORS={a:'#4fd1c5',b:'#f6ad55'};   // 문 A 쪽(청록)·B 쪽(주황). 진입점과 그 쪽 대기열이 같은 색
+// 대기열 자리 q 가 향하는 화면 각도: 줄의 앞 자리(없으면 진입점 head)쪽.
+function doorQueueAngles(points,head){
+  let ahead=point(head);
+  return points.map(q=>{const p=point(q),a=Math.atan2(ahead.y-p.y,ahead.x-p.x);ahead=p;return a;});
+}
 function drawDoorMarker(p,ang,color,selected=false){
-  const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(10*Math.PI/180);   // 꼭지각 20° → 밑변 반폭 = h·tan10°
+  const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(10*Math.PI/180)*DOOR_MARKER_WIDTH;
   ctx.save();ctx.translate(p.x,p.y);ctx.rotate(ang);
   ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(-h,-half);ctx.lineTo(-h,half);ctx.closePath();
   ctx.fillStyle=color+(selected?'ff':'aa');ctx.strokeStyle=color;ctx.lineWidth=selected?2.5:1.5;
@@ -870,9 +877,17 @@ function draw() {
       if(z.door){
         // 자동문: 양쪽 진입점만 그린다 (방향별 대기·출구는 이 둘에서 파생)
         const pa=point(z.door.node_a),pb=point(z.door.node_b),toB=Math.atan2(pb.y-pa.y,pb.x-pa.x);
-        for(const [p,ang,title] of [[pa,toB,'문 A'],[pb,toB+Math.PI,'문 B']]){
-          drawDoorMarker(p,ang,color);
-          if(view.layers.labels)text(title,p.x+9,p.y-9,color);
+        for(const [p,ang,title,c] of [[pa,toB,'문 A',DOOR_COLORS.a],[pb,toB+Math.PI,'문 B',DOOR_COLORS.b]]){
+          drawDoorMarker(p,ang,c);
+          if(view.layers.labels)text(title,p.x+9,p.y-9,c);
+        }
+        // 대기열 자리 (진입점 바로 뒤부터 줄 끝까지). 앞 로봇 쪽을 향한다.
+        for(const [side,head] of [['a',z.door.node_a],['b',z.door.node_b]]){
+          const q=z.door['queue_'+side]||[],angs=doorQueueAngles(q,head),c=DOOR_COLORS[side];
+          q.forEach((pose,k)=>{
+            const p=point(pose);drawDoorMarker(p,angs[k],c);
+            if(view.layers.labels)text(`${side.toUpperCase()} 줄 ${k+2}`,p.x+9,p.y-9,c);
+          });
         }
         if(view.layers.labels&&traffic?.door?.door)text(`문 ${traffic.door.door}`,pts[0].x+6,pts[0].y+46,color);
       }else for(const g of z.gates||[])for(const [pose,title] of [[g.wait,'대기'],[g.exit,'출구']]){

@@ -13,7 +13,7 @@ window.zoneEditor = (() => {
   let pickup = false, node = null, ret = null, step = 'zone', nodeGesture = null;
   let gates = [];
   // 자동문: 진입점 A·B. 사용자가 고치기 전(doorTouched=false)에는 구역 모양에서 기본 위치를 계산해 보여 준다.
-  let doorNodes = null, doorTouched = false, doorGesture = null;   // doorGesture: 마우스로 끌고 있는 진입점 {side, off}
+  let doorNodes = null, doorTouched = false, doorGesture = null;   // doorGesture: 끌고 있는 표식 {side, index(null=진입점, 숫자=대기열 자리), off}
   // 구역 복사: 원본 구역 기준 node 의 상대 위치. 복사본을 옮기거나 돌리면 node 가 따라간다 (null 이면 고정).
   let anchors = null;
   // 맵 클릭으로 node 찍기: {gate: 번호, key: 'wait'|'exit'|'queue'} 또는 {door: 'a'|'b'} (자동문 대기열). null 이면 꺼짐.
@@ -313,31 +313,43 @@ window.zoneEditor = (() => {
     if (busy || (next !== 'zone' && !rect) || (next === 'return' && !node)) return;
     step = next; sync(); draw();
   }
-  // 자동문 진입점 표식(삼각형) 위인지 판정한다. 꼭짓점과 몸통 중심 중 가까운 쪽 기준.
+  // 자동문 표식(진입점·대기열 자리 삼각형) 위인지 판정한다. 꼭짓점과 몸통 중심 중 가까운 쪽 기준.
   function doorAt(p) {
     const n = currentDoorNodes();
     if (!n) return null;
     const pa = point(n.a), pb = point(n.b), toB = Math.atan2(pb.y - pa.y, pb.x - pa.x);
+    const items = [{side: 'a', index: null, pose: n.a, ang: toB}, {side: 'b', index: null, pose: n.b, ang: toB + Math.PI}];
+    for (const side of ['a', 'b']) {
+      const angs = doorQueueAngles(doorQueues[side], n[side]);
+      doorQueues[side].forEach((q, index) => items.push({side, index, pose: q, ang: angs[index]}));
+    }
     let best = null;
-    for (const [side, q, ang] of [['a', pa, toB], ['b', pb, toB + Math.PI]]) {
-      const body = {x: q.x - Math.cos(ang) * DOOR_MARKER_HEIGHT * 0.65, y: q.y - Math.sin(ang) * DOOR_MARKER_HEIGHT * 0.65};
+    for (const it of items) {
+      const q = point(it.pose);
+      const body = {x: q.x - Math.cos(it.ang) * DOOR_MARKER_HEIGHT * 0.65, y: q.y - Math.sin(it.ang) * DOOR_MARKER_HEIGHT * 0.65};
       const d = Math.min(Math.hypot(p.x - q.x, p.y - q.y), Math.hypot(p.x - body.x, p.y - body.y));
-      if (d <= 14 && (!best || d < best.d)) best = {side, d, tip: n[side]};
+      if (d <= 14 && (!best || d < best.d)) best = {...it, d};
     }
     return best;
   }
   function moveDoor(e) {
     const w = bounded(world(mouse(e))), g = doorGesture;
+    const to = {x: w.x + g.off.x, y: w.y + g.off.y};
+    if (g.index !== null) {   // 대기열 자리
+      doorQueues[g.side][g.index] = to;
+      if (anchors?.doorQueues) anchors.doorQueues[g.side][g.index] = null;   // 직접 옮긴 자리는 구역을 따라가지 않는다
+      return;
+    }
     if (!doorTouched) {   // 처음 끄는 순간 현재 기본값을 붙잡아 두고 한 점만 바꾼다
       const n = defaultDoorNodes();
       doorNodes = n && {a: {...n.a}, b: {...n.b}};
       doorTouched = true;
     }
-    if (anchors) anchors.door = null;   // 직접 옮긴 문 node 는 더 이상 구역을 따라 움직이지 않는다
-    doorNodes[g.side] = {x: w.x + g.off.x, y: w.y + g.off.y};
+    if (anchors) anchors.door = null;
+    doorNodes[g.side] = to;
     const k = g.side === 'a' ? ['doorAx', 'doorAy'] : ['doorBx', 'doorBy'];
-    field(k[0]).value = Number(doorNodes[g.side].x.toFixed(3));
-    field(k[1]).value = Number(doorNodes[g.side].y.toFixed(3));
+    field(k[0]).value = Number(to.x.toFixed(3));
+    field(k[1]).value = Number(to.y.toFixed(3));
   }
   function pointerDown(e) {
     if (!active) return false;
@@ -348,7 +360,8 @@ window.zoneEditor = (() => {
       const hit = doorAt(p);
       if (hit) {
         const w = world(p);
-        doorGesture = {side: hit.side, off: {x: hit.tip.x - w.x, y: hit.tip.y - w.y}, old: doorTouched ? structuredClone(doorNodes) : null};
+        doorGesture = {side: hit.side, index: hit.index, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
+                       old: {nodes: doorTouched ? structuredClone(doorNodes) : null, queues: structuredClone(doorQueues)}};
         canvas.setPointerCapture(e.pointerId);
         draw(); return true;
       }
@@ -407,6 +420,7 @@ window.zoneEditor = (() => {
     if (doorGesture) {
       moveDoor(e); doorGesture = null;
       if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      renderDoorQueues();   // 대기열 좌표 표시 갱신
       draw(); return true;
     }
     if (nodeGesture) {
@@ -433,7 +447,7 @@ window.zoneEditor = (() => {
   }
   function pointerCancel() {
     if (doorGesture) {
-      doorNodes = doorGesture.old; doorTouched = !!doorGesture.old; doorGesture = null;
+      doorNodes = doorGesture.old.nodes; doorTouched = !!doorGesture.old.nodes; doorQueues = doorGesture.old.queues; doorGesture = null;
       const n = currentDoorNodes();
       doorKeys.forEach((k, i) => { field(k).value = n ? Number([n.a.x, n.a.y, n.b.x, n.b.y][i].toFixed(3)) : ''; });
       draw(); return;
@@ -486,17 +500,19 @@ window.zoneEditor = (() => {
     } else if (autodoor()) {
       const n = currentDoorNodes();
       if (n) {
-        // 진입점은 삼각형 표식(뾰족한 끝 = 좌표)이고 마우스로 끌어 옮긴다.
+        // 진입점·대기열 자리는 삼각형 표식(뾰족한 끝 = 좌표)이고 마우스로 끌어 옮긴다. A 쪽 청록, B 쪽 주황.
         const pa = point(n.a), pb = point(n.b), toB = Math.atan2(pb.y - pa.y, pb.x - pa.x);
-        for (const [side, c, label, ang] of [['a', color, '문 A', toB], ['b', '#e2bd79', '문 B', toB + Math.PI]]) {
-          const q = point(n[side]);
-          drawDoorMarker(q, ang, c, doorGesture?.side === side);
+        for (const [side, label, ang] of [['a', '문 A', toB], ['b', '문 B', toB + Math.PI]]) {
+          const q = point(n[side]), c = DOOR_COLORS[side];
+          drawDoorMarker(q, ang, c, doorGesture?.side === side && doorGesture.index === null);
           text(label, q.x + 13, q.y - 13, c);
+          const angs = doorQueueAngles(doorQueues[side], n[side]);
+          doorQueues[side].forEach((pose, k) => {
+            const p = point(pose);
+            drawDoorMarker(p, angs[k], c, doorGesture?.side === side && doorGesture.index === k);
+            text(`${side.toUpperCase()} 줄 ${k + 2}`, p.x + 11, p.y - 11, c);
+          });
         }
-        // 대기열 자리도 같은 삼각형 표식. 꼭짓점이 자리 좌표, 방향은 줄이 향하는 쪽(theta).
-        const marker = (q, c, label) => { const p = point(q); drawDoorMarker(p, q.theta, c); text(label, p.x + 11, p.y - 11, c); };
-        queuePoses(doorQueues.a, n.a).forEach((q, k) => marker(q, color, `A 줄 ${k + 2}`));
-        queuePoses(doorQueues.b, n.b).forEach((q, k) => marker(q, '#e2bd79', `B 줄 ${k + 2}`));
       }
     } else if (occupancy()) {
       gates.forEach((g,i) => {
