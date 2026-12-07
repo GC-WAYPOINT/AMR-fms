@@ -82,16 +82,6 @@ class RobotEventRecorder:
             for robot_id, record in records.items():
                 self._observe(robot_id, record, from_tick=True)
 
-    def usage_snapshot(self, now: Optional[float] = None) -> list[dict]:
-        """아직 flush하지 않은 사용량을 조회용으로 복사한다. 기록·적분 기준 시각은 바꾸지 않는다."""
-        now = self._clock() if now is None else now
-        with self._lock:
-            return [{"id": 0, "ts": now, "kind": "robot.usage", "site_id": self._site(robot),
-                     "robot_id": robot, "job_id": None,
-                     "data": {"status": last["status"], "seconds": max(0.0, now-last["usage_at"]),
-                              "distance": last["distance"]}}
-                    for robot, last in self._last.items() if now > last["usage_at"]]
-
     def _observe(self, robot_id: str, record, from_tick: bool = False) -> None:
         now = self._clock()
         site = self._site(robot_id)
@@ -177,6 +167,6 @@ class RobotEventRecorder:
             return
         if site is None:
             site = self._site(robot_id)
-        self._events.record("robot.usage", site_id=site, robot_id=robot_id, ts=now, status=last["status"],
+        self._events.record("robot.usage", site_id=site, robot_id=robot_id, status=last["status"],
                             seconds=round(seconds, 2), distance=round(last["distance"], 3))
         last["usage_at"], last["distance"] = now, 0.0

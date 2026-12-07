@@ -5,18 +5,13 @@ BASE = '/api/v1/sites/hq/jobs'
 
 
 def test_job_detail_shows_dependencies_metrics_and_timeline(env, tmp_path):
-    from fms_server.appdb import AppDb
     from fms_server.events import EventLog
     e = env
     app = e['client'].app
     saved, app.state.events = app.state.events, EventLog(tmp_path / 'ev')   # 세션 공유 events.db 의 같은 job_id 를 피한다
-    saved_db, app.state.db = app.state.db, AppDb(tmp_path / 'appdb')
     try:
         _check(e)
     finally:
-        # 배정 근거도 이전 시험의 같은 job_id 기록이 섞이지 않게 격리하고 복원한다.
-        app.state.db.close()
-        app.state.db = saved_db
         app.state.events.stop()
         app.state.events = saved
 
@@ -24,6 +19,8 @@ def test_job_detail_shows_dependencies_metrics_and_timeline(env, tmp_path):
 def _check(e):
     first = e['jobs'].create('hq', [dict(type='move', target='east')], 'R1')
     second = e['jobs'].create('hq', [dict(type='move', target='west')], 'R2', depends_on=[first.job_id])
+    with e['client'].app.state.db.transaction() as db:   # 세션 공유 fms.db 에 같은 job_id 의 배정 근거가 남아 있을 수 있다
+        db.execute("DELETE FROM assignment_log WHERE job_id IN (?, ?)", (first.job_id, second.job_id))
     e['coord'].dispatch(first.job_id)
     app_events = e['client'].app.state.events
     app_events.record('job.assigned', site_id='hq', robot_id='R1', job_id=first.job_id)

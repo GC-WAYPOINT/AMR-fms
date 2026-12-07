@@ -27,7 +27,7 @@ window.robotDetails = (()=>{
     task.append(taskLabel,taskTitle,taskStep,progress);
     const facts=el('dl',undefined,'rd-facts');
     function fact(label){const row=el('div'),value=el('dd');row.append(el('dt',label),value);facts.append(row);return value;}
-    const mode=fact('운전 모드'),localization=fact('위치 추정'),speed=fact('속도');
+    const mode=fact('운전 모드'),localization=fact('위치 추정'),speed=fact('속도'),remainingDrive=fact('남은 주행');
     const errors=el('section',undefined,'rd-errors');errors.setAttribute('aria-label','로봇 오류');
     const diagnostics=el('details',undefined,'rd-diagnostics');diagnostics.append(el('summary','위치·연결 상세'));
     const diagnosticRows=el('dl',undefined,'rd-diagnostic-rows');diagnostics.append(diagnosticRows);
@@ -58,7 +58,7 @@ window.robotDetails = (()=>{
     root.append(header,status,notice,battery,task,facts,errors,controls,diagnostics,updated);
     container.replaceChildren(root);
     const card={root,name,connection,status,notice,charge,chargeState,batteryTrack,batteryFill,pauseButton,resumeButton,resetButton,estopButton,releaseButton,robotId:null,
-      taskTitle,taskStep,progress,taskLabel,mode,localization,speed,errors,diagnostics,
+      taskTitle,taskStep,progress,taskLabel,mode,localization,speed,remainingDrive,errors,diagnostics,
       x,y,heading,map,sync,version,score,size,order,updated,errorKey:null};
     cards.set(container,card);return card;
   }
@@ -68,7 +68,17 @@ window.robotDetails = (()=>{
     const type={move:'이동',docking:'충전 도킹',parking:'주차',pickup:'적재',drop:'하차'}[command.type]||command.type;
     return `${type} · ${command.target||'현재 위치'}`;
   }
-  function render(container,robot,job){
+  function remainingText(estimate){
+    if(!estimate)return '계산 중';
+    if(estimate.charging)return '충전 중';
+    const seconds=estimate.remaining_drive_s;
+    if(!Number.isFinite(seconds))return '계산 중';
+    const minutes=Math.floor(seconds/60),rest=Math.round(seconds%60);
+    const duration=minutes?`${minutes}분 ${rest}초`:`${rest}초`;
+    const source=estimate.source==='observed'?'실측':estimate.source==='insufficient_data'?'자료 부족':'AI 예측';
+    return `약 ${duration} · ${source}`;
+  }
+  function render(container,robot,job,remaining){
     const old=cards.get(container),c=old&&container.children[0]===old.root?old:create(container);
     const s=robot.state,b=s?.battery;
     const connected=robot.liveness==='ONLINE';
@@ -115,6 +125,7 @@ window.robotDetails = (()=>{
     set(c.mode,s?.mode==='AUTO'?'자동':s?.mode==='MANUAL'?'수동':'—');
     set(c.localization,({LOCALIZED:'정상',LOCALIZING:'확인 중',UNLOCALIZED:'미확정'})[s?.localization]||'—');
     set(c.speed,number(s?.velocity,2,' m/s'));
+    set(c.remainingDrive,remainingText(remaining));
     set(c.x,number(s?.pose?.x,3,' m'));set(c.y,number(s?.pose?.y,3,' m'));
     set(c.heading,Number.isFinite(s?.pose?.theta)?number(s.pose.theta*180/Math.PI,3,'°'):'—');
     set(c.map,robot.assigned_map_id?mapName(robot.assigned_map_id):'미배정');set(c.sync,s?robot.map_synced?'일치':'불일치':'확인 전');

@@ -76,15 +76,6 @@ class NamedLocation:
     wait_point: Optional[str] = None
     max_inbound: Optional[int] = None
 
-    # 이전 로컬 확인 API의 읽기 호환 이름. 저장은 main의 필드 하나만 사용한다.
-    @property
-    def waiting_location(self):
-        return self.wait_point
-
-    @property
-    def max_approaching(self):
-        return self.max_inbound or 2
-
     @property
     def pose(self) -> Pose:
         return Pose(x=self.x, y=self.y, theta=self.theta)
@@ -123,9 +114,8 @@ class NamedLocation:
             updated_at=data.get("updated_at", ""),
             zone_id=data.get("zone_id"),
             groups=list(data.get("groups") or []),
-            wait_point=data.get("wait_point", data.get("waiting_location")) or None,
-            max_inbound=(int(data["max_inbound"]) if data.get("max_inbound") else
-                         int(data.get("max_approaching", 2)) if 'max_inbound' not in data and data.get('waiting_location') else None),
+            wait_point=data.get("wait_point") or None,
+            max_inbound=int(data["max_inbound"]) if data.get("max_inbound") else None,
         )
 
 
@@ -316,9 +306,6 @@ class LocationStore:
                 for other in locs.values():   # 이 location 을 대기 지점으로 쓰던 곳도 새 이름으로
                     if other.wait_point == name:
                         other.wait_point = target_name
-            for other in locs.values():
-                if other.wait_point and locs[other.wait_point].map_id != other.map_id:
-                    raise LocationError('참조 중인 대기 지점을 다른 맵으로 옮길 수 없습니다.')
             self._save(locs)
         log.info("location 수정: %s -> 맵 %s (%.3f, %.3f, %.3f)", name, loc.map_id, loc.x, loc.y, loc.theta)
         return loc, self._pose_warnings(loc.map_id, loc.x, loc.y)
@@ -336,17 +323,3 @@ class LocationStore:
             del locs[name]
             self._save(locs)
         log.info("location 삭제: %s", name)
-
-    def configure_approach(self, name, waiting_location, max_approaching=2):
-        """구 로컬 API를 main의 단일 대기점·상한 설정에 연결한다."""
-        if isinstance(max_approaching, bool) or not isinstance(max_approaching, int) or not 1 <= max_approaching <= 50:
-            raise LocationError('접근 상한은 1~50의 정수입니다.')
-        with self._lock:
-            loc = self.get(name)
-            if waiting_location is not None:
-                waiting = self.get(waiting_location)
-                if waiting_location == name or waiting.map_id != loc.map_id or waiting.type != 'parking':
-                    raise LocationError('대기 지점은 같은 맵의 다른 대기/주차 위치여야 합니다.')
-            updated, _ = self.update(name, wait_point=waiting_location or '',
-                                     max_inbound=max_approaching if waiting_location else 0)
-            return updated

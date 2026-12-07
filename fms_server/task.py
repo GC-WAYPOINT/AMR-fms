@@ -34,7 +34,7 @@ from common.schemas import (
     RobotState,
     State,
 )
-from fms_server.fleet import Fleet, FleetEvent
+from fms_server.fleet import Fleet, FleetEvent, RobotLiveness
 from fms_server.locations import LocationError, LocationNotFound
 from fms_server.mqtt_client import FmsMqttClient, send_instant
 from fms_server.sites import SiteRegistry
@@ -63,8 +63,9 @@ class RouteBlocked(JobError):
 
 DEADLOCK_RESOLVE_AFTER = 5.0     # FR-S-09: 교착이 이 시간(초) 이어지고 예약 회수로 안 풀리면 희생 로봇을 회피 노드로 보낸다
 DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에 기다리는 시간(초)
-DETOUR_WAIT_S = 8.0
-DETOUR_CANDIDATES = 4               # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
+DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
+DETOUR_CANDIDATES = 4             # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수
+ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
 
@@ -83,6 +84,7 @@ class JobConflict(JobError):
 class JobStatus(str, Enum):
     BLOCKED = "blocked"      # 선행 작업 대기 (FR-S-20). 배정하지 않고, 선행이 모두 success 면 pending 으로 푼다
     PENDING = "pending"
+    PLANNED = "planned"      # 사전 배정 (FR-S-21): 작업 중인 로봇(planned_robot)이 끝나면 받는다. 오더는 아직 없다
     ASSIGNED = "assigned"
     WORKING = "working"
     SUCCESS = "success"
@@ -276,6 +278,10 @@ class Job:
     external_id: Optional[str] = None    # 외부 주문 멱등 키
     reroutes: int = 0                    # 막힌 통로 때문에 오더를 다시 만든 횟수 (order_id 접미사 -rN)
     resume_from: int = 0                 # 재경로 뒤 오더가 이어받는 첫 명령 번호 (앞 명령은 이미 끝났다)
+    planned_robot: Optional[str] = None  # 사전 배정 로봇 (PLANNED 일 때, FR-S-21). robot_id(지정 로봇)와 따로 둔다
+    planned_at: Optional[str] = None
+    planned_cost: Optional[float] = None # 사전 배정 때 비용 (재배치 비교 기준)
+    reassign_count: int = 0              # PLANNED 재배치 횟수 (정책 reassign_max, 기본 2)
 
     def touch(self) -> None:
         self.updated_at = _now_iso()
@@ -303,6 +309,8 @@ class Job:
             "system": self.system, "retry_of": self.retry_of, "external_id": self.external_id,
             "depends_on": self.depends_on,
             "reroutes": self.reroutes, "resume_from": self.resume_from,
+            "planned_robot": self.planned_robot, "planned_at": self.planned_at,
+            "planned_cost": self.planned_cost, "reassign_count": self.reassign_count,
         }
 
     @classmethod
@@ -331,6 +339,8 @@ class Job:
             retry_of=data.get("retry_of"), external_id=data.get("external_id"),
             depends_on=list(data.get("depends_on", [])),
             reroutes=int(data.get("reroutes", 0)), resume_from=int(data.get("resume_from", 0)),
+            planned_robot=data.get("planned_robot"), planned_at=data.get("planned_at"),
+            planned_cost=data.get("planned_cost"), reassign_count=int(data.get("reassign_count", 0)),
         )
 
 
@@ -634,6 +644,9 @@ class JobCoordinator:
         # 현장별 선행 실패 정책 fn(site_id) -> HOLD|CASCADE_CANCEL (운영 규칙 FR-A-23). 없으면 DEPENDENCY_FAILURE_POLICY.
         self.dependency_policy = None
         # 장애 재배정 (FR-S-10, 12/5 팀장 결정: 조건부 자동 재배정). 메모리에만 둔다 (재시작하면 비워진다).
+        self._replan_at: dict[str, float] = {}     # site_id -> 마지막 재계획 시각 (FR-S-21)
+        self._opt_requests: dict = {}                  # 현장 → 락 밖에서 풀 OPT 입력 (FR-S-23)
+        self._opt_warned: set[str] = set()          # ortools 없음 경고를 한 번만 남긴 현장 (FR-S-23)
         self._quarantine: dict[str, dict] = {}    # robot_id -> {order_id, job_id, last_cancel}: 옛 오더 취소 확인 전 배정 제외
         self._pending_drop: dict[str, dict] = {}  # robot_id -> {job_id, container, target}: 적재 후 장애, 복귀하면 DROP_ONLY
         # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
@@ -644,17 +657,11 @@ class JobCoordinator:
         from fms_server.traffic import TrafficController
         self._traffic = TrafficController(registry, fleet, store, events=events, doors=door_ctl,
                                           app_db=app_db, ai=ai)
+        self.traffic_policy = None   # 현장 교통 정책 기본값 (#37). main 이 StrategyConfig.traffic_defaults 를 넣는다
 
     @property
     def events(self):
         return self._events
-
-    @property
-    def deadlocks(self):
-        if not hasattr(self,'_deadlock_recovery'):
-            from fms_server.deadlock_recovery import DeadlockRecovery
-            self._deadlock_recovery=DeadlockRecovery(self)
-        return self._deadlock_recovery
 
     def _event(self, kind: str, job: Optional["Job"] = None, severity: str = "info", **data) -> None:
         """이벤트 로그에 남긴다 (큐에 넣기만 한다). 로그가 없으면 아무것도 안 한다."""
@@ -781,6 +788,58 @@ class JobCoordinator:
         return {"site_id": site_id, "generated_at": round(now, 3),
                 "robots": rows, "count": len(rows)}
 
+    # -- 통합 비용 (FR-S-22, 설계서 FN-22 · 그림 6.12 7~8단계) ------------------------------
+    # 1차 비용 상위 k개(정책 topk, 기본 5) 후보만 예약 테이블에서 시험 계산(dry_reserve)해 대기 포함 도착 시각 순으로
+    # 다시 줄 세운다. 시험 계산은 현장마다 주기당 dry_run_budget_ms(기본 300ms)까지만 하고, 그 뒤 후보는 1차 비용
+    # 순서 그대로 뒤에 둔다. 예약 테이블이 있는 RESERVATION 맵의 단일 맵 작업만 대상이다 (ZONE 은 1차 비용 그대로).
+
+    def _integrated_rank(self, job, order: list, records, site, alloc: dict, terms: dict, budgets: dict) -> list:
+        try:
+            resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
+        except Exception:
+            return order
+        maps = {step["map_id"] for step in resolved}
+        if len(maps) != 1:
+            return order
+        map_id = next(iter(maps))
+        if self.traffic.options(job.site_id, map_id)["traffic_control"] != "RESERVATION":
+            return order
+        deadline = budgets.setdefault(job.site_id,
+                                      time.monotonic() + float(alloc.get("dry_run_budget_ms") or 300) / 1000.0)
+        by_id = {r.robot_id: r for r in records}
+        scored = []
+        for rid in order[:int(alloc.get("topk") or 5)]:
+            if time.monotonic() > deadline:
+                break   # 시간 상한: 남은 후보는 1차 비용 순서
+            record, assignment = by_id.get(rid), site.robots.get(rid)
+            if record is None or assignment is None or assignment.map_id != map_id:
+                continue
+            estimate = self._dry_arrival(job, record, assignment, resolved)
+            if estimate is None:
+                continue
+            terms.setdefault(rid, {}).update(dry_wait_s=estimate["wait_s"], arrival_s=estimate["arrival_s"])
+            scored.append((estimate["arrival_s"], order.index(rid), rid))
+        if not scored:
+            return order
+        tested = [rid for _, _, rid in sorted(scored)]
+        return tested + [rid for rid in order if rid not in tested]
+
+    def _dry_arrival(self, job, record, assignment, resolved) -> Optional[dict]:
+        """후보 로봇으로 오더를 시험 준비해 {wait_s, travel_s, arrival_s}. 예약 테이블은 바꾸지 않는다."""
+        try:
+            probe = copy.deepcopy(job)
+            probe.robot_id = record.robot_id
+            probe.resolved_steps = resolved
+            probe.order_id = f"{job.job_id}-ai-probe"
+            probe.order_update_id = 1
+            probe.traffic = {}
+            order = compile_to_order(probe, self._registry)
+            self.traffic.prepare(probe, order, assignment.map_id, record.state, dry=True)
+            return probe.traffic.get("dry_reservation")
+        except Exception:
+            log.debug("통합 비용 시험 계산 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
+            return None
+
     def _ai_candidate_cost(self, job, policy, record, assignment, metrics) -> tuple[float, Optional[str]]:
         """AI 대기 비용과 작업 후 SOC를 후보 순위에 더한다. 안전 허가는 건드리지 않는다."""
         if self.ai is None:
@@ -802,7 +861,8 @@ class JobCoordinator:
                 probe.order_id = f"{job.job_id}-ai-probe"
                 probe.order_update_id = 1
                 order = compile_to_order(probe, self._registry)
-                order = self.traffic.prepare(probe, order, assignment.map_id, record.state)
+                # dry: RESERVATION 맵이면 시험 오더를 예약 테이블에 넣지 않는다 (예전에는 probe 예약이 남았다)
+                order = self.traffic.prepare(probe, order, assignment.map_id, record.state, dry=True)
                 probe.order_snapshot = order.model_dump(mode="json")
                 snapshot = self._assign_snapshot(probe, record.state)
         except Exception:
@@ -876,6 +936,7 @@ class JobCoordinator:
             from fms_server.traffic import TrafficController
             self._traffic = TrafficController(self._registry, self._fleet, self._store, events=self._events,
                                               doors=self._door_ctl, app_db=self._app_db, ai=self.ai)
+        self._traffic.site_policy = self.traffic_policy
         return self._traffic
 
     @property
@@ -969,8 +1030,6 @@ class JobCoordinator:
         assignment = self._registry.assignment_for(target_robot)
         if assignment is None or assignment.site_id != job.site_id:
             raise JobError(f"로봇 {target_robot} 가 site {job.site_id} 에 등록돼 있지 않다")
-        if self.deadlocks.blocks(job.site_id,assignment.map_id):
-            raise JobError('교착 회피 중입니다. 해당 맵 신규 배정을 기다립니다.')
         # 점검 중인 로봇은 새 작업을 받지 않는다.
         if not assignment.in_service:
             raise JobError(f"로봇 {target_robot} 는 점검 중이다 (서비스 제외)")
@@ -996,9 +1055,6 @@ class JobCoordinator:
             if self.traffic.options(job.site_id,assignment.map_id)['traffic_control'] == 'RESERVATION':
                 raise JobError('현재 예약 전략은 단일 맵 작업을 지원합니다. 다층 작업은 ZONE을 사용하세요.')
             return self._dispatch_multi(job, target_robot, assignment.map_id, resolved)
-
-        from fms_server.location_access import check_dispatch
-        check_dispatch(self, job)
 
         previous_robot = job.robot_id
         job.robot_id = target_robot
@@ -1047,7 +1103,7 @@ class JobCoordinator:
             job.error = f"오더 전송 확인 필요: {exc}"
             self._store.save(job)
         log.info("job 디스패치: %s -> %s (노드 %d개)", job_id, target_robot, len(order.nodes))
-        self._event("job.assigned", job, map_id=assignment.map_id, nodes=len(order.nodes), waited=self._since(job.created_at),
+        self._event("job.assigned", job, nodes=len(order.nodes), waited=self._since(job.created_at),
                     reroutes=job.reroutes, snapshot=snapshot)
         self._ai_decisions.pop((job.job_id, target_robot), None)
         return job
@@ -1086,8 +1142,7 @@ class JobCoordinator:
         job.touch()
         self._store.save(job)
         log.info("다층 job 디스패치: %s -> %s (stage %d개)", job.job_id, robot_id, len(plan))
-        self._event("job.assigned", job, map_ids=sorted({r["map_id"] for r in resolved}),
-                    stages=len(plan), waited=self._since(job.created_at),
+        self._event("job.assigned", job, stages=len(plan), waited=self._since(job.created_at),
                     snapshot=self._assign_snapshot(job, rec.state) if rec and rec.state else None)
         self._step_multi(job)
         return job
@@ -1531,6 +1586,7 @@ class JobCoordinator:
             send_instant(self._mqtt, job.robot_id, InstantActionType.CANCEL_ORDER)
 
         job.status = JobStatus.CANCELING if dispatched else JobStatus.CANCELED
+        job.planned_robot = None
         job.touch()
         self._store.save(job)
         log.info("job 취소: %s", job_id)
@@ -1592,8 +1648,17 @@ class JobCoordinator:
     def _policy(self, site_id: str) -> Optional[dict]:
         return self.battery.policy(site_id) if self.battery is not None else None
 
-    @_serialized
     def allocate_pending(self, now: Optional[float] = None):
+        """게시판 배정 한 주기. 배정·사전 배정은 락 안에서, OPT 풀이(CP-SAT, 최대 opt_limit_sec)는 락 밖에서 한다.
+
+        풀이 동안 API·State 처리가 락을 기다리지 않게 하려는 것이다. 풀이 결과는 다시 락을 잡고 그때 상태로 반영한다
+        (`_apply_opt_plan` 이 작업 상태를, `dispatch` 가 로봇 가용성을 다시 확인한다).
+        """
+        self._allocate_locked(now)
+        self._solve_opt_requests()
+
+    @_serialized
+    def _allocate_locked(self, now: Optional[float] = None):
         """게시판 배정. 작업은 우선순위(높은 것 먼저) → 게시 순, 로봇은 비용(거리·배터리) 순.
 
         전체 최적 할당은 하지 않는다 (우선순위 순 greedy). 충돌 검사는 dispatch에서 다시 한다.
@@ -1604,6 +1669,8 @@ class JobCoordinator:
         self.tick_multifloor()
         now = time.time() if now is None else now
         from fms_server.assign import cost_rank, rank_candidates
+        dry_budget: dict = {}      # 현장 → 이번 주기 통합 비용 시험 계산 마감 (monotonic, FR-S-22)
+        self._dispatch_planned()   # 사전 배정 로봇이 비었으면 그 작업부터 (FR-S-21)
         pending = sorted((j for j in self._store.list()
                           if j.status == JobStatus.PENDING and j.auto_assign),
                          key=lambda j: (-j.priority, j.created_at, j.job_id))
@@ -1674,6 +1741,8 @@ class JobCoordinator:
                                       others=self._positions(), ai_scale=ai_scale)
                     if alloc.get("topk"):
                         order = order[:int(alloc["topk"])]   # 후보 수 k (FR-A-12)
+                if strategy in ("COST", "OPT") and alloc.get("integrated_cost") and len(order) > 1:
+                    order = self._integrated_rank(job, order, records, site, alloc, terms, dry_budget)
             except Exception:
                 log.exception("후보 순위 계산 실패 %s — 로봇 ID 순으로 대체", job.job_id)
                 order, why = sorted(r.robot_id for r in records), None
@@ -1705,6 +1774,481 @@ class JobCoordinator:
                 if job.error != reason:
                     job.error = reason
                     self._store.save(job)
+        self._plan_ahead(now)
+
+    # -- 사전 배정·재배치 (FR-S-21, 설계서 UC-S13 · 그림 6.32) ------------------------
+    # COST·OPT 이고 정책 preassign 일 때만. 배정 루프 뒤 남은 PENDING 작업을 작업 중인 로봇에 PLANNED 로 미리 정한다
+    # (로봇당 1건). 오더는 그 로봇이 비면 보낸다. opt_period_sec 마다(우선순위 5 작업이 새로 오면 바로) PLANNED 를 다시
+    # 계산해 비용이 reassign_threshold_pct 이상 줄고 reassign_count < reassign_max 이면 바꾼다. 비는 로봇이 더 나으면
+    # PENDING 으로 풀어 일반 배정에 맡긴다. 오더 발행 reassign_lock_sec 전부터는 바꾸지 않는다. 오더를 보내기 전이라
+    # 로봇 쪽 취소가 필요 없다.
+
+    def _active_job(self, robot_id: str) -> Optional[Job]:
+        return next((j for j in self._store.jobs_for_robot(robot_id)
+                     if j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)), None)
+
+    def _planned_jobs(self) -> list:
+        return [j for j in self._store.list() if j.status == JobStatus.PLANNED]
+
+    def _release_plan(self, job: Job, reason: str, *, count: bool = False) -> None:
+        """PLANNED → PENDING (사전 배정 취소). count 면 재배치 횟수를 센다."""
+        old = job.planned_robot
+        job.status, job.planned_robot, job.planned_cost = JobStatus.PENDING, None, None
+        if count:
+            job.reassign_count += 1
+        job.error = reason
+        job.touch()
+        self._store.save(job)
+        self._event("job.plan_released", job, from_robot=old, reason=reason, reassign_count=job.reassign_count)
+
+    def _dispatch_planned(self) -> None:
+        for job in sorted(self._planned_jobs(), key=lambda j: (-j.priority, j.planned_at or "", j.job_id)):
+            robot_id = job.planned_robot
+            record = self._fleet.get(robot_id) if robot_id else None
+            assignment = self._registry.assignment_for(robot_id) if robot_id else None
+            alive = (record is not None and record.liveness(self._fleet.stale_after) == RobotLiveness.ONLINE
+                     and assignment is not None and assignment.site_id == job.site_id and assignment.in_service
+                     and robot_id not in self._quarantine)
+            if not alive:
+                self._release_plan(job, f"사전 배정 로봇 {robot_id} 사용 불가")
+                continue
+            if self._active_job(robot_id) is not None:
+                continue   # 아직 앞 작업 중
+            if not record.available_for_job(self._fleet.stale_after):
+                continue   # 끝났지만 아직 IDLE 보고 전
+            # 오더 직전에 일반 배정과 같은 조건을 다시 본다: 대피·현장/맵 정지, 동시 접근 상한(FR-S-24).
+            # 걸리면 PLANNED 로 두고 기다린다 (사전 배정은 유지, 이유만 남긴다)
+            wait = self._planned_wait_reason(job, assignment)
+            if wait:
+                if job.error != wait:
+                    job.error = wait
+                    self._store.save(job)
+                continue
+            job.status = JobStatus.PENDING
+            try:
+                self.dispatch(job.job_id, robot_id)
+            except JobError as exc:
+                job.status = JobStatus.PLANNED   # _release_plan 이 PENDING 으로 되돌린다
+                self._release_plan(job, f"사전 배정 오더 실패: {exc}")
+                continue
+            job.planned_robot = None   # 배정 근거는 사전 배정 때 남겼다
+            self._store.save(job)
+
+    def _planned_wait_reason(self, job: Job, assignment) -> Optional[str]:
+        """사전 배정 작업을 지금 보내면 안 되는 이유 (없으면 None)."""
+        try:
+            site = self._registry.get_site(job.site_id)
+        except Exception:
+            return "현장 조회 실패"
+        if site.allocation_blocked:
+            return site.allocation_blocked
+        if site.paused_for(assignment.map_id):
+            return "현장 정지 중"
+        _, alloc = self._allocation(job.site_id)
+        return self._inbound_full(job, int(alloc.get("default_max_inbound") or 0))
+
+    def _plan_cost(self, job: Job, record, current: Job, alloc: dict, now: float) -> Optional[float]:
+        """작업 중인 로봇이 지금 작업을 끝낸 뒤 이 작업을 맡는 비용 (COST 5항, 거리는 직선 근사)."""
+        from fms_server.assign import cost_rank
+        if not job.resolved_steps or not current.resolved_steps or record.state is None:
+            return None
+        end, goal = current.resolved_steps[-1], job.resolved_steps[0]
+        if end["map_id"] != goal["map_id"]:
+            return None   # 층을 넘는 사전 배정은 하지 않는다
+        remaining = self._remaining_m(record, current)
+        travel = remaining + math.hypot(end["pose"]["x"] - goal["pose"]["x"], end["pose"]["y"] - goal["pose"]["y"])
+        terms = {record.robot_id: {"travel": travel, "floor": 0.0, "wait": 0.0}}
+        cost_rank(job, [record], terms, weights=alloc.get("weights") or {}, now=now,
+                  inbound=self._inbound(job.site_id, self._first_target(job), job.job_id), others=self._positions())
+        return terms[record.robot_id]["total"]
+
+    @staticmethod
+    def _remaining_m(record, current: Job) -> float:
+        """앞 작업의 남은 거리 근사: 로봇 위치 → 아직 안 끝난 목적지들을 차례로 (직선)."""
+        steps = current.resolved_steps[min(current.done_commands, len(current.resolved_steps) - 1):] \
+            if current.resolved_steps else []
+        x, y = record.state.pose.x, record.state.pose.y
+        total = 0.0
+        for step in steps:
+            total += math.hypot(step["pose"]["x"] - x, step["pose"]["y"] - y)
+            x, y = step["pose"]["x"], step["pose"]["y"]
+        return total
+
+    def _idle_cost(self, job: Job, site, alloc: dict, now: float, exclude=()) -> tuple[Optional[str], Optional[float]]:
+        """지금 비어 있는 로봇 중 가장 싼 로봇과 비용 (COST)."""
+        from fms_server.assign import cost_rank, rank_candidates
+        records = [r for r in self._fleet.available_robots()
+                   if r.robot_id in site.robots and r.robot_id not in self._quarantine and r.robot_id not in exclude
+                   and self._active_job(r.robot_id) is None
+                   and not any(p.planned_robot == r.robot_id for p in self._planned_jobs())
+                   and not site.paused_for(site.robots[r.robot_id].map_id)]
+        if not records:
+            return None, None
+        terms: dict = {}
+        order, _ = rank_candidates(job, records, self._registry, self._elevators(), self._policy(job.site_id),
+                                   None, None, terms)
+        if not order:
+            return None, None
+        order = cost_rank(job, records, terms, weights=alloc.get("weights") or {}, now=now,
+                          inbound=self._inbound(job.site_id, self._first_target(job), job.job_id),
+                          others=self._positions())
+        return order[0], terms[order[0]]["total"]
+
+    def _busy_candidates(self, job: Job, site, taken: set):
+        """사전 배정 후보: 작업 중이고 PLANNED 가 없는 같은 현장 로봇 [(record, 지금 작업)]."""
+        from fms_server.assign import eligible
+        out = []
+        for record in self._fleet.all():
+            rid = record.robot_id
+            if rid in taken or rid in self._quarantine or rid not in site.robots:
+                continue
+            if job.robot_id and rid != job.robot_id:
+                continue
+            current = self._active_job(rid)
+            if current is None or current.system or current.status == JobStatus.CANCELING:
+                continue
+            if record.liveness(self._fleet.stale_after) != RobotLiveness.ONLINE or record.state is None:
+                continue
+            if eligible(job, record, self._registry.assignment_for(rid), self._policy(job.site_id)):
+                continue
+            out.append((record, current))
+        return out
+
+    def _plan_ahead(self, now: float) -> None:
+        sites: dict = {}
+        for job in self._store.list():
+            if job.status in (JobStatus.PENDING, JobStatus.PLANNED):
+                sites.setdefault(job.site_id, []).append(job)
+        for site_id, jobs in sites.items():
+            strategy, alloc = self._allocation(site_id)
+            if strategy == "GREEDY" or not alloc.get("preassign", False):
+                continue
+            try:
+                site = self._registry.get_site(site_id)
+            except Exception:
+                continue
+            if site.allocation_blocked:
+                continue
+            if str(alloc.get("allocator") or "").upper() == "OPT" and self._opt_plan(site, jobs, alloc, now):
+                continue   # OPT 가 처리했다 (해가 없으면 아래 COST 로 계산)
+            self._replan(site, jobs, alloc, now)
+            self._preassign(site, jobs, alloc, now)
+
+    def _preassign(self, site, jobs: list, alloc: dict, now: float) -> None:
+        from fms_server.assign import resolve_strategy
+        taken = {j.planned_robot for j in self._planned_jobs()}
+        pending = sorted((j for j in jobs if j.status == JobStatus.PENDING and j.auto_assign and not j.system),
+                         key=lambda j: (-j.priority, j.created_at, j.job_id))
+        for job in pending:
+            start = _epoch(job.not_before)
+            if (start is not None and now < start) or job.job_id in self._route_backoff:
+                continue
+            if self._inbound_full(job, int(alloc.get("default_max_inbound") or 0)):
+                continue
+            best = None
+            for record, current in self._busy_candidates(job, site, taken):
+                cost = self._plan_cost(job, record, current, alloc, now)
+                if cost is not None and (best is None or (cost, record.robot_id) < best[:2]):
+                    best = (cost, record.robot_id)
+            if best is None:
+                continue
+            cost, robot_id = best
+            job.status, job.planned_robot, job.planned_cost = JobStatus.PLANNED, robot_id, cost
+            job.planned_at, job.error = _now_iso(), None
+            job.touch()
+            self._store.save(job)
+            taken.add(robot_id)
+            self._event("job.planned", job, planned_robot=robot_id, cost=round(cost, 3))
+            for recorder in self.assignment_recorders:
+                try:
+                    recorder(job, robot_id, [robot_id], {robot_id: {"total": round(cost, 3), "planned": True}},
+                             strategy=resolve_strategy(alloc.get("allocator")), trigger_kind="ASSIGN")
+                except Exception:
+                    log.exception("배정 근거 기록 실패: %s", job.job_id)
+
+    def _replan(self, site, jobs: list, alloc: dict, now: float) -> None:
+        from fms_server.assign import resolve_strategy
+        period = float(alloc.get("opt_period_sec") or 5.0)
+        last = self._replan_at.get(site.site_id, 0.0)
+        urgent = any(j.status == JobStatus.PENDING and j.priority >= 5 and _epoch(j.created_at) > last for j in jobs)
+        if now - last < period and not urgent:
+            return
+        self._replan_at[site.site_id] = now
+        ratio = 1.0 - float(alloc.get("reassign_threshold_pct", 10.0)) / 100.0
+        limit = int(alloc.get("reassign_max", 2))
+        lock_m = float(alloc.get("reassign_lock_sec", 2.0)) * ROBOT_SPEED_M_S
+        for job in sorted((j for j in jobs if j.status == JobStatus.PLANNED), key=lambda j: (-j.priority, j.job_id)):
+            if job.reassign_count >= limit or job.robot_id:
+                continue   # 횟수 초과 또는 지정 로봇 작업
+            record = self._fleet.get(job.planned_robot)
+            current = self._active_job(job.planned_robot) if job.planned_robot else None
+            if record is None or current is None or record.state is None:
+                continue   # _dispatch_planned 가 처리한다
+            if self._remaining_m(record, current) <= lock_m:
+                continue   # 곧 오더를 보낸다 — 잠금
+            old = self._plan_cost(job, record, current, alloc, now)
+            if old is None:
+                continue
+            idle_robot, idle_cost = self._idle_cost(job, site, alloc, now)
+            taken = {j.planned_robot for j in self._planned_jobs()}
+            best = (idle_cost, idle_robot, True) if idle_robot else None
+            for other, cur in self._busy_candidates(job, site, taken):
+                cost = self._plan_cost(job, other, cur, alloc, now)
+                if cost is not None and (best is None or cost < best[0]):
+                    best = (cost, other.robot_id, False)
+            if best is None or best[0] > old * ratio:
+                continue
+            cost, robot_id, idle = best
+            self._event("job.replanned", job, "info", from_robot=job.planned_robot, to_robot=robot_id,
+                        old_cost=round(old, 3), new_cost=round(cost, 3))
+            for recorder in self.assignment_recorders:
+                try:
+                    recorder(job, robot_id, [robot_id, job.planned_robot],
+                             {robot_id: {"total": round(cost, 3)}, job.planned_robot: {"total": round(old, 3)}},
+                             strategy=resolve_strategy(alloc.get("allocator")),
+                             trigger_kind="REASSIGN_URGENT" if urgent else "REASSIGN_OPT")
+                except Exception:
+                    log.exception("배정 근거 기록 실패: %s", job.job_id)
+            if idle:
+                self._release_plan(job, f"재배치: 비어 있는 {robot_id} 가 더 싸다", count=True)
+                try:
+                    self.dispatch(job.job_id, robot_id)
+                except JobError as exc:
+                    job.error = str(exc)
+                    self._store.save(job)
+            else:
+                job.planned_robot, job.planned_cost = robot_id, cost
+                job.reassign_count += 1
+                job.planned_at = _now_iso()
+                job.touch()
+                self._store.save(job)
+
+    # -- OPT 할당 전략 (FR-S-23, 설계서 6.2-27 그림 6.32) ---------------------------
+    # 사전 배정(preassign)이 켜진 OPT 현장에서 _replan·_preassign 대신 쓴다. opt_period_sec 마다(우선순위 5 작업이 새로 오면
+    # 바로) PENDING 작업과 바꿀 수 있는 PLANNED 작업, 작업 중·비어 있는 로봇을 모아 allocator_opt.solve 로 로봇별 순서를 푼다.
+    # 로봇마다 순서의 첫 작업만 반영한다: 비어 있는 로봇이면 바로 오더, 작업 중이면 PLANNED (로봇당 1건).
+    # 이미 PLANNED 인 작업을 다른 로봇으로 옮기는 것은 COST 재배치와 같은 조건(임계 비율·횟수)을 지킨다.
+    # 비용 비교는 OPT 의 예상 완료 시각(초)으로 한다. 해가 없으면(시간 초과·ortools 없음) 그 주기는 COST 로 계산한다.
+
+    def _opt_plan(self, site, jobs: list, alloc: dict, now: float) -> bool:
+        """True: 이번 tick 은 OPT 가 처리했다 (주기 전이거나 풀 것이 없을 때 포함). False: COST 로 대신 계산할 것."""
+        from fms_server import allocator_opt
+        period = float(alloc.get("opt_period_sec") or 5.0)
+        last = self._replan_at.get(site.site_id, 0.0)
+        urgent = any(j.status == JobStatus.PENDING and j.priority >= 5 and _epoch(j.created_at) > last for j in jobs)
+        if now - last < period and not urgent:
+            return True
+        if not allocator_opt.available():
+            if site.site_id not in self._opt_warned:
+                self._opt_warned.add(site.site_id)
+                log.warning("OPT 전략이지만 ortools 가 설치돼 있지 않다 — COST 로 대체: %s", site.site_id)
+            return False   # 풀 수 없다 — 이번 tick 은 COST (_replan_at 은 아직 안 바꿨다)
+        self._replan_at[site.site_id] = now
+        inputs = self._opt_inputs(site, jobs, alloc, now)
+        if inputs is None:
+            return True   # 맡길 작업이나 로봇이 없다
+        # 풀이는 락 밖에서 (allocate_pending → _solve_opt_requests). 같은 현장의 이전 요청은 새 것으로 바꾼다.
+        self._opt_requests[site.site_id] = (inputs, alloc, urgent, last)
+        return True
+
+    def _solve_opt_requests(self) -> None:
+        """_opt_plan 이 남긴 풀이 요청을 락 밖에서 풀고, 락을 다시 잡아 반영한다. 해가 없으면 그 현장은 COST 로 계산한다."""
+        from fms_server import allocator_opt
+        with self._lock:
+            requests, self._opt_requests = self._opt_requests, {}
+        for site_id, ((robots, opt_jobs, tmat, info), alloc, urgent, last) in requests.items():
+            plan = allocator_opt.solve(robots, opt_jobs, tmat, limit_s=float(alloc.get("opt_limit_sec") or 1.0))
+            with self._lock:
+                # 풀이 동안 바뀐 작업은 저장소의 지금 객체로 본다 (사라진 작업은 뺀다)
+                fresh = {}
+                for job_id in info["jobs"]:
+                    try:
+                        fresh[job_id] = self._store.get(job_id)
+                    except Exception:
+                        continue
+                info["jobs"] = fresh
+                if plan is not None:
+                    plan_first = plan.first_jobs()
+                    if all(job_id in fresh for job_id in plan_first.values()):
+                        self._apply_opt_plan(plan, info, alloc, urgent)
+                        continue
+                    log.info("OPT 풀이 중 작업이 바뀌어 이번 결과는 버린다: %s", site_id)
+                    self._replan_at[site_id] = last   # 다음 tick 에 다시 푼다
+                    continue
+                log.info("OPT 제한 시간 안에 해 없음 — 이번 주기는 COST: %s", site_id)
+                self._replan_at[site_id] = last   # _replan 이 이번 주기에 돌게 되돌린다
+                try:
+                    site = self._registry.get_site(site_id)
+                except Exception:
+                    continue
+                if site.allocation_blocked:
+                    continue
+                jobs = [j for j in self._store.list() if j.site_id == site_id
+                        and j.status in (JobStatus.PENDING, JobStatus.PLANNED)]
+                self._replan(site, jobs, alloc, time.time())
+                self._preassign(site, jobs, alloc, time.time())
+
+    def _opt_inputs(self, site, jobs: list, alloc: dict, now: float):
+        """solve 입력 (robots, jobs, tmat, info). 맡길 작업이나 로봇이 없으면 None. 거리는 같은 맵 직선 근사."""
+        from fms_server.allocator_opt import MAX_JOBS, OptJob, OptRobot
+        from fms_server.assign import eligible
+        limit = int(alloc.get("reassign_max", 2))
+        lock_m = float(alloc.get("reassign_lock_sec", 2.0)) * ROBOT_SPEED_M_S
+        planned = {j.planned_robot: j for j in self._planned_jobs() if j.site_id == site.site_id}
+        robots, start_of, info = [], {}, {"robots": {}, "jobs": {}}
+        movable: list = []
+        for record in self._fleet.all():
+            rid = record.robot_id
+            assignment = site.robots.get(rid)
+            if (assignment is None or rid in self._quarantine or record.state is None or not assignment.in_service
+                    or record.liveness(self._fleet.stale_after) != RobotLiveness.ONLINE
+                    or site.paused_for(assignment.map_id)):
+                continue
+            current = self._active_job(rid)
+            have = planned.get(rid)
+            if have is not None:
+                if (have.reassign_count >= limit or have.robot_id or current is None
+                        or self._remaining_m(record, current) <= lock_m):
+                    continue   # 고정된 사전 배정 (횟수 초과·지정 로봇·잠금) — 이 로봇은 이번 계획에서 뺀다
+                movable.append(have)
+            if current is None:
+                if not record.available_for_job(self._fleet.stale_after):
+                    continue
+                ready, pos = 0.0, (assignment.map_id, record.state.pose.x, record.state.pose.y)
+            else:
+                if current.system or current.status == JobStatus.CANCELING or not current.resolved_steps:
+                    continue
+                end = current.resolved_steps[-1]
+                ready = self._remaining_m(record, current) / ROBOT_SPEED_M_S
+                pos = (end["map_id"], end["pose"]["x"], end["pose"]["y"])
+            robots.append(OptRobot(rid, ready))
+            start_of[rid] = pos
+            info["robots"][rid] = {"record": record, "assignment": assignment, "idle": current is None,
+                                   "ready": ready}
+        if not robots:
+            return None
+        pool = [j for j in jobs if j.status == JobStatus.PENDING and j.auto_assign and not j.system and j.resolved_steps
+                and not ((_epoch(j.not_before) or 0) > now) and j.job_id not in self._route_backoff
+                and not self._inbound_full(j, int(alloc.get("default_max_inbound") or 0))]
+        pool += [j for j in movable if j.resolved_steps]
+        pool = sorted(pool, key=lambda j: (-j.priority, j.created_at, j.job_id))[:MAX_JOBS]
+        if not pool:
+            return None
+        policy = self._policy(site.site_id)
+        opt_jobs, start, between = [], {}, {}
+
+        def seconds(a, b):
+            return math.hypot(a[1] - b[1], a[2] - b[2]) / ROBOT_SPEED_M_S
+
+        for job in pool:
+            steps = job.resolved_steps
+            first = (steps[0]["map_id"], steps[0]["pose"]["x"], steps[0]["pose"]["y"])
+            path = sum(math.hypot(b["pose"]["x"] - a["pose"]["x"], b["pose"]["y"] - a["pose"]["y"])
+                       for a, b in zip(steps, steps[1:]) if a["map_id"] == b["map_id"])
+            allowed = set()
+            for rid, meta in info["robots"].items():
+                if job.robot_id and rid != job.robot_id:
+                    continue
+                if eligible(job, meta["record"], meta["assignment"], policy):
+                    continue
+                if start_of[rid][0] != first[0]:
+                    continue   # 층을 넘는 계획은 하지 않는다
+                allowed.add(rid)
+                start[(rid, job.job_id)] = seconds(start_of[rid], first)
+            deadline = _epoch(job.deadline)
+            opt_jobs.append(OptJob(job.job_id, path / ROBOT_SPEED_M_S,
+                                   None if deadline is None else deadline - now, allowed))
+            info["jobs"][job.job_id] = job
+        for a in pool:
+            end = a.resolved_steps[-1]
+            for b in pool:
+                first = b.resolved_steps[0]
+                if a is not b and end["map_id"] == first["map_id"]:
+                    between[(a.job_id, b.job_id)] = seconds((end["map_id"], end["pose"]["x"], end["pose"]["y"]),
+                                                            (first["map_id"], first["pose"]["x"], first["pose"]["y"]))
+        info["start"] = start
+        info["duration"] = {j.job_id: j.duration_s for j in opt_jobs}
+        return robots, opt_jobs, {"start": start, "between": between}, info
+
+    def _apply_opt_plan(self, plan, info: dict, alloc: dict, urgent: bool) -> None:
+        """로봇별 첫 작업을 반영한다. 기존 PLANNED 의 이동부터, 그다음 새 배정."""
+        ratio = 1.0 - float(alloc.get("reassign_threshold_pct", 10.0)) / 100.0
+        trigger = "REASSIGN_URGENT" if urgent else "REASSIGN_OPT"
+        robots, jobs = info["robots"], info["jobs"]
+
+        def terms(job_id: str, robot_id: str) -> dict:
+            return {robot_id: {"total": plan.completion.get(job_id, 0.0), "completion_s": plan.completion.get(job_id),
+                               "late_s": plan.late.get(job_id), "objective": round(plan.objective, 3),
+                               "optimal": plan.optimal, "opt": True}}
+
+        def record(job, robot_id: str, data: dict, kind: str, ranked=None) -> None:
+            for recorder in self.assignment_recorders:
+                try:
+                    recorder(job, robot_id, ranked or [robot_id], data, strategy="OPT", trigger_kind=kind)
+                except Exception:
+                    log.exception("배정 근거 기록 실패: %s", job.job_id)
+
+        first = plan.first_jobs()
+        busy_planned = {j.planned_robot for j in self._planned_jobs()}
+        # 1) 기존 PLANNED 를 다른 로봇으로 (그 로봇 순서의 첫 작업일 때만)
+        for robot_id, job_id in first.items():
+            job = jobs[job_id]
+            if job.status != JobStatus.PLANNED or job.planned_robot == robot_id:
+                continue
+            old_robot = job.planned_robot
+            old_meta = robots.get(old_robot)
+            key = (old_robot, job_id)
+            if old_meta is None or key not in info["start"]:
+                continue
+            old = old_meta["ready"] + info["start"][key] + info["duration"][job_id]
+            new = plan.completion.get(job_id)
+            if new is None or new > old * ratio:
+                continue   # 임계 비율만큼 줄지 않으면 그대로 둔다
+            if not robots[robot_id]["idle"] and robot_id in busy_planned:
+                continue   # 그 로봇에는 이미 다른 사전 배정이 있다 (로봇당 1건)
+            self._event("job.replanned", job, "info", from_robot=old_robot, to_robot=robot_id,
+                        old_cost=round(old, 3), new_cost=round(new, 3), strategy="OPT")
+            data = terms(job_id, robot_id)
+            data[old_robot] = {"total": round(old, 3)}
+            record(job, robot_id, data, trigger, [robot_id, old_robot])
+            busy_planned.discard(old_robot)
+            if robots[robot_id]["idle"]:
+                self._release_plan(job, f"재배치(OPT): 비어 있는 {robot_id} 가 더 빠르다", count=True)
+                self._opt_dispatch(job, robot_id)
+            else:
+                job.planned_robot, job.planned_cost = robot_id, new
+                job.reassign_count += 1
+                job.planned_at = _now_iso()
+                job.touch()
+                self._store.save(job)
+                busy_planned.add(robot_id)
+        # 2) PENDING 작업을 새로 맡긴다
+        for robot_id, job_id in first.items():
+            job = jobs[job_id]
+            if job.status != JobStatus.PENDING:
+                continue
+            if robots[robot_id]["idle"]:
+                if self._opt_dispatch(job, robot_id):
+                    record(job, robot_id, terms(job_id, robot_id), "ASSIGN")
+                continue
+            if robot_id in busy_planned:
+                continue
+            job.status, job.planned_robot, job.planned_cost = JobStatus.PLANNED, robot_id, plan.completion[job_id]
+            job.planned_at, job.error = _now_iso(), None
+            job.touch()
+            self._store.save(job)
+            busy_planned.add(robot_id)
+            self._event("job.planned", job, planned_robot=robot_id, cost=plan.completion[job_id], strategy="OPT")
+            record(job, robot_id, terms(job_id, robot_id), "ASSIGN")
+
+    def _opt_dispatch(self, job: Job, robot_id: str) -> bool:
+        try:
+            self.dispatch(job.job_id, robot_id)
+            return True
+        except JobError as exc:
+            job.error = str(exc)
+            self._store.save(job)
+            return False
 
     # -- 할당 전략 (FR-S-04) --------------------------------------------------
 
@@ -1814,8 +2358,6 @@ class JobCoordinator:
         if analysis["deadlocks"]:
             if not traffic.revoke_safe(analysis):
                 self._resolve_deadlocks(analysis, now)
-        # 일반 ZONE의 신규 회피는 위 main 경로가 맡고, 기존 회피의 정리·재개는 계속 처리한다.
-        self.deadlocks.tick(analysis,now,zone_recovery=False)
         # 길을 막고 선 유휴 로봇을 대기 위치로 보낸다 (자동 충전·대기 관리자가 있을 때만).
         requests, traffic.aside_requests = traffic.aside_requests, set()
         if self.battery is not None:
@@ -1885,8 +2427,6 @@ class JobCoordinator:
         working = [j for j in self._store.jobs_for_robot(event.robot_id)
                    if j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)]
         for job in working:
-            if self.deadlocks.on_state(job,event.record.state):
-                continue
             if job.plan and job.status != JobStatus.CANCELING:
                 self._step_multi(job)
             else:
@@ -1901,8 +2441,6 @@ class JobCoordinator:
             return
         for job in sorted(self._store.list(), key=lambda j: (j.dispatched_at or j.created_at, j.job_id)):
             if not job.traffic or job.status not in (JobStatus.ASSIGNED, JobStatus.WORKING):
-                continue
-            if self.deadlocks.blocked_job(job):
                 continue
             if job.traffic.get("rerouting"):
                 continue   # 취소하고 다시 보내는 중이다. 낡은 오더에 허가를 더 내보내지 않는다
@@ -1936,11 +2474,6 @@ class JobCoordinator:
         tried = traffic.__dict__.setdefault("deadlock_tried", {})
         sent = []
         for deadlock in analysis["deadlocks"]:
-            # 혼합 순환 전체를 한 회피기가 맡는다. ZONE 로봇과 예약 로봇을 각각 취소하지 않는다.
-            members = [j for j in self._store.list() if j.robot_id in deadlock['robots'] and not j.status.terminal]
-            if any(j.traffic.get('reservation') or j.traffic.get('roadmap')
-                   or j.traffic.get('deadlock_recovery') for j in members):
-                continue
             key = frozenset(deadlock["robots"])
             if now - deadlock["since"] < DEADLOCK_RESOLVE_AFTER or now - tried.get(key, -1e9) < DEADLOCK_RESOLVE_COOLDOWN:
                 continue
@@ -1981,7 +2514,6 @@ class JobCoordinator:
     def _detour_candidate(self, job: Optional[Job], reroute_max: int):
         """회피 노드로 보내도 되는 작업이면 (이어받을 명령 번호, State), 아니면 None."""
         if (job is None or job.plan or not job.robot_id or not job.traffic or job.traffic.get("rerouting")
-                or job.traffic.get('deadlock_recovery') or self.deadlocks.blocks(job.site_id,job.traffic.get('map_id'))
                 or job.traffic.get("reservation") or job.traffic.get("roadmap") or job.reroutes >= reroute_max):
             return None
         if any(v["job"] == job.job_id and v["kind"] == "zone" for v in self.traffic.data["leases"].values()):

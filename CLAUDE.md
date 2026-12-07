@@ -32,7 +32,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11+
 .venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000   # UI: / , API 문서: /docs , 상태: /health
-.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체; 최근 지표·통합 검증 결과는 docs/kpi.md
+.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (486개, 최근 약 23분)
 .venv/bin/python -m pytest fms_server/tests/test_task.py -q          # 파일 하나
 .venv/bin/python -m pytest fms_server/tests/test_task.py::test_이름 -q   # 테스트 하나 (-k 패턴도 가능)
 node --test fms_server/tests/zone-geometry.test.js                   # JS 기하 테스트
@@ -63,16 +63,6 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - 단위: API 의 `theta` 는 라디안, 웹 입력과 구역 `rotation` 은 도(°).
 
 ## 구조
-
-- FR-S-13의 대기/BUSY 구간 적분은 `kpi_intervals.py`, 기존 KPI 확장은 `kpi.py`, 실행별 TB-20/21 연결은 `run_metrics.py`다. 실행 등록·중지는 #46 담당 범위이며, 범위가 섞인 실행은 저장을 거부한다. [문서](docs/kpi.md).
-
-- FR-S-09 일반 ZONE 회피는 main의 `task.py` 경로를 사용한다. 예약·로드맵 회피와 이미 진행 중인 회피 상태 정리는 `deadlock_recovery.py`와 기존 작업 JSON에 둔다. 두 경로는 신규 회피를 중복 발행하지 않는다. 새 State로 취소·정지·실제 이탈을 확인하고 작업을 재개한다. [문서](docs/deadlock-recovery.md).
-
-- FR-S-24는 main의 `wait_point/max_inbound`를 사용한다. ZONE은 `traffic.py`의 location 임대, RESERVATION은 `location_access.py`의 대기 경계를 사용하고 상한 계산은 `_inbound_full()`로 공유한다. #61은 팀장이 main에서 완료했다. [문서](docs/location-access.md).
-
-- FR-A-08 편집은 React `/react/#/admin/roadmap` 하나를 사용한다. 기존 맵 관리 버튼은 이 화면으로 이동한다. 저장 전 검사는 `api/roadmaps.py`의 /validate다. [문서](docs/roadmap-editing.md).
-
-- 점유 원 겹침은 main의 `overlap.py` Fleet 리스너 하나를 사용한다(최소 판정 간격 200ms). 예전 `overlaps.py`는 서버에 연결하지 않으며 KPI는 이전 OVERLAP과 신규 traffic.overlap 이력을 읽는다. [문서](docs/overlap-detection.md).
 
 세부는 [docs/architecture.md](docs/architecture.md), 기능별로 [docs/traffic.md](docs/traffic.md)·[docs/autodoor.md](docs/autodoor.md)·[docs/elevators.md](docs/elevators.md)·[docs/pickup-station.md](docs/pickup-station.md), 제약은 [docs/known-issues.md](docs/known-issues.md), 미구현 기능 계획은 [docs/roadmap.md](docs/roadmap.md). 요약:
 
@@ -106,7 +96,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `assigned` 는 로봇 수신 확인 전에도 예약을 유지한다. 수신 여부가 불명확한 작업은 자동 재게시하지 않는다 (중복 실행 방지). 예외: 연결 끊김(OFFLINE·LWT)·오류(ERROR·FATAL)로 실패한 작업은 복제해 재배정하고, 원래 로봇은 옛 오더 취소 확인 전까지 배정에서 뺀다 ([장애 재배정](docs/operations.md#장애-재배정)). STALE 은 복제하지 않는다. 교통 예약도 TTL 로 풀지 않고 새 State 의 증거(노드 통과·차체 이탈·정지)로만 푼다.
 - API 오류 규약: 도메인 예외 `*NotFound` -> 404, `*Error` -> 422, 버전·상태 충돌 -> 409.
 
-### 로드맵 (FR-A-07 / FR-A-08 / FR-S-05)
+### 로드맵 (FR-A-07 / FR-A-08 일부 / FR-S-05)
 
 - 생성/저장/경로 계산은 `api/roadmaps.py`, 골격화는 `mapkit/roadmap.py`, sqlite는 `roadmaps.py`, A*는 `planner.py`다.
 - #32는 생성 초안, 저장 API·저장 전 검사(`/validate`)·수동 편집 화면(React `/admin/roadmap`)은 #33이다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다.
@@ -114,11 +104,9 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
 - 작업 배정의 활성화 확인은 `RoadmapStore.is_enabled_for_jobs()`로 메타데이터만 조회한다. 비활성/메타데이터 없음이면 전체 그래프·격자를 읽지 않는다. 서버는 공유 AppDb를 주입하며 미주입/경로 불일치의 독립 연결은 시험·CLI용이다.
 
-### 시공간 예약·연속 통행권·지연 재계산 (FR-S-06/07/08)
+### 시공간 예약·연속 통행권 (FR-S-06/07)
 
 - `reservations.py`는 메모리 시간표·원자적 예약 계산, `reservation_strategy.py`는 실제 사용권·복원·스냅샷을 담당한다. 설정과 API는 [docs/spatiotemporal-reservations.md](docs/spatiotemporal-reservations.md).
-- 기본 ZONE을 유지한다. RESERVATION은 기본 다음 3노드(lookahead_nodes 1~5)의 연속 허가를 진행 보고로 확장한다. 변경 때만 order_update_id를 1 증가시키고 발행하며 기존 허가는 축소하지 않는다. 시간 만료로 사용권을 해제하지 않는다.
-- FR-S-08은 새 유효 State의 0.5초 초과 지연을 남은 시간창과 뒤 미허가 예약에 원자적으로 반영한다. 이미 보유한 사용권과 해제 기록을 보존하며 시간창 충돌/오류 또는 grant_not_before 대기 중에는 추가 허가만 보류한다. 재계산 상태도 작업 스냅샷으로 복원하며 시간창 수정만으로 오더를 재발행하지 않는다.
-- 재계산과 오류 재시도는 1초 간격으로 제한하고, 같은 현장의 변경은 JSON 한 번으로 저장한다. 그래프 밖의 기존 gate 노드도 오더 경로를 따라 지연을 추적한다. 미허가 대기 오더는 실행 로봇의 지연 전파만 받으며 주행 지연의 주체로 재계산하지 않는다.
+- 기본 ZONE을 유지한다. RESERVATION은 기본 다음 3노드(lookahead_nodes 1~5)의 연속 허가를 진행 보고로 확장한다. 변경 때만 order_update_id를 1 증가시키고 발행하며 기존 허가는 축소하지 않는다. 시간 만료로 사용권을 해제하지 않는다. #59 지연 재계산은 늦은 로봇의 뒤 시간창만 미루고 통행권 경계는 바꾸지 않는다.
 - 자원별 진입·이탈 오더 순번과 허가·보유·해제 경계를 저장한다. 통로 전체와 양끝 연결선은 함께 확보하고, 유효한 새 State와 차체 이탈을 확인한 자원만 해제한다. 복원은 #57 전체 경로 스냅샷도 지원하며 새 보고 전에는 허가를 확장하지 않는다.
 - 예약 경계는 경유점 축소로 없애지 않는다. 미해제 사용권이 있으면 맵/로봇 배정 편집·작업 삭제를 차단한다. 새 State의 같은 맵·정지 증거와 기존 작업 스냅샷을 사용한다.

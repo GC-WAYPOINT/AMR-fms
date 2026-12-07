@@ -31,7 +31,7 @@ log = logging.getLogger("fms.pickup_stations")
 
 STATION_PREFIX = "PS-"
 ACTIVE_JOB_STATUSES = ("assigned", "working", "canceling")
-OPEN_JOB_STATUSES = ("blocked", "pending", *ACTIVE_JOB_STATUSES)
+OPEN_JOB_STATUSES = ("blocked", "planned", "pending", *ACTIVE_JOB_STATUSES)
 
 
 class PickupStationError(Exception):

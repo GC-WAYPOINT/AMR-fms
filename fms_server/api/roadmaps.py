@@ -126,8 +126,8 @@ def save_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
 
 
 @router.post('/validate')
-def validate_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request, legacy: bool = False):
-    """v0.7.1 형식이 기본이다. 이전 편집기의 legacy 형식도 저장 없이 제공한다."""
+def validate_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request):
+    """FR-A-08 저장 전 연결성·기하·목적지 매핑 검사. 저장하지 않는다. 문제를 모두 모아 돌려준다."""
     _admin(request)
     try:
         if body.map_id != map_id:
@@ -136,12 +136,7 @@ def validate_roadmap(site_id: str, map_id: str, body: Roadmap, request: Request,
         model = store.load_map_model(map_id, version)
         locations = [(loc.name, loc.x, loc.y) for loc in request.app.state.sites.location_store(site_id).list()
                      if loc.map_id == map_id]
-        result = check_roadmap(body, model, locations)
-        _context(request, site_id, map_id, version)
-        if legacy:
-            return {'valid': result['ok'], 'errors': [i['message'] for i in result['issues']],
-                    'components': [sorted(c) for c in components(body)]}
-        return result
+        return check_roadmap(body, model, locations)
     except (SiteNotFound, MapStoreError, RoadmapError) as exc:
         raise _error(exc) from None
 

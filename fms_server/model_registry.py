@@ -143,6 +143,7 @@ class ModelRegistry:
             "id": model["id"], "version": model.get("version"),
             "map_id": model.get("map_id"), "created_at": model.get("created_at"),
             "active": model["active"], "accepted": model.get("accepted", False),
+            "artifact": model.get("artifact"),
             "dataset": model.get("dataset", {}), "params": model.get("params", {}),
             "metrics": model.get("metrics", {}),
             "training_curve": model.get("metrics", {}).get("history", []),

@@ -67,6 +67,12 @@ def test_api_default_selection_read_only_snapshot_and_preserved_floor_limit(env)
     data = response.json()
     assert {i['kind'] for i in data['items']} == {'NODE','EDGE'}
     assert all(i['robot_id'] == 'R1' and i['map_version'] == e['version'] for i in data['items'])
+    assert all(len(i['geometry']) in (1, 2) for i in data['items'])       # 뷰어 표시용 좌표 (SIM-16)
+    uid = e['registry'].map_store('hq').map_uid('f1')
+    by_uid = e['client'].get('/api/v1/traffic/reservations',params={'map_uid':uid})
+    assert by_uid.status_code == 200 and len(by_uid.json()['items']) == len(data['items'])
+    assert e['client'].get('/api/v1/traffic/reservations',params={'map_uid':'nope'}).status_code == 404
+    assert e['client'].get('/api/v1/traffic/reservations').status_code == 422
     assert e['coord'].traffic.reservations.table.plans() == before
     for query in ({'horizon_s':0},{'horizon_s':'nan'},{'horizon_s':3601}):
         assert e['client'].get(BASE+'/traffic/reservations',params=query).status_code == 422
@@ -264,11 +270,7 @@ def test_late_robot_replans_following_windows_without_widening_permission(env, m
         strategy = e['coord'].traffic.reservations
         before = strategy._plan(job)
         late = max(s.expected_enter for s in before.slots) + 30
-        order = Order.model_validate(job.order_snapshot)  # 첫 진행 보고 뒤 발행된 최신 허가를 수신 확인한다.
         released = [n.released for n in Order.model_validate(job.order_snapshot).nodes]
-        # 통합 경로는 새 State의 지연 증거로 재계산한다. 경과 시각만으로 허가를 바꾸지 않는다.
-        monkeypatch.setattr('time.time', lambda: late)
-        e['report']('R1', order.nodes[0].position.x, order.nodes[0].position.y, order=order, node=0)
         strategy.reconcile(late)
         after = strategy._plan(job)
         assert after.grant_end == before.grant_end and after.held_slots == before.held_slots

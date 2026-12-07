@@ -50,14 +50,6 @@ class OverlapMonitor:
             if (s is None or not s.map_id or s.localization != LocalizationState.LOCALIZED
                     or r.liveness(self.fleet.stale_after) != RobotLiveness.ONLINE):
                 continue
-            if self.registry is not None:
-                assignment = self.registry.assignment_for(r.robot_id)
-                if assignment is None:
-                    continue
-                store = self.registry.map_store(assignment.site_id)
-                if (s.map_id != store.map_uid(assignment.map_id)
-                        or s.map_version != store.active_version(assignment.map_id)):
-                    continue
             out.append((r.robot_id, s))
         return out
 
@@ -68,8 +60,7 @@ class OverlapMonitor:
         seen, new = set(), []
         for i, (a, sa) in enumerate(robots):
             for b, sb in robots[i + 1:]:
-                if (sa.map_id != sb.map_id or sa.map_version != sb.map_version
-                        or (self.registry is not None and self._site(a) != self._site(b))):
+                if sa.map_id != sb.map_id:
                     continue
                 distance = math.hypot(sa.pose.x - sb.pose.x, sa.pose.y - sb.pose.y)
                 limit = occupancy_radius(sa) + occupancy_radius(sb)
@@ -84,7 +75,6 @@ class OverlapMonitor:
                                                  "y": round((sa.pose.y + sb.pose.y) / 2, 2), "limit": limit}
                     self.total += 1
                     item = {"robots": list(pair), "distance": round(distance, 3), "limit": round(limit, 3),
-                            "map_version": sa.map_version,
                             "map_uid": sa.map_id, "x": entry["x"], "y": entry["y"]}
                     new.append(item)
                     self._emit("traffic.overlap", "warning", site_id=self._site(a), **item)

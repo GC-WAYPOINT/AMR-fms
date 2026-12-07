@@ -38,32 +38,6 @@ def test_only_same_map_and_localized_robots_are_compared():
     assert mon.tick(0.0) == [] and log == []
 
 
-def test_different_map_versions_are_not_one_overlap_pair():
-    fleet, log = Fleet(), []
-    mon = OverlapMonitor(fleet, lambda kind, **d: log.append(kind))
-    put(fleet, 'A', 0, 0)
-    put(fleet, 'B', .1, 0, map_version='old')
-    assert mon.tick(0) == [] and log == []
-
-
-def test_runtime_requires_registered_active_map_reports():
-    """서버에 연결된 판정기는 등록·활성 버전을 확인한 보고만 지표에 포함한다."""
-    from types import SimpleNamespace
-    fleet, log = Fleet(), []
-    assignments = {'A': SimpleNamespace(site_id='hq', map_id='floor'),
-                   'B': SimpleNamespace(site_id='hq', map_id='floor')}
-    store = SimpleNamespace(map_uid=lambda mid: 'm1', active_version=lambda mid: 'v1')
-    registry = SimpleNamespace(assignment_for=assignments.get, map_store=lambda site: store)
-    mon = OverlapMonitor(fleet, lambda kind, **d: log.append((kind, d)), registry=registry)
-    put(fleet, 'A', 0, 0)
-    put(fleet, 'B', .1, 0, map_version='old')
-    put(fleet, 'unregistered', .2, 0)
-    assert mon.tick(0) == []
-    put(fleet, 'B', .1, 0)
-    assert len(mon.tick(.2)) == 1
-    assert log[0][1]['site_id'] == 'hq' and log[0][1]['map_version'] == 'v1'
-
-
 def test_state_reports_drive_judgement_at_most_every_period():
     fleet, log, clock = Fleet(), [], [0.0]
     mon = OverlapMonitor(fleet, lambda kind, **d: log.append(kind), clock=lambda: clock[0])

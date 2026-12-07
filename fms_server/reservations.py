@@ -1,4 +1,4 @@
-"""FR-S-06/07/08: 메모리 자원 시간표와 통행권 상태. 시각 만료는 해제 증거가 아니다.
+"""FR-S-06/07: 메모리 자원 시간표와 통행권 상태. 시각 만료는 해제 증거가 아니다.
 
 계획 계산/원자적 저장만 담당한다. 실제 허가·해제는 reservation_strategy가 새 State로 판단한다.
 단위는 epoch 초이며 시간창은 [enter, exit)이다. SQL이나 별도 주기 스레드는 만들지 않는다.
@@ -77,10 +77,6 @@ class Reservation:
     cleared_slots: tuple[int, ...] = ()
     last_progress: int = -1
     progress_timestamp: float = 0.
-    reschedule_count: int = 0
-    rescheduled_at: float = 0.
-    grant_not_before: float = 0.
-    progress_expected_at: float = 0.
 
     def __post_init__(self):
         positive(self.requested_at,'requested_at',zero=True)
@@ -103,11 +99,6 @@ class Reservation:
                                      or self.grant_end>=0 and not self.released):
             raise ReservationError('새 통행권에는 오더 자원 경계와 허가 의도가 필요합니다.')
         positive(self.progress_timestamp,'progress_timestamp',zero=True)
-        positive(self.rescheduled_at,'rescheduled_at',zero=True)
-        positive(self.grant_not_before,'grant_not_before',zero=True)
-        positive(self.progress_expected_at,'예상 진행 시각',zero=True)
-        if not isinstance(self.reschedule_count,int) or isinstance(self.reschedule_count,bool) or self.reschedule_count < 0:
-            raise ReservationError('재계산 횟수가 올바르지 않습니다.')
 
     @property
     def held_indices(self):
@@ -276,110 +267,6 @@ class ReservationTable:
                 return min(s.exit for s in active) - candidate.enter
         return None
 
-    @staticmethod
-    def _merged(slots):
-        """한 로봇의 같은 자원 안전 여유를 합쳐 용량을 중복 계산하지 않는다."""
-        merged = []
-        for slot in sorted(slots,key=lambda s:(s.conflict_key,s.enter)):
-            if merged and merged[-1].conflict_key == slot.conflict_key and merged[-1].exit >= slot.enter:
-                merged[-1] = replace(merged[-1],exit=max(merged[-1].exit,slot.exit))
-            else:
-                merged.append(slot)
-        return merged
-
-    def _shift(self, slots, existing, *, max_wait):
-        shift = 0.
-        for _ in range(len(existing)*len(slots)+1):
-            blocked = [self._capacity_blocked(s,existing,shift) for s in slots]
-            next_shift = max((s for s in blocked if s is not None),default=None)
-            if next_shift is None:
-                return shift
-            shift = max(next_shift,math.nextafter(shift,math.inf))
-            if shift > max_wait:
-                raise ReservationError('예약 가능한 시간창을 대기 한도 안에서 찾지 못했습니다.')
-        raise ReservationError('예약 시간창 탐색 한도를 넘었습니다.')
-
-    def delay(self, order_id, seconds, *, now, max_wait=3600.):
-        """실제 지연과 뒤 미허가 예약을 한 번에 반영한다. 확보한 사용권은 움직이지 않는다.
-
-        지연 로봇의 보유 창은 시작을 보존하고 끝만 늘린다. 다른 보유 창은 고정하며,
-        미허가 구간만 뒤로 민다. 한 계산이라도 실패하면 전체 시간표를 보존한다.
-        """
-        positive(seconds,'지연 시간')
-        positive(now,'재계산 시각',zero=True)
-        positive(max_wait,'대기 한도',zero=True)
-        with self._lock:
-            target = self._plans[order_id]
-            scope = (target.site_id,target.map_id,target.map_version)
-            plans = {p.order_id:p for p in self._plans.values()
-                     if (p.site_id,p.map_id,p.map_version) == scope}
-            held = target.held_indices
-            slots = tuple(s if i in target.cleared_slots else replace(s,
-                enter=s.enter if i in held else s.enter+seconds,
-                exit=s.exit+seconds,
-                expected_enter=s.expected_enter if i in held and (s.entry_seq is None or s.entry_seq <= target.last_progress)
-                               else s.expected_enter+seconds,
-                expected_exit=s.expected_exit+seconds) for i,s in enumerate(target.slots))
-            plans[order_id] = replace(target,slots=slots,
-                start_at=target.start_at if target.released else target.start_at+seconds,
-                progress_expected_at=target.progress_expected_at+seconds if target.progress_expected_at else 0.)
-            # 실제 사용권끼리 이미 충돌하면 철회하거나 덮어쓰지 않고 확장을 보류하게 한다.
-            for plan in plans.values():
-                own = self._merged(s for i,s in enumerate(plan.slots) if i in plan.held_indices)
-                other = [s for p in plans.values() if p.order_id != plan.order_id
-                         for s in self._merged(s for i,s in enumerate(p.slots) if i in p.held_indices)]
-                if any(self._capacity_blocked(s,other,0.) is not None for s in own):
-                    raise ReservationError('이미 확보한 사용권의 시간창 충돌을 확인해야 합니다.')
-            scheduled = set()
-            sequence = [order_id,*(p.order_id for p in sorted(plans.values(),
-                        key=lambda p:(p.requested_at,p.order_id)) if p.order_id != order_id)]
-            for key in sequence:
-                plan = plans[key]
-                free = {i for i in range(len(plan.slots))
-                        if i not in plan.held_indices and i not in plan.cleared_slots}
-                existing = [s for p in plans.values() if p.order_id != key
-                            for s in self._merged(s for i,s in enumerate(p.slots)
-                                if i not in p.cleared_slots and (p.order_id in scheduled or i in p.held_indices))]
-                shift = self._shift([s for i,s in enumerate(plan.slots) if i in free],existing,max_wait=max_wait)
-                if shift:
-                    shifted = tuple(replace(s,enter=s.enter+shift,exit=s.exit+shift,
-                        expected_enter=s.expected_enter+shift,expected_exit=s.expected_exit+shift)
-                        if i in free else s for i,s in enumerate(plan.slots))
-                    plan = replace(plan,slots=shifted,
-                        start_at=plan.start_at if plan.released else plan.start_at+shift,
-                        grant_not_before=max(plan.grant_not_before,now+shift) if plan.released else plan.grant_not_before)
-                plans[key] = plan
-                scheduled.add(key)
-            changed = []
-            for key,plan in plans.items():
-                if plan != self._plans[key]:
-                    changed.append(replace(plan,reschedule_count=plan.reschedule_count+1,rescheduled_at=now))
-            self._plans.update((p.order_id,p) for p in changed)
-            return tuple(changed)
-
-    def rebase_waiting(self, site_id, map_id, map_version, *, now):
-        """회피 후 미허가 시간표를 현재 시각부터 다시 배치한다. 실제 사용권은 보존한다."""
-        positive(now,'재예약 시각',zero=True)
-        with self._lock:
-            original=dict(self._plans)
-            waiting=[p for p in original.values() if (p.site_id,p.map_id,p.map_version)==(site_id,map_id,map_version)
-                     and not p.released and not p.held_indices and not p.cleared_slots and p.last_progress==-1]
-            try:
-                for p in waiting:del self._plans[p.order_id]
-                changed=[]
-                for p in sorted(waiting,key=lambda p:(p.requested_at,p.order_id)):
-                    slots=tuple(replace(s,enter=s.enter-p.start_at,exit=s.exit-p.start_at,
-                        expected_enter=s.expected_enter-p.start_at,expected_exit=s.expected_exit-p.start_at) for s in p.slots)
-                    new=self.reserve(site_id=p.site_id,map_id=p.map_id,map_version=p.map_version,
-                        robot_id=p.robot_id,order_id=p.order_id,job_id=p.job_id,slots=slots,t0=now,
-                        robot_radius=p.robot_radius,lookahead_nodes=p.lookahead_nodes)
-                    new=replace(new,requested_at=p.requested_at,reschedule_count=p.reschedule_count+1,rescheduled_at=now)
-                    self._plans[p.order_id]=new;changed.append(new)
-                return tuple(changed)
-            except Exception:
-                self._plans=original
-                raise
-
     def reserve(self, *, site_id, map_id, map_version, robot_id, order_id, job_id, slots, t0, max_wait=3600., robot_radius=.55,
                 lookahead_nodes=0):
         positive(t0, 't0', zero=True)
@@ -390,36 +277,49 @@ class ReservationTable:
         with self._lock:
             if order_id in self._plans:
                 raise ReservationError('이미 예약된 오더입니다.')
-            existing = []
-            for plan in self._plans.values():
-                if (plan.site_id, plan.map_id, plan.map_version) != (site_id, map_id, map_version):
-                    continue
-                # 같은 로봇이 한 자원을 여러 차례 쓰는 겹친 안전 여유는 중복 용량으로 세지 않는다.
-                merged = []
-                live = (s for i,s in enumerate(plan.slots) if i not in plan.cleared_slots)
-                for s in sorted(live, key=lambda s: (s.conflict_key, s.enter)):
-                    if merged and merged[-1].conflict_key == s.conflict_key and merged[-1].exit >= s.enter:
-                        merged[-1] = replace(merged[-1], exit=max(merged[-1].exit, s.exit))
-                    else:
-                        merged.append(s)
-                existing.extend(merged)
-            shift = t0
-            for _ in range(len(existing)*len(slots)+1):
-                blocked = [self._capacity_blocked(s, existing, shift) for s in slots]
-                next_shift = max((s for s in blocked if s is not None), default=None)
-                if next_shift is None:
-                    break
-                shift = max(next_shift, math.nextafter(shift, math.inf))
-                if shift-t0 > max_wait:
-                    raise ReservationError('예약 가능한 시간창을 대기 한도 안에서 찾지 못했습니다.')
-            else:
-                raise ReservationError('예약 시간창 탐색 한도를 넘었습니다.')
+            shift = self._find_shift(site_id, map_id, map_version, slots, t0, max_wait)
             shifted = tuple(replace(s, enter=s.enter+shift, exit=s.exit+shift,
                                     expected_enter=s.expected_enter+shift, expected_exit=s.expected_exit+shift) for s in slots)
             plan = Reservation(site_id, map_id, map_version, robot_id, order_id, job_id, t0, shift, shifted,
                                robot_radius=robot_radius,lookahead_nodes=lookahead_nodes)
             self._plans[order_id] = plan
             return plan
+
+    def _find_shift(self, site_id, map_id, map_version, slots, t0, max_wait, exclude_order=None):
+        """slots 를 다른 계획과 겹치지 않게 넣을 수 있는 가장 이른 출발 시각 (호출자가 락을 잡는다)."""
+        existing = []
+        for plan in self._plans.values():
+            if (plan.site_id, plan.map_id, plan.map_version) != (site_id, map_id, map_version):
+                continue
+            if exclude_order is not None and plan.order_id == exclude_order:
+                continue
+            # 같은 로봇이 한 자원을 여러 차례 쓰는 겹친 안전 여유는 중복 용량으로 세지 않는다.
+            merged = []
+            live = (s for i,s in enumerate(plan.slots) if i not in plan.cleared_slots)
+            for s in sorted(live, key=lambda s: (s.conflict_key, s.enter)):
+                if merged and merged[-1].conflict_key == s.conflict_key and merged[-1].exit >= s.enter:
+                    merged[-1] = replace(merged[-1], exit=max(merged[-1].exit, s.exit))
+                else:
+                    merged.append(s)
+            existing.extend(merged)
+        shift = t0
+        for _ in range(len(existing)*len(slots)+1):
+            blocked = [self._capacity_blocked(s, existing, shift) for s in slots]
+            next_shift = max((s for s in blocked if s is not None), default=None)
+            if next_shift is None:
+                return shift
+            shift = max(next_shift, math.nextafter(shift, math.inf))
+            if shift-t0 > max_wait:
+                raise ReservationError('예약 가능한 시간창을 대기 한도 안에서 찾지 못했습니다.')
+        raise ReservationError('예약 시간창 탐색 한도를 넘었습니다.')
+
+    def dry_reserve(self, *, site_id, map_id, map_version, slots, t0, max_wait=3600.):
+        """예약 테이블을 바꾸지 않고 출발 대기(초)를 계산한다 (설계서 FN-22, 통합 비용 FR-S-22)."""
+        positive(t0, 't0', zero=True)
+        if not slots:
+            raise ReservationError('예약 자원이 필요합니다.')
+        with self._lock:
+            return self._find_shift(site_id, map_id, map_version, slots, t0, max_wait) - t0
 
     def restore(self, plan):
         with self._lock:
@@ -441,16 +341,13 @@ class ReservationTable:
             self._plans[order_id] = plan
             return plan
 
-    def progress(self, order_id, sequence, timestamp, cleared=(), *, expected_at=None):
+    def progress(self, order_id, sequence, timestamp, cleared=()):
         """호출자가 확인한 새 State의 진행·차체 이탈 증거만 저장한다."""
         with self._lock:
             plan = self._plans[order_id]
             if sequence < plan.last_progress or timestamp <= plan.progress_timestamp or not set(cleared) <= plan.held_indices:
                 raise ReservationError('진행 보고가 오래됐거나 해제 증거가 올바르지 않습니다.')
-            if expected_at is not None:
-                positive(expected_at,'예상 진행 시각',zero=True)
             plan = replace(plan,last_progress=sequence,progress_timestamp=timestamp,
-                           progress_expected_at=plan.progress_expected_at if expected_at is None else expected_at,
                            held_slots=tuple(i for i in plan.held_slots if i not in cleared),
                            cleared_slots=tuple(sorted(set(plan.cleared_slots) | set(cleared))))
             self._plans[order_id] = plan
@@ -538,8 +435,7 @@ class ReservationTable:
                      expected_enter=s.expected_enter, expected_exit=s.expected_exit, released=i in p.held_indices,
                      overdue=s.exit < now,slot_index=i,entry_seq=s.entry_seq,exit_seq=s.exit_seq,
                      grant_end=p.grant_end,lookahead_nodes=p.lookahead_nodes,
-                     reschedule_count=p.reschedule_count,rescheduled_at=p.rescheduled_at,
-                     grant_not_before=p.grant_not_before)
+                     geometry=[list(pt) for pt in s.geometry])   # 뷰어 표시용 (SIM-16): NODE 점 1개, EDGE 양 끝
                 for p in self.plans() if p.site_id == site_id and p.map_id == map_id
                 for i,s in enumerate(p.slots) if i not in p.cleared_slots
                 and s.enter <= now+horizon_s and (s.exit >= now or p.start_at <= now)]

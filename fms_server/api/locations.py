@@ -17,7 +17,7 @@ import logging
 import copy
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel
 
 from fms_server.locations import LocationError, LocationNotFound, NamedLocation
 from fms_server.sites import SiteError, SiteNotFound
@@ -67,14 +67,6 @@ class LocationOut(BaseModel):
     created_at: str
     updated_at: str
     warnings: list[str] = []
-    waiting_location: str | None = None
-    max_approaching: int = 2
-
-
-class ApproachRequest(BaseModel):
-    model_config = ConfigDict(extra='forbid',strict=True)
-    waiting_location: str | None = None
-    max_approaching: int = Field(default=2,ge=1,le=50)
 
 
 # =============================================================================
@@ -101,7 +93,6 @@ def _out(request: Request, site_id: str, loc: NamedLocation, warnings: list[str]
         wait_point=loc.wait_point, max_inbound=loc.max_inbound,
         created_at=loc.created_at, updated_at=loc.updated_at,
         warnings=warnings or [],
-        waiting_location=loc.waiting_location,max_approaching=loc.max_approaching,
     )
 
 
@@ -247,17 +238,3 @@ def delete_location(site_id: str, name: str, request: Request):
     except LocationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"deleted": name, "site_id": site_id}
-
-
-@router.put('/{name}/approach', response_model=LocationOut)
-def configure_approach(site_id: str, name: str, body: ApproachRequest, request: Request):
-    if getattr(request.app.state.settings,'auth',False) and request.state.api_key['role']!='admin':
-        raise HTTPException(403,'대기·접근 설정은 admin 권한이 필요합니다.')
-    store = _store(request,site_id)
-    try:
-        with request.app.state.job_coordinator.lock:
-            return _out(request,site_id,store.configure_approach(name,body.waiting_location,body.max_approaching))
-    except LocationNotFound as exc:
-        raise HTTPException(404,str(exc)) from None
-    except LocationError as exc:
-        raise HTTPException(422,str(exc)) from None

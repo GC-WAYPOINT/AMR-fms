@@ -3,45 +3,19 @@
 지표:
 - 작업: 완료·실패·취소 수와 성공률, 배정 대기 시간, 수행 시간 (시스템 작업·배송 하위 작업은 따로 센다)
 - 로봇: 상태별 시간 비율(가동률), 주행 거리, 충전 횟수·시간 (`robot.usage` 가 원본)
-- 대기: 교통 대기, 승강기 임대 대기
+- 대기: 교통 대기, 승강기 임대 대기, 통행권 대기 비율 (교통 대기 합 ÷ 작업 수행(working) 시간, FR-S-13)
+- 안전: 교착·정체·겹침(`traffic.overlap`, FR-S-12) 횟수, 처리량(시간당 완료)
 - 배송: 리드타임 (첫 단계 기록 ~ done)
 """
 from __future__ import annotations
 
-import math
-from datetime import datetime
 from typing import Optional
-
-from fms_server import kpi_intervals
 
 BUCKETS = {"hour": 3600, "day": 86400}
 KINDS = ("job.assigned", "job.success", "job.failed", "job.canceled", "job.deadline_missed",
          "robot.usage", "robot.charging_started", "traffic.wait_end", "traffic.deadlock", "traffic.stall",
-         "elevator.lease", "OVERLAP", "traffic.overlap", "robot.error")
+         "traffic.overlap", "elevator.lease")
 STATUSES = ("working", "idle", "charging", "manual", "service", "error", "offline")
-
-
-def metric_values(result, events, jobs):
-    """설계서 지표 키. 기존 duration_avg(배정→완료)와 MT-02(생성→완료)를 구분한다."""
-    created = {j.job_id: datetime.fromisoformat(j.created_at.replace("Z", "+00:00")).timestamp()
-               for j in jobs if not j.system and j.created_at}
-    with events.db_lock:
-        rows = events.db.execute(
-            "SELECT job_id,ts FROM events WHERE site_id=? AND kind='job.success' AND ts>=? AND ts<?",
-            (result["site_id"], result["from"], result["to"])).fetchall()
-    durations = [ts-created[job] for job, ts in rows if job in created and ts >= created[job]]
-    total = result["totals"]
-    return {
-        "completed": total["completed"], "failed": total["failed"], "canceled": total["canceled"],
-        "throughput_per_h": total["completed"] * 3600 / (result["to"]-result["from"]),
-        "avg_completion_s": sum(durations)/len(durations)
-        if durations and len(durations) == total["completed"] else None,
-        "wait_ratio": total["wait_ratio"], "busy_seconds": total["busy_seconds"],
-        "waiting_seconds": total["waiting_seconds"],
-        "utilization": total["busy_seconds"] / total["online_seconds"] if total["online_seconds"] else None,
-        "deadlocks": total["deadlocks"], "stalls": total["stalls"], "overlaps": total["overlaps"],
-        "collisions": total["collisions"], "deadline_missed": total["deadline_missed"],
-    }
 
 
 def _avg(total: float, count: int) -> Optional[float]:
@@ -52,13 +26,15 @@ def _empty(start: float) -> dict:
     return {"start": start, "completed": 0, "failed": 0, "canceled": 0, "system_jobs": 0,
             "assign_wait": [0.0, 0], "duration": [0.0, 0], "distance": 0.0,
             "seconds": {s: 0.0 for s in STATUSES}, "charges": 0,
-            "traffic_wait": [0.0, 0], "elevator_wait": [0.0, 0], "deadlocks": 0, "stalls": 0,
-            "deadline_missed": 0, "overlaps": 0, "collisions": 0}
+            "traffic_wait": [0.0, 0], "elevator_wait": [0.0, 0], "deadlocks": 0, "stalls": 0, "overlaps": 0,
+            "deadline_missed": 0}
 
 
-def _finish(b: dict) -> dict:
+def _finish(b: dict, span: float) -> dict:
+    """span: 구간 길이(초). 처리량(시간당 완료) 계산에 쓴다."""
     done = b["completed"] + b["failed"]
     online = sum(v for k, v in b["seconds"].items() if k != "offline")
+    working = b["seconds"]["working"]
     return {
         "start": b["start"], "completed": b["completed"], "failed": b["failed"], "canceled": b["canceled"],
         "system_jobs": b["system_jobs"],
@@ -72,7 +48,11 @@ def _finish(b: dict) -> dict:
         "traffic_waits": b["traffic_wait"][1],
         "elevator_wait_avg": _avg(*b["elevator_wait"]), "elevator_wait_total": round(b["elevator_wait"][0], 1),
         "deadlocks": b["deadlocks"], "stalls": b["stalls"], "deadline_missed": b["deadline_missed"],
-        "overlaps": b["overlaps"], "collisions": b["collisions"],
+        "overlaps": b["overlaps"],
+        "throughput_per_h": round(b["completed"] / (span / 3600.0), 2) if span > 0 else None,
+        # 통행권 대기 비율 (설계서 FR-S-13·FR-U-16): 서서 기다린 교통 대기 합 ÷ 작업 수행 시간. 1 을 넘을 수 있다
+        # (여러 로봇이 같은 시각에 기다리면 대기 합이 늘어난다 — 둘 다 로봇·초 단위라 비율은 로봇 평균이다).
+        "wait_ratio": round(b["traffic_wait"][0] / working, 4) if working > 0 else None,
     }
 
 
@@ -108,10 +88,8 @@ def _apply(b: dict, event: dict) -> None:
         b["deadlocks"] += 1
     elif kind == "traffic.stall":
         b["stalls"] += 1
-    elif kind in ("OVERLAP", "traffic.overlap"):
+    elif kind == "traffic.overlap":
         b["overlaps"] += 1
-    elif kind == "robot.error" and data.get("error_type") == "COLLISION":
-        b["collisions"] += 1
     elif kind == "elevator.lease":
         if data.get("waited") is not None:
             b["elevator_wait"][0] += data["waited"]
@@ -119,12 +97,11 @@ def _apply(b: dict, event: dict) -> None:
 
 
 
-def compute(events, site_id: str, start: float, end: float, bucket: str = "hour", *,
-            robot_ids=None, job_ids=None, map_id=None, usage_snapshot=()) -> dict:
+def compute(events, site_id: str, start: float, end: float, bucket: str = "hour") -> dict:
     """[start, end) 구간의 KPI. `events` 는 EventLog."""
     if bucket not in BUCKETS:
         raise ValueError("bucket 은 hour 또는 day")
-    if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+    if end <= start:
         raise ValueError("to 는 from 보다 뒤여야 한다")
     size = BUCKETS[bucket]
     if (end - start) / size > 2000:
@@ -142,56 +119,22 @@ def compute(events, site_id: str, start: float, end: float, bucket: str = "hour"
     # 승강기 임대 이벤트는 site 를 모른다 (승강기 id 만 있다). 작업 id 접두어(site-J…)로 고른다.
     sql = (f"SELECT id, ts, site_id, kind, severity, robot_id, job_id, actor, data FROM events "
            f"WHERE ts >= ? AND ts < ? AND kind IN ({marks}) "
-           f"AND (site_id = ? OR (site_id IS NULL AND substr(job_id,1,length(?)) = ?)) ORDER BY id")
+           f"AND (site_id = ? OR (site_id IS NULL AND job_id LIKE ?)) ORDER BY id")
     from fms_server.events import _row
     with events.db_lock:
-        prefix = f"{site_id}-J"
-        rows = [_row(r) for r in events.db.execute(sql, (start, end, *KINDS, site_id, prefix, prefix)).fetchall()]
-        # 닫힌 구간의 끝이 to 뒤여도 일부가 조회 기간에 걸칠 수 있다. 열린 대기는 이전 시작도 읽는다.
-        interval_rows = [_row(r) for r in events.db.execute(
-            "SELECT id, ts, site_id, kind, severity, robot_id, job_id, actor, data FROM events "
-            "WHERE site_id = ? AND ((kind = 'robot.usage' AND ts >= ?) "
-            "OR kind = 'traffic.wait_end' OR (kind = 'traffic.wait' AND ts < ?)) ORDER BY ts, id",
-            (site_id, start, end)).fetchall()]
-
-    def selected(event):
-        if map_id is not None and event["data"].get("map_id",event["data"].get("map_uid")) not in (None, map_id):
-            return False
-        if robot_ids is None and job_ids is None:
-            return True
-        if event["job_id"] is not None and job_ids is not None and event["job_id"] not in job_ids:
-            return False
-        participants = event["data"].get("robots")
-        if participants:
-            return robot_ids is None or set(participants).issubset(robot_ids)
-        return (robot_ids is None or event["robot_id"] in robot_ids
-                or (event["robot_id"] is None and job_ids is not None and event["job_id"] in job_ids))
-
-    rows = [event for event in rows if selected(event)]
-    interval_rows = [event for event in interval_rows if selected(event)]
-    interval_rows.extend(event for event in usage_snapshot if event["site_id"] == site_id and selected(event))
-    intervals = kpi_intervals.collect(interval_rows, end)
+        rows = [_row(r) for r in events.db.execute(sql, (start, end, *KINDS, site_id, f"{site_id}-J%")).fetchall()]
     for event in rows:
         b = buckets.get(event["ts"] - (event["ts"] % size))
         if b is None:
             continue
         _apply(b, event)
         _apply(total, event)
-        if event["robot_id"] and event["kind"] in ("robot.usage", "robot.charging_started", "job.success", "job.failed",
-                                                   "traffic.wait_end", "robot.error"):
+        if event["robot_id"] and event["kind"] in ("robot.usage", "robot.charging_started", "job.success", "job.failed"):
             r = robots.setdefault(event["robot_id"], _empty(start))
             _apply(r, event)
-        if event["kind"] in ("OVERLAP", "traffic.overlap"):
-            for robot_id in set(event["data"].get("robots", [])):
-                _apply(robots.setdefault(robot_id, _empty(start)), event)
-    timing, robot_timing = kpi_intervals.measure(intervals, start, end)
-    for robot_id in robot_timing:
-        robots.setdefault(robot_id, _empty(start))
     return {
         "site_id": site_id, "from": start, "to": end, "bucket": bucket,
-        "totals": {**_finish(total), **timing},
-        "buckets": [{**_finish(b), **kpi_intervals.measure(intervals, max(start, b["start"]),
-                        min(end, b["start"] + size))[0]} for b in buckets.values()],
-        "robots": [dict(_finish(r), **robot_timing.get(robot_id, kpi_intervals.measure({}, start, end)[0]),
-                        robot_id=robot_id) for robot_id, r in sorted(robots.items())],
+        "totals": _finish(total, end - start),
+        "buckets": [_finish(b, size) for b in buckets.values()],
+        "robots": [dict(_finish(r, end - start), robot_id=robot_id) for robot_id, r in sorted(robots.items())],
     }

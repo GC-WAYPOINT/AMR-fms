@@ -1,7 +1,7 @@
-"""FR-S-06/07/08: 예약·연속 통행권·지연 재계산. 새 State로만 허가·해제한다.
+"""FR-S-06/07: 예약과 연속 통행권. 새 진행·차체 이탈 증거로만 허가·해제한다.
 
 기본 lookahead는 3노드다. 이전 전체 경로 사용권도 축소하지 않고 복원한다.
-지연은 남은 시간창에 반영하며 예측 시각만으로 실제 사용권을 해제하지 않는다.
+지연 재계산(FR-S-08, #59)은 뒤 예약 시간창만 미루고 예측 시각만으로 실제 사용권을 해제하지 않는다.
 """
 from __future__ import annotations
 
@@ -72,6 +72,18 @@ class ReservationStrategy:
                     log.exception('예약 복원 실패: %s — 예약 전략 신규 출발을 보류합니다.', job.job_id)
 
     def prepare(self, job, original, roadmap, state, options, order_nodes):
+        resources, speed = self._resources(job, original, roadmap, state, options, order_nodes)
+        return self._reserve(job, original, roadmap, state, options, order_nodes, resources)
+
+    def dry_prepare(self, job, original, roadmap, state, options, order_nodes):
+        """예약하지 않고 대기 포함 도착 예상 (FR-S-22 통합 비용). {wait_s, travel_s, arrival_s}."""
+        resources, _ = self._resources(job, original, roadmap, state, options, order_nodes)
+        wait = self.table.dry_reserve(site_id=job.site_id, map_id=job.traffic['map_id'], map_version=roadmap['version'],
+                                      slots=resources, t0=time.time())
+        travel = max((s.expected_exit for s in resources if s.kind == 'NODE'), default=0.)
+        return {'wait_s': round(wait, 3), 'travel_s': round(travel, 3), 'arrival_s': round(wait + travel, 3)}
+
+    def _resources(self, job, original, roadmap, state, options, order_nodes):
         if self.recovery_error:
             raise ReservationError('예약 복원 오류가 있어 신규 출발을 보류합니다.')
         if job.plan:
@@ -133,6 +145,9 @@ class ReservationStrategy:
                 extras.append(ResourceSlot('EDGE','gate-segment:'+key,-margin,finish+margin,0.,finish,
                                            seq,1,'gate-segment:'+key,(a,b),entry_seq=seq,exit_seq=seq))
             resources = (*resources,*extras)
+        return resources, speed
+
+    def _reserve(self, job, original, roadmap, state, options, order_nodes, resources):
         from fms_server.traffic import radius
         plan = self.table.reserve(site_id=job.site_id, map_id=job.traffic['map_id'],
                                   map_version=roadmap['version'], robot_id=job.robot_id,
@@ -246,13 +261,9 @@ class ReservationStrategy:
         issued = self.prefix(order)
         base = max(issued,plan.grant_end)
         target = max(base,min(plan.last_progress+plan.lookahead_nodes,len(order.nodes)-1,zone_through))
-        if job.traffic.get('reschedule_error') or time.time() < plan.grant_not_before:
-            self.traffic.set_waiting(job,'예약 시간창 확보 대기',phase='at_wait')
-            return base
-        # 복원·재계산 대기가 끝나도 현재 오더의 새 진행 증거 없이 더 늘리지 않는다.
-        if plan.released and (state.timestamp <= self.recovered_at or state.timestamp != plan.progress_timestamp
-                              or state.order_id != plan.order_id or state.order_update_id < order.order_update_id):
-            return base  # 새 증거 전에는 자원 대기 구간도 종료하지 않는다.
+        # 복원 때 새 State를 받기 전에는 저장된 허가 의도만 복구하고 더 늘리지 않는다.
+        if plan.released and state.timestamp <= self.recovered_at:
+            target = base
         granted,held,blocker = base,set(plan.held_indices),None
         for end in range(base+1,target+1):
             needed = self._needed(plan,end)
@@ -275,75 +286,8 @@ class ReservationStrategy:
             self.traffic.jobs.save(job)
         return granted
 
-    @staticmethod
-    def _expected_at(plan, order, sequence):
-        matches = [s for s in plan.slots if s.kind=='NODE' and s.entry_seq <= sequence <= s.exit_seq]
-        if matches:
-            return max(s.expected_exit for s in matches)
-        # 기존 존 gate가 삽입한 오더 노드는 그래프 NODE가 없다. 양쪽 그래프 노드의
-        # 시간과 실제 오더 꺾은선 거리로 도착 시각을 보간한다. gate도 지연 추적에서 빠뜨리지 않는다.
-        previous = [s for s in plan.slots if s.kind=='NODE' and s.exit_seq < sequence]
-        following = [s for s in plan.slots if s.kind=='NODE' and s.entry_seq > sequence]
-        if not previous or not following:
-            return 0.
-        a = max(previous,key=lambda s:(s.exit_seq,s.expected_exit))
-        b = min(following,key=lambda s:(s.entry_seq,s.expected_enter))
-        points = [a.geometry[0],*((n.position.x,n.position.y) for n in order.nodes[a.exit_seq+1:b.entry_seq+1])]
-        lengths = [math.dist(x,y) for x,y in zip(points,points[1:])]
-        total = sum(lengths)
-        fraction = sum(lengths[:sequence-a.exit_seq])/total if total else 0.
-        return a.expected_exit+fraction*max(0.,b.expected_enter-a.expected_exit)
-
-    @staticmethod
-    def _delay_seconds(plan, order, state, sequence):
-        """마지막 도착의 체류·회전 시간과 다음 구간 진행률에 맞춰 지연을 추정한다.
-
-        예정된 action 시간이 끝나기 전에는 정상 체류를 지연으로 세지 않는다.
-        노드 사이에서는 오더 구간에 투영한 진행률을 쓰며, 곡선 우회·감속의
-        오차는 후속 새 State로 보완한다. 점유 해제 판정에는 이 추정을 쓰지 않는다.
-        """
-        current = [s for s in plan.slots if s.kind=='NODE'
-                   and s.entry_seq <= sequence <= s.exit_seq]
-        if not current and not plan.progress_expected_at:
-            return 0.
-        reference = max(plan.progress_expected_at,max((s.expected_exit for s in current),default=0.))
-        next_slots = [s for s in plan.slots if s.kind=='NODE' and s.entry_seq > sequence]
-        if next_slots:
-            next_slot = min(next_slots,key=lambda s:(s.entry_seq,s.expected_enter))
-            a = (order.nodes[sequence].position.x,order.nodes[sequence].position.y) if sequence>=0 else current[0].geometry[0]
-            b = next_slot.geometry[0]
-            dx,dy = b[0]-a[0],b[1]-a[1]
-            length = dx*dx+dy*dy
-            if length:
-                fraction = min(1.,max(0.,((state.pose.x-a[0])*dx+(state.pose.y-a[1])*dy)/length))
-                reference += fraction*max(0.,next_slot.expected_enter-reference)
-        return max(0.,state.timestamp-reference)
-
-    def _save_retimed(self, plans):
-        # 같은 현장의 여러 작업이 함께 이동한다. 먼저 전부 갱신해야 첫 파일 저장에도
-        # 모든 새 시간표가 담기고 재시작 때 이전/새 계획이 섞이지 않는다.
-        jobs = []
-        for plan in plans:
-            job = self.traffic.jobs.get(plan.job_id)
-            job.traffic['reservation'] = plan.snapshot()
-            if job.order_snapshot:
-                for node in job.order_snapshot['nodes']:
-                    if node['released']:
-                        continue  # 이미 발행한 노드의 참고 창도 바꾸지 않는다.
-                    matches = [s for s in plan.slots if s.kind=='NODE'
-                               and s.entry_seq is not None and s.exit_seq is not None
-                               and s.entry_seq <= node['sequence_id'] <= s.exit_seq]
-                    if matches:
-                        slot = min(matches,key=lambda s:s.expected_enter)
-                        node['reserved_window'] = {'enter':slot.enter,'exit':slot.exit}
-            jobs.append(job)
-        if jobs:
-            # get()은 저장소의 동일 Job 객체를 돌려준다. 같은 현장의 모든 변경은
-            # 이미 반영됐으므로 현장 JSON 전체를 한 번만 기록한다.
-            self.traffic.jobs.save(jobs[0])
-
     def _advance(self, job, plan, record):
-        if not plan.lookahead_nodes or not plan.released or not self.traffic.fresh(record) or not job.order_snapshot:
+        if not plan.lookahead_nodes or not self.traffic.fresh(record) or not job.order_snapshot:
             return
         state = record.state
         order = Order.model_validate(job.order_snapshot)
@@ -353,15 +297,8 @@ class ReservationStrategy:
             return
         sequence = state.last_node_sequence_id
         by_sequence = {n.sequence_id:n for n in order.nodes}
-        if sequence not in by_sequence or state.last_node_id != by_sequence[sequence].node_id:
-            # 첫 노드 전에는 last_node가 이전 오더 값이다. 현재 오더의 잔여 노드
-            # 전체가 일치할 때에만 '아직 도착 없음'으로 받아들이고 허가는 늘리지 않는다.
-            expected = [(n.node_id,n.sequence_id,n.released) for n in order.nodes]
-            observed = [(n.node_id,n.sequence_id,n.released) for n in state.node_states]
-            if plan.last_progress!=-1 or observed!=expected:
-                return
-            sequence = -1
-        if not plan.last_progress <= sequence <= self.prefix(order):
+        if (sequence not in by_sequence or state.last_node_id != by_sequence[sequence].node_id
+                or not plan.last_progress <= sequence <= self.prefix(order)):
             return
         point = ((state.pose.x,state.pose.y),)
         cleared,groups = set(),{}
@@ -377,44 +314,14 @@ class ReservationStrategy:
                    and geometry_distance(plan.slots[i].geometry,point)>plan.robot_radius+.1 for i in indices):
                 cleared.update(indices)
         changed = sequence>plan.last_progress or bool(cleared)
-        expected_at = None
-        if sequence != plan.last_progress or not plan.progress_expected_at:
-            expected_at = self._expected_at(plan,order,sequence)
-        plan = self.table.progress(plan.order_id,sequence,state.timestamp,cleared,expected_at=expected_at)
-        delay = self._delay_seconds(plan,order,state,sequence)
-        now = time.time()
-        recalculate = (now >= job.traffic.get('reschedule_retry_at',0.) if job.traffic.get('reschedule_error')
-                       else delay > .5 and now-plan.rescheduled_at >= 1.)
-        if recalculate:
-            try:
-                plans = self.table.delay(plan.order_id,max(delay,1e-6),now=now)
-                job.traffic.pop('reschedule_error',None)
-                job.traffic.pop('reschedule_retry_at',None)
-                updated = next((p for p in plans if p.order_id==plan.order_id),None)
-                if updated is not None:
-                    job.traffic['replans'] = job.traffic.get('replans',0)+1
-                self._save_retimed(plans)
-                if updated is not None and self.traffic.events is not None:
-                    self.traffic.events.record('traffic.reservation_replanned', site_id=job.site_id,
-                        robot_id=job.robot_id, job_id=job.job_id, severity='warning', shift_s=round(delay,2),
-                        progress=updated.last_progress, grant_end=updated.grant_end)
-            except ReservationError as exc:
-                # 기존 사용권을 철회하지 않는다. 다음 유효 State에서 다시 계산하기
-                # 전까지 추가 허가를 막되 이미 발행한 허가는 유지한다.
-                job.traffic['reschedule_error'] = str(exc)
-                job.traffic['reschedule_retry_at'] = now+1.
-                job.traffic['reservation'] = plan.snapshot()
-                self.traffic.jobs.save(job)
-            return
+        plan = self.table.progress(plan.order_id,sequence,state.timestamp,cleared)
         if changed:
             job.traffic['reservation'] = plan.snapshot()
             self.traffic.jobs.save(job)
 
     def reconcile(self, now=None):
         now = time.time() if now is None else now
-        for original in self.table.plans():
-            # 앞 작업의 재계산이 대기 작업도 옮겼을 수 있으므로 최신 계획을 읽는다.
-            plan = next(p for p in self.table.plans() if p.order_id==original.order_id)
+        for plan in self.table.plans():
             try:
                 job = self.traffic.jobs.get(plan.job_id)
             except Exception:
@@ -422,10 +329,8 @@ class ReservationStrategy:
             record = self.traffic.fleet.get(plan.robot_id)
             if not job.status.terminal:
                 if job.status.value in ('assigned','working'):
-                    if plan.lookahead_nodes:
-                        self._advance(job,plan,record)
-                    else:
-                        self._replan(job,plan.order_id,now)
+                    self._advance(job,plan,record)
+                    self._replan(job,plan.order_id,now)
                 continue
             if not self.traffic.fresh(record):
                 continue
@@ -470,9 +375,7 @@ class ReservationStrategy:
                 rows.append(dict(ts=now,site_id=plan.site_id,map_id=plan.map_id,map_version=plan.map_version,
                                  resource=slot.resource,kind=slot.kind,robot_id=plan.robot_id,job_id=plan.job_id,
                                  enter=slot.enter,exit=slot.exit,released=i in plan.held_indices,
-                                 grant_end=plan.grant_end,entry_seq=slot.entry_seq,exit_seq=slot.exit_seq,
-                                 reschedule_count=plan.reschedule_count,rescheduled_at=plan.rescheduled_at,
-                                 grant_not_before=plan.grant_not_before))
+                                 grant_end=plan.grant_end,entry_seq=slot.entry_seq,exit_seq=slot.exit_seq))
         try:
             self.snapshot_path.parent.mkdir(parents=True, exist_ok=True)
             with self.snapshot_path.open('a', encoding='utf-8') as output:

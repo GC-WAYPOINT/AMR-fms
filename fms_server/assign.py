@@ -1,6 +1,6 @@
 """비용 기반 로봇 선택. 게시판 작업 하나에 대해 후보 로봇을 비용 순으로 줄 세운다.
 
-전략(FR-S-04)은 현장 strategy_config.allocator: GREEDY(기본, 거리 순) / COST(5항 비용, `cost_rank`) / OPT(#75 전까지 COST).
+전략(FR-S-04)은 현장 strategy_config.allocator: GREEDY(기본, 거리 순) / COST(5항 비용, `cost_rank`) / OPT(작업마다 고를 때는 COST, 사전 배정·재배치는 `allocator_opt` CP-SAT, FR-S-23).
 전체 최적 할당(헝가리안)은 하지 않는다 — 작업은 우선순위 순으로 하나씩 고른다.
 최종 가용성 검사는 `JobCoordinator.dispatch` 가 한다. 여기는 순서만 정한다.
 """
@@ -171,8 +171,9 @@ def _safe(fn, *args):
 
 # -- 전략 객체 (FR-S-04) ------------------------------------------------
 # 설계서: 비용 = w₁·이동 시간 + w₂·대기 + w₃·배터리 페널티 + w₄·예측 혼잡 + w₅·납기 위험 (strategy_config w_* 가중치).
-# GREEDY: 위 rank_candidates 그대로 (거리 + 승강기 + 배터리, 기본). COST: 아래 5항 비용. OPT(#75)는 아직 없어 COST 로 대신한다
-# (설계서 TB-14 "OPT는 실패 시 COST 대체").
+# GREEDY: 위 rank_candidates 그대로 (거리 + 승강기 + 배터리, 기본). COST: 아래 5항 비용. OPT: 비어 있는 로봇에 작업마다
+# 고를 때는 COST 와 같고, 사전 배정·재배치 주기에서 CP-SAT 로 전체를 푼다 (task.JobCoordinator._opt_plan, FR-S-23).
+# 해가 없으면 그 주기도 COST (설계서 TB-14 "OPT는 실패 시 COST 대체").
 
 STRATEGIES = ("GREEDY", "COST", "OPT")
 AI_COST_TOPK = 3           # AI 비용(교통 오더 시험 준비)을 계산할 기본 비용 상위 후보 수
@@ -184,7 +185,7 @@ DEFAULT_COST_WEIGHTS = {"w_travel": 1.0, "w_wait": 0.5, "w_battery": 0.8, "w_con
 
 
 def resolve_strategy(name: Optional[str]) -> str:
-    """실제로 쓸 전략. 모르는 값은 GREEDY, OPT 는 구현 전이라 COST."""
+    """작업마다 후보를 줄 세울 때 쓸 전략. 모르는 값은 GREEDY, OPT 는 COST (전체 최적화는 사전 배정 주기에서)."""
     name = (name or "GREEDY").upper()
     if name not in STRATEGIES:
         return "GREEDY"

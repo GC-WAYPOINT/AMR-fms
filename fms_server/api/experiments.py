@@ -6,6 +6,7 @@
     PUT    /api/v1/experiments/scenarios/{id}           {yaml, name?} -> 200                  API-132
     DELETE /api/v1/experiments/scenarios/{id}           -> 204 (실행 기록이 있으면 409)       API-133
     POST   /api/v1/experiments/scenarios/validate       {yaml} -> 200 {valid, summary, ...}   API-139
+    POST·GET·PATCH /api/v1/experiments/runs…, POST …/runs/{id}/stop  실험 실행 모니터 (FR-A-19, API-134~137, 아래)
 
 오류: YAML 422 ERR-2008 {code, detail, errors[{line, field, reason}]}, 없음 404 ERR-3008,
 이름 중복 409 ERR-3007, 참조 중 삭제 409 ERR-4003. detail 은 MSG-111 형식 "N번째 줄: 원인".
@@ -14,56 +15,17 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from fms_server.api.events import record
 from fms_server.experiments import (ScenarioConflict, ScenarioError, ScenarioNotFound, ScenarioStore,
                                     run_command, validate_yaml)
-from fms_server.run_metrics import RunMetricStore, RunMetricError, RunMetricConflict, RunMetricNotFound
 
 router = APIRouter(prefix="/api/v1/experiments", tags=["experiments"])
 
 MAX_YAML = 256 * 1024
-
-
-class MetricScope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    site_id: str = Field(min_length=1)
-    robot_ids: list[str] = Field(min_length=1, max_length=50)
-
-
-def _metrics(request: Request):
-    state = request.app.state
-    return RunMetricStore(state.db, state.events, state.jobs, state.sites, state.robot_events)
-
-
-def _metric_call(fn):
-    try:
-        return fn()
-    except RunMetricNotFound as exc:
-        raise HTTPException(404, str(exc)) from None
-    except RunMetricConflict as exc:
-        raise HTTPException(409, str(exc)) from None
-    except (RunMetricError, ValueError) as exc:
-        raise HTTPException(422, str(exc)) from None
-
-
-@router.get("/runs/{run_id}/metrics")
-def get_run_metrics(run_id: str, request: Request):
-    """저장된 지표만 조회한다. 실행 등록·진행·중지는 FR-A-19 담당 범위다."""
-    return _metric_call(lambda: _metrics(request).stored(run_id))
-
-
-@router.post("/runs/{run_id}/metrics/preview")
-def preview_run_metrics(run_id: str, body: MetricScope, request: Request):
-    return _metric_call(lambda: _metrics(request).compute(run_id, body.site_id, body.robot_ids))
-
-
-@router.post("/runs/{run_id}/metrics")
-def save_run_metrics(run_id: str, body: MetricScope, request: Request):
-    return _metric_call(lambda: _metrics(request).save(run_id, body.site_id, body.robot_ids))
 
 
 class ScenarioBody(BaseModel):
@@ -167,3 +129,98 @@ def delete_scenario(scenario_id: int, request: Request):
         return _error(409, exc.code, str(exc))
     record(request, "experiment.scenario_deleted", scenario_id=scenario_id)
     return Response(status_code=204)
+
+
+# -- 실험 실행 모니터 (FR-A-19, API-134~137) ----------------------------------------
+#    POST   /api/v1/experiments/runs                    러너 등록 {scenario_id|scenario, seed, host, commits?, run_id?, log_prefix?} -> 201
+#    GET    /api/v1/experiments/runs[?status=&limit=]   목록 (최근 시작순, 지표·실시간 값 포함)
+#    GET    /api/v1/experiments/runs/{run_id}            상세
+#    PATCH  /api/v1/experiments/runs/{run_id}            러너 보고 {progress?, cpu?, status?(DONE|FAILED), metrics?, live?}
+#    POST   /api/v1/experiments/runs/{run_id}/stop       중지 요청 (RUNNING -> STOP_REQUESTED)
+# 오류: 422 ERR-2009 값, 404 ERR-3009 없음, 409 ERR-4013 상태 충돌.
+
+from fms_server.experiment_runs import RunConflict, RunError, RunNotFound, RunStore  # noqa: E402
+
+
+class RunCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scenario_id: Optional[int] = None
+    scenario: Optional[str] = Field(default=None, max_length=200, description="시나리오 이름 (scenario_id 대신)")
+    seed: int = Field(ge=0, le=2**31 - 1)
+    host: str = Field(min_length=1, max_length=200)
+    commits: Optional[dict] = None
+    run_id: Optional[str] = Field(default=None, max_length=128)
+    log_prefix: Optional[str] = Field(default=None, max_length=500)
+
+
+class RunReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    progress: Optional[float] = None
+    cpu: Optional[float] = None
+    status: Optional[str] = None
+    metrics: Optional[dict] = None
+    live: Optional[dict] = None
+
+
+def _runs(request: Request) -> RunStore:
+    store = getattr(request.app.state, "experiment_runs", None)
+    if store is None or store.db is not request.app.state.db:
+        store = request.app.state.experiment_runs = RunStore(request.app.state.db)
+    return store
+
+
+def _run_error(exc: Exception) -> JSONResponse:
+    if isinstance(exc, RunNotFound):
+        return _error(404, "ERR-3009", str(exc))
+    if isinstance(exc, RunConflict):
+        return _error(409, "ERR-4013", str(exc))
+    return _error(422, "ERR-2009", str(exc))
+
+
+@router.post("/runs", status_code=201)
+def create_run(body: RunCreate, request: Request):
+    try:
+        run = _runs(request).create(**body.model_dump())
+    except (RunError, RunNotFound, RunConflict) as exc:
+        return _run_error(exc)
+    record(request, "experiment.run_started", run_id=run["run_id"], scenario_id=run["scenario_id"], seed=run["seed"],
+           host=run["host"])
+    return run
+
+
+@router.get("/runs")
+def list_runs(request: Request, status: Optional[str] = None, limit: int = 100):
+    try:
+        items = _runs(request).list(status, max(1, min(int(limit), 500)))
+    except RunError as exc:
+        return _run_error(exc)
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: str, request: Request):
+    try:
+        return _runs(request).get(run_id)
+    except RunNotFound as exc:
+        return _run_error(exc)
+
+
+@router.patch("/runs/{run_id}")
+def report_run(run_id: str, body: RunReport, request: Request):
+    try:
+        run = _runs(request).report(run_id, **body.model_dump())
+    except (RunError, RunNotFound, RunConflict) as exc:
+        return _run_error(exc)
+    if body.status:
+        record(request, "experiment.run_finished", run_id=run_id, status=run["status"], cpu_max=run["cpu_max"])
+    return run
+
+
+@router.post("/runs/{run_id}/stop")
+def stop_run(run_id: str, request: Request):
+    try:
+        run = _runs(request).request_stop(run_id)
+    except (RunNotFound, RunConflict) as exc:
+        return _run_error(exc)
+    record(request, "experiment.run_stop_requested", run_id=run_id)
+    return run

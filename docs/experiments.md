@@ -1,7 +1,5 @@
 # 실험 시나리오 (FR-A-18)
 
-등록된 실행의 KPI 조회·저장(FR-S-13)은 [지표 집계](kpi.md)를 따른다. 실행 등록·진행률·중지 API는 FR-A-19 #46 범위다.
-
 [프로젝트 시작 안내](../README.md) · [FMS](../fms_server/README.md) · [운영 제어](operations.md)
 
 실험 러너가 읽는 YAML 시나리오(설계서 FL-05)를 FMS 에 검증·저장한다. 저장소는 업무 DB `fms.db` 의 `experiment_scenario`(TB-19, `sql/Data.sql`)이고, YAML 원문과 sha256 을 그대로 둔다. 코드: `fms_server/experiments.py`(검증·저장), `fms_server/api/experiments.py`(REST).

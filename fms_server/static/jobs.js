@@ -111,5 +111,5 @@ window.jobUI = (()=>{
   typeChanged();renderSteps();render();
   $f('showSystemJobs').onchange=()=>renderJobs();
   return {render,describe,canLeave,get presets(){return presets;},setPresets(data){presets=data;},resetSite(){presets=[];reset();},
-    visible(j){return filter==='pending'?['pending','blocked'].includes(j.status):filter==='active'?['assigned','working','canceling'].includes(j.status):['success','failed','canceled'].includes(j.status);}};
+    visible(j){return filter==='pending'?['pending','blocked','planned'].includes(j.status):filter==='active'?['assigned','working','canceling'].includes(j.status):['success','failed','canceled'].includes(j.status);}};
 })();

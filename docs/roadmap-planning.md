@@ -1,4 +1,4 @@
-# 로드맵 생성·그래프 경로 계획 (FR-A-07 / FR-A-08 / FR-S-05)
+# 로드맵 생성·그래프 경로 계획 (FR-A-07 / FR-A-08 일부 / FR-S-05)
 
 로드맵은 FMS가 통로 선택과 이후 시공간 예약에 사용할 노드·엣지 그래프다.
 로봇의 격자 A*·물리 주행과 기본 점유 존 제어는 그대로다.
@@ -14,8 +14,8 @@
 실제로 벽으로 분리됐거나 이 범위에서 연결할 수 없는 영역은 연결성 경고로 남겨 저장을 차단한다.
 거리 변환은 벡터화하며, 불변 이미지와 차체 폭별로 최근 두 개의 주행 격자를 캐시한다.
 
-#32(FR-A-07)는 생성 초안만 반환한다. #33(FR-A-08)은 저장 API와 기존 맵 관리의
-[수동 편집 화면](roadmap-editing.md)을 제공한다. 명시적인 저장 요청에서 연결성·주행 영역·엣지 폭·활성 버전을 검사한다.
+#32(FR-A-07)는 생성 초안만 반환한다. #33(FR-A-08)의 일부로 저장 API를 제공하며,
+수동 노드·엣지 편집 화면은 아직 구현하지 않았다. 명시적인 저장 요청에서 연결성·주행 영역·엣지 폭·활성 버전을 검사한다.
 실패하면 기존 그래프를 보존한다. `{FMS_DATA_ROOT}/fms.db`에 `roadmap_node`, `roadmap_edge`,
 `roadmap_metadata`를 한 트랜잭션으로 저장하며 다른 맵 버전은 보존한다. 처음 두 테이블의 컬럼은
 INF-01 PR #119의 공용 `Data.sql`과 같다. metadata에는 생성 차체 폭·목적지 매핑·경고·작업 적용 여부를 보관한다.
@@ -29,7 +29,7 @@ INF-01 PR #119의 공용 `Data.sql`과 같다. metadata에는 생성 차체 폭�
 기존 JSON과 events.db는 옮기지 않는다.
 
 저장 시 교통 예약/대기 작업이 있으면 기존 편집 보호 규칙으로 409를 반환한다. Planner는 그래프
-복사본을 사용한다. 진행 중 예약의 그래프 개정 연계는 제공하지 않고 편집 자체를 차단한다.
+복사본을 사용한다. FR-A-08 수동 편집 화면과 진행 중 예약의 그래프 개정 연계는 별도 작업이다.
 
 ## API
 
@@ -41,7 +41,6 @@ INF-01 PR #119의 공용 `Data.sql`과 같다. metadata에는 생성 차체 폭�
 |---|---|---|
 | POST `/generate` | `map_version`, `robot_width`(기본 0.5m), `max_edge_len`(기본 3m) | 그래프 초안, 저장 안 함 |
 | PUT 접두 경로 | 생성 응답 전체 Roadmap | 저장된 노드·엣지·연결 성분 수 |
-| POST `/validate` | 편집한 Roadmap | 저장 없이 valid/errors/components 검사 결과 |
 | GET 접두 경로 | 없음 | 활성 맵 버전의 저장된 그래프 |
 | POST `/validate` | 저장할 Roadmap 전체 | `{ok, components, issues[{kind, message, node_id?, edge_id?, nodes?}]}` — 저장 규칙(주행 영역·벽·폭·연결성·목적지 매핑)을 모두 모아 검사, 저장 안 함 |
 | POST `/plan` | `map_version`, `start`, `goal`, 선택 `speed`, `robot_width`, `edge_delays` | 노드 경로·좌표, `reserved: false` |

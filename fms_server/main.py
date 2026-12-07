@@ -147,7 +147,6 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
         ("battery", battery.tick), ("scheduler", scheduler.tick), ("robot-events", robot_events.tick)])
     app.state.battery, app.state.schedules, app.state.scheduler = battery, schedules, scheduler
     alerts = AlertManager(events, job_coordinator, battery=battery, elevators=elevator_store)
-    job_coordinator.safety_alerts = alerts
     anomaly_monitor = AnomalyMonitor(
         fleet, registry, ai, alerts, enabled=settings.ai_anomaly,
     )
@@ -164,6 +163,8 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     missions.retry_sec = lambda: min((strategy_config.dispatch(s.site_id)["pending_retry_sec"]
                                       for s in registry.list_sites()), default=10)
     app.state.strategy_config = strategy_config
+    job_coordinator.traffic_policy = strategy_config.traffic_defaults   # 맵 교통 설정이 없는 맵의 기본값 (#37)
+    job_coordinator.traffic.site_policy = strategy_config.traffic_defaults
     job_coordinator.allocation_strategy = strategy_config.allocation   # 할당 전략 GREEDY/COST (FR-S-04)
     allocator.ticks.append(("missions", missions.tick))   # PENDING 미션 10초 재시도
     app.state.missions = missions

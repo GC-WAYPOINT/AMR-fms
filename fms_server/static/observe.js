@@ -60,6 +60,8 @@ window.observeUI = (() => {
       tile(tiles, '가동률', t.utilization === null ? '—' : `${(t.utilization * 100).toFixed(1)}%`, '접속 시간 중 수행 비율');
       tile(tiles, '주행 거리', `${fmt(t.distance / 1000, ' km', 2)}`, `충전 ${t.charges}회 · ${duration(t.charge_seconds)}`);
       tile(tiles, '교통 대기', duration(t.traffic_wait_avg), `${t.traffic_waits}회 · 합계 ${duration(t.traffic_wait_total)}`);
+      tile(tiles, '통행권 대기 비율', t.wait_ratio === null || t.wait_ratio === undefined ? '—' : `${(t.wait_ratio * 100).toFixed(1)}%`, '교통 대기 합 ÷ 작업 수행 시간');
+      tile(tiles, '처리량', t.throughput_per_h === null || t.throughput_per_h === undefined ? '—' : `${t.throughput_per_h}/h`, `겹침 ${t.overlaps ?? 0}회`);
       tile(tiles, '승강기 대기', duration(t.elevator_wait_avg), `교착 ${t.deadlocks} · 정체 ${t.stalls}`);
       tile(tiles, '마감 초과', `${t.deadline_missed}건`, '마감 시각을 넘긴 작업');
       const labels = k.buckets.map(b => { const d = new Date(b.start * 1000); return day ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getHours()}시`; });
