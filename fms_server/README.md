@@ -436,15 +436,17 @@ sites/{site_id}/
 ```bash
 .venv/bin/python -m pytest fms_server/tests/ -q
 
-# NFR-08: 핵심 모듈 5개의 분기 포함 커버리지(각 80% 이상)
+# NFR-10 (설계서 MT-17): 핵심 모듈 6개의 분기 포함 커버리지(각 80% 이상)
 .venv/bin/python -m pytest -q fms_server/tests \
-  --cov=fms_server.task --cov=fms_server.traffic \
-  --cov=fms_server.assign --cov=fms_server.battery \
-  --cov=fms_server.ai_adapter --cov-branch --cov-report=term-missing
+  --cov=fms_server.traffic --cov=fms_server.allocator \
+  --cov=fms_server.missions --cov=fms_server.inventory \
+  --cov=fms_server.planner --cov=fms_server.ai_adapter \
+  --cov-branch --cov-report=term-missing
 ```
 
-2026-12-03 로컬 전체 시험 기준으로 417개가 통과했고, 핵심 모듈 커버리지는
-`task 85%`, `traffic 85%`, `assign 91%`, `battery 82%`, `ai_adapter 85%`다.
+2026-12-07 로컬 전체 시험(v0.9.0) 기준으로 834개가 통과했고, 핵심 모듈 커버리지는
+`traffic 86%`, `allocator 97%`, `missions 93%`, `inventory 96%`, `planner 92%`, `ai_adapter 86%`다.
+할당 로직이 나뉘어 있는 `task 85%`, `assign 92%`, `allocator_opt 96%`, `battery 82%` 도 80% 이상이다.
 
 맵별 동시 이동 대수 제한과 점유 존의 한 대씩 통과는 [교통 제어](../docs/traffic.md)를 따른다.
 기본 ZONE은 점유 존을 사용하며, 별도 RESERVATION 전략은 로드맵 시간창과 연속 통행권을 사용한다.
