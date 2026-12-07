@@ -2566,7 +2566,7 @@ class JobCoordinator:
             if crossing is None:
                 crossing = spot
         # 순환 존을 안 지나는 자리가 없으면, 경로가 있는 가장 가까운 자리를 쓴다. 희생 로봇이 대기 node 를 놓으면
-        # 존 안의 로봇이 나갈 수 있다 (cleanroom2 하차 구역 통로: 안쪽 로봇이 나가려는 길을 바깥 로봇의 대기 node 가 막았다).
+        # 존 안의 로봇이 나갈 수 있다 (cleanroom2 하차 칸 B: 안쪽 로봇이 나갈 자리를 바깥 로봇의 대기 node 가 막았다).
         if crossing is not None:
             self._detour_why += " — 순환 존을 지나는 가장 가까운 자리로 대체"
         return crossing

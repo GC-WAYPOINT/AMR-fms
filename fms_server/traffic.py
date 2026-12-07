@@ -1374,7 +1374,7 @@ class TrafficController:
             if lease.get("automatic") and s.map_version != lease.get("version"):
                 continue
             # 작업이 끝났고 로봇이 이미 다른 오더를 받았다 — 멈춘 상태(stopped)를 볼 틈이 없었던 허가다.
-            # 이것을 안 풀면 끝난 작업의 존 허가가 남아 다른 로봇을 막는다 (cleanroom2 하차 구역 통로, 10분 뒤 교착).
+            # 이것을 안 풀면 끝난 작업의 존 허가가 남아 다른 로봇을 막는다 (존 밖으로 나간 뒤에도 남는 경우만 해당).
             replaced = (j.status.terminal and lease.get("order") is not None
                         and s.order_id is not None and s.order_id != lease["order"])
             if lease["kind"] == "zone":
