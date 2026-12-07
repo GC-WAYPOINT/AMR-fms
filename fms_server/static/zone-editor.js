@@ -328,7 +328,7 @@ window.zoneEditor = (() => {
       const q = point(it.pose);
       const body = {x: q.x - Math.cos(it.ang) * DOOR_MARKER_HEIGHT * 0.65, y: q.y - Math.sin(it.ang) * DOOR_MARKER_HEIGHT * 0.65};
       const d = Math.min(Math.hypot(p.x - q.x, p.y - q.y), Math.hypot(p.x - body.x, p.y - body.y));
-      if (d <= 14 && (!best || d < best.d)) best = {...it, d};
+      if (d <= 16 && (!best || d < best.d)) best = {...it, d};
     }
     return best;
   }

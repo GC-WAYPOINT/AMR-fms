@@ -747,10 +747,10 @@ function fit() {
   view.ty=(view.h-view.image.height*view.scale)/2;
   draw();
 }
-// 자동문 표식(진입점·대기열 자리): 꼭지각 20° 이등변 삼각형을 가로로 30% 좁힌 모양. 뾰족한 꼭짓점이 좌표(p)에 놓이고,
+// 자동문 표식(진입점·대기열 자리): 꼭지각 36° 이등변 삼각형(너무 뾰족하면 클릭하기 어렵다). 뾰족한 꼭짓점이 좌표(p)에 놓이고,
 // 몸통은 ang(향하는 방향)의 반대쪽으로 뻗는다. 편집기·보기 화면이 같이 쓴다.
-const DOOR_MARKER_HEIGHT=26;   // 화면 px, 꼭짓점에서 밑변까지
-const DOOR_MARKER_WIDTH=0.7;   // 80·80·20 삼각형 밑변 대비 너비 비율
+const DOOR_MARKER_HEIGHT=22;   // 화면 px, 꼭짓점에서 밑변까지
+const DOOR_MARKER_HALF_ANGLE=18*Math.PI/180;   // 꼭지각의 절반 (밑변 반폭 = 높이·tan)
 const DOOR_COLORS={a:'#4fd1c5',b:'#f6ad55'};   // 문 A 쪽(청록)·B 쪽(주황). 진입점과 그 쪽 대기열이 같은 색
 // 대기열 자리 q 가 향하는 화면 각도: 줄의 앞 자리(없으면 진입점 head)쪽.
 function doorQueueAngles(points,head){
@@ -758,7 +758,7 @@ function doorQueueAngles(points,head){
   return points.map(q=>{const p=point(q),a=Math.atan2(ahead.y-p.y,ahead.x-p.x);ahead=p;return a;});
 }
 function drawDoorMarker(p,ang,color,selected=false){
-  const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(10*Math.PI/180)*DOOR_MARKER_WIDTH;
+  const h=DOOR_MARKER_HEIGHT,half=h*Math.tan(DOOR_MARKER_HALF_ANGLE);
   ctx.save();ctx.translate(p.x,p.y);ctx.rotate(ang);
   ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(-h,-half);ctx.lineTo(-h,half);ctx.closePath();
   ctx.fillStyle=color+(selected?'ff':'aa');ctx.strokeStyle=color;ctx.lineWidth=selected?2.5:1.5;
