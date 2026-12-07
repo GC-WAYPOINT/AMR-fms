@@ -140,7 +140,10 @@ window.zoneEditor = (() => {
     $('#cancelZone').disabled = busy;
     // 픽업스테이션 이름은 목적지 이름 변경으로 바꾼다 (작업·프리셋 참조를 함께 갱신).
     field('name').disabled = busy || (pickup && !!zoneId);
-    field('type').disabled = busy;
+    // 기존 구역을 편집할 때는 종류를 바꿀 수 없다 (바꾸려면 삭제하고 새로 만든다). 새 구역·복사본은 고를 수 있다.
+    const fixedType = !pickup && !!zoneId;
+    field('type').disabled = busy || fixedType;
+    field('type').title = fixedType ? '구역 종류는 편집할 때 바꿀 수 없습니다. 삭제하고 새로 만드세요.' : '';
     $('#pickupStepZone').disabled = busy;
     $('#pickupStepNode').disabled = busy || !rect;
     $('#pickupStepReturn').disabled = busy || !rect || !node;
