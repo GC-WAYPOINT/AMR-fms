@@ -239,6 +239,7 @@ async function refreshSite(token=app.siteToken) {
   app.detail=detail;
   app.robotSites.set(detail.site_id,detail);
   app.locations=locs;
+  await refreshDockStations();
   app.pickupStations=stations;
   app.jobs=jobs;
   refreshRobotInfo();
@@ -282,7 +283,7 @@ $('#mapSelect').onchange=()=>run(async()=>{
     $('#mapSelect').value=app.map||'';
     return;
   }
-  app.map=$('#mapSelect').value||null;await loadMap();await refreshAIPredictions();renderAnnotations();window.pixelEditor?.sync();
+  app.map=$('#mapSelect').value||null;await refreshDockStations();await loadMap();await refreshAIPredictions();renderAnnotations();window.pixelEditor?.sync();
 });
 $('#refresh').onclick=()=>run(async()=>{
   if(window.pointEditor && !window.pointEditor.canLeave())return;
@@ -530,8 +531,11 @@ function poseText(p) {
 // 목적지 삭제 (목적지 표와 맵 정보창이 같이 쓴다). 픽업·반납 지점은 픽업스테이션 메뉴에서 지운다.
 const deletable=l=>!['pickup','tray_return'].includes(l.type);
 async function deleteLocation(l){
-  if(!confirm(`목적지 '${l.name}'을 삭제할까요?`))return false;
-  await request(`${siteURL()}/locations/${enc(l.name)}`,'DELETE');
+  // 현재 맵의 충전소는 충전기(진입 노드 포함)와 목적지를 함께 지우고 새 맵 버전을 로봇에 전달한다.
+  const dock=l.type==='charger'&&l.map_id===app.map&&!!view.version;
+  if(!confirm(dock?`충전소 '${l.name}'과 진입 노드를 삭제할까요? 새 맵 버전이 만들어져 로봇에 전달됩니다.`:`목적지 '${l.name}'을 삭제할까요?`))return false;
+  if(dock)await request(`${mapURL()}/docking-stations/${enc(l.name)}?base_version=${enc(view.version)}`,'DELETE');
+  else await request(`${siteURL()}/locations/${enc(l.name)}`,'DELETE');
   if(app.edit===l.name)resetEdit();
   await refreshSite();notify('목적지를 삭제했습니다.');return true;
 }
@@ -756,13 +760,21 @@ function fit() {
 // 충전 도킹 스테이션 아이콘: 벽에 붙는 납작한 직사각형. 로봇이 들어오는 쪽 면이 충전 단자(접점 두 개와 번개 표시)다.
 // theta 는 도킹 완료 자세의 방향, side 는 단자 쪽 (+1 이면 진행 방향 앞, -1 이면 뒤). 중심(0,0) 기준이라 호출자가 translate 해 둔다.
 const CHARGER_ICON={length:28,thickness:9,contact:3};
-// 충전소의 진입 노드(이름 규칙 `<충전소> 진입`)가 진행 방향 앞이면 +1, 뒤(없을 때 포함)면 -1.
-const approachName=name=>`${name} 진입`;
+// 단자 면은 로봇이 들어오는 쪽: BACKWARD 진입이면 진행 방향 앞(+1), 아니면(없을 때 포함) 뒤(-1).
 function chargerTerminalSide(l){
-  const a=(app.locations||[]).find(x=>x.name===approachName(l.name)&&x.map_id===l.map_id);
-  if(!a)return -1;
-  const theta=l.pose?.theta??l.theta??0;
-  return (a.x-(l.pose?.x??l.x))*Math.cos(theta)+(a.y-(l.pose?.y??l.y))*Math.sin(theta)>0?1:-1;
+  const d=(app.dockStations||[]).find(x=>x.name===l.name);
+  return d?.entry==='BACKWARD'?1:-1;
+}
+// 충전기 자체 노드인 진입 노드: 충전기와 점선으로 잇고 속이 빈 마름모로 그린다. 직접 정한 자리는 실선.
+function drawApproachMarker(p,q,color,custom,label){
+  ctx.save();ctx.strokeStyle=color;ctx.lineWidth=1.2;ctx.setLineDash([3,3]);
+  ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();ctx.setLineDash(custom?[]:[3,3]);
+  ctx.translate(q.x,q.y);ctx.rotate(Math.PI/4);ctx.fillStyle='#152334';ctx.lineWidth=1.8;
+  ctx.fillRect(-5,-5,10,10);ctx.strokeRect(-5,-5,10,10);ctx.restore();
+  if(label)text(label,q.x+9,q.y-9,color);
+}
+async function refreshDockStations(){
+  app.dockStations=app.map?await request(`${mapURL()}/docking-stations`).catch(()=>[]):[];
 }
 function drawChargerIcon(color,theta,side,selected=false){
   const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2;
@@ -991,6 +1003,12 @@ function draw() {
     view.hits.push({
       kind:'location',data:l,x:p.x,y:p.y,r:15
     });
+  }
+  if(view.layers.docks){   // 충전기 자체 노드: 진입 노드
+    for(const d of app.dockStations||[]){
+      if(window.pointEditor?.editingName===d.name||!d.approach)continue;
+      drawApproachMarker(point(d),point(d.approach),'#77d8c3',d.approach.custom,view.layers.labels&&view.scale/view.meta.resolution>10?`${d.name} 진입`:'');
+    }
   }
   const robots=mapRobots();
   for(const r of robots){

@@ -104,42 +104,64 @@ def test_docking_station_update_rejects_stale_missing_and_out_of_bounds(env):
     assert client.put(BASE+'/docking-stations/작업',json=dict(base_version=v1,x=3,y=0)).status_code==422   # 충전소가 아님
 
 
-def test_docking_station_creates_approach_node_and_moves_it_with_the_station(env):
+def test_docking_station_owns_its_approach_node_and_no_waypoint_is_placed(env):
     client,registry,store,version,_=env
     locations=registry.location_store('hq')
     r=client.post(BASE+'/docking-stations',json=payload(version,name='충전-A',entry='FORWARD',theta=0))
     assert r.status_code==200,r.text
-    assert r.json()['approach']=='충전-A 진입'
-    node=locations.get('충전-A 진입')
-    # FORWARD 진입은 충전기 뒤쪽(방향 반대) 0.6 m, 방향은 같다
-    assert node.type=='waypoint' and node.map_id=='f1'
-    assert (round(node.x,3),round(node.y,3),node.theta)==(1.4,1,0)
+    # FORWARD 진입은 충전기 뒤쪽(방향 반대) 0.6 m, 방향은 같다. 기본 위치라 custom 이 아니다
+    ap=r.json()['approach']
+    assert (round(ap['x'],3),round(ap['y'],3),ap['theta'],ap['custom'])==(1.4,1,0,False)
+    assert [l.name for l in locations.list()]==['충전-A']                     # 진입 노드는 목적지(경유점)로 만들지 않는다
     v1=r.json()['version']
+    # 충전기만 옮기면 기본 위치가 따라간다 (BACKWARD 는 앞쪽 0.6 m)
     r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=v1,x=3,y=0,theta=math.pi/2,entry='BACKWARD'))
     assert r.status_code==200,r.text
-    node=locations.get('충전-A 진입')                  # BACKWARD 는 앞쪽 0.6 m
-    assert (round(node.x,3),round(node.y,3),round(node.theta,3))==(3,0.6,round(math.pi/2,3))
+    ap=r.json()['approach']
+    assert (round(ap['x'],3),round(ap['y'],3),round(ap['theta'],3))==(3,0.6,round(math.pi/2,3))
+    # 진입 노드를 직접 옮기면 그 자리에 남고, 충전기를 옮겨도 따라가지 않는다
+    v2=r.json()['version']
+    r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=v2,x=3,y=0,theta=0,approach_x=2.5,approach_y=1.5))
+    assert r.status_code==200,r.text
+    assert r.json()['approach']['custom'] and (r.json()['approach']['x'],r.json()['approach']['y'])==(2.5,1.5)
+    r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=r.json()['version'],x=3.2,y=0,theta=0))
+    assert (r.json()['approach']['x'],r.json()['approach']['y'])==(2.5,1.5)
+    # 기본 위치로 되돌리기
+    r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=r.json()['version'],x=3.2,y=0,theta=0,reset_approach=True))
+    assert not r.json()['approach']['custom']
+    listed=client.get(BASE+'/docking-stations').json()
+    assert [d['name'] for d in listed]==['충전-A'] and round(listed[0]['approach']['x'],3)==3.8   # 진입 방향 BACKWARD 는 앞쪽
 
 
-def test_deleting_charger_destination_removes_its_approach_node_only(env):
+def test_approach_node_must_be_inside_the_map_and_come_with_both_coordinates(env):
+    client,registry,store,version,_=env
+    assert client.post(BASE+'/docking-stations',json=payload(version,name='충전-A',approach_x=1)).status_code==422
+    assert client.post(BASE+'/docking-stations',json=payload(version,name='충전-A',approach_x=99,approach_y=0)).status_code==422
+    assert registry.location_store('hq').list()==[] and store.active_version('f1')==version
+
+
+def test_deleting_docking_station_removes_charger_destination_and_legacy_approach_only(env):
     client,registry,store,version,_=env
     locations=registry.location_store('hq')
-    client.post(BASE+'/docking-stations',json=payload(version,name='충전-A'))
+    r=client.post(BASE+'/docking-stations',json=payload(version,name='충전-A'))
+    locations.create('충전-A 진입','f1',0,0,0,'waypoint')                       # 예전 방식이 만든 진입 경유점
     locations.create('직접 만든 진입','f1',0,0,0,'waypoint')
-    assert client.delete('/api/v1/sites/hq/locations/충전-A').status_code==200
-    names={l.name for l in locations.list()}
-    assert '충전-A' not in names and '충전-A 진입' not in names and '직접 만든 진입' in names
+    r=client.delete(BASE+'/docking-stations/충전-A',params={'base_version':r.json()['version']})
+    assert r.status_code==200,r.text
+    assert {l.name for l in locations.list()}=={'직접 만든 진입'}
+    assert store.charger_entry('f1','충전-A') is None and store.list_chargers('f1')==[]
+    assert client.delete(BASE+'/docking-stations/충전-A',params={'base_version':r.json()['version']}).status_code==404
 
 
-def test_docking_job_gets_a_move_to_the_approach_node_first(env):
+def test_docking_job_gets_a_move_to_the_charger_approach_node_first(env):
     client,registry,store,version,_=env
     client.post(BASE+'/docking-stations',json=payload(version,name='충전-A'))
-    registry.location_store('hq').create('일반 충전','f1',0,0,0,'charger')            # 진입 노드 없는 충전소는 그대로
+    registry.location_store('hq').create('일반 충전','f1',0,0,0,'charger')            # chargers.json 에 없는 충전소는 그대로
     jobs=app.state.jobs
     dock=lambda target:[{'type':'docking','target':target,'params':{'entry':'FORWARD','undock_distance':.6,'min_charge':80}}]
     job=jobs.create('hq',dock('충전-A'),'AMR-001')
-    assert [(c.kind,c.target) for c in job.commands]==[('move','충전-A 진입'),('docking','충전-A')]
-    again=jobs.create('hq',[{'type':'move','target':'충전-A 진입'},*dock('충전-A')],'AMR-001')
+    assert [(c.kind,c.target) for c in job.commands]==[('move','충전-A'),('docking','충전-A')]
+    again=jobs.create('hq',[{'type':'move','target':'충전-A'},*dock('충전-A')],'AMR-001')
     assert len(again.commands)==2                                                      # 이미 앞에 있으면 더 넣지 않는다
     steps=[{'map_id':'f1','pose':{'x':2,'y':1,'theta':0}}]
     with_steps=jobs.create('hq',dock('충전-A'),'AMR-001',resolved_steps=steps)

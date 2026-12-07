@@ -13,6 +13,10 @@ class Charger(BaseModel):
     entry: str = ''
     tol_xy: float = Field(default=.06, gt=0)
     tol_theta: float = Field(default=.1, gt=0)
+    # 진입 노드: 로봇이 move 로 와서 이 충전기에 직선으로 밀착하는 자리 (충전기 자체 노드, 목적지가 아니다).
+    # 없으면 approach_pose 기본 위치. 로봇(C++)은 이 키를 읽지 않는다.
+    approach_x: float | None = None
+    approach_y: float | None = None
 
 
 def read_chargers(data):
@@ -26,7 +30,7 @@ def read_chargers(data):
     return chargers
 
 
-APPROACH_SUFFIX = ' 진입'   # 도킹 스테이션 `<이름>` 과 함께 만드는 진입 노드(목적지) 이름 `<이름> 진입`
+APPROACH_SUFFIX = ' 진입'   # 예전 방식이 도킹 스테이션 `<이름>` 과 함께 만들던 진입 경유점 이름 (지금은 만들지 않고, 지울 때만 쓴다)
 
 
 def approach_name(charger_name: str) -> str:
@@ -42,6 +46,19 @@ def approach_pose(x: float, y: float, theta: float, entry: str):
     from fms_server.charger_pool import DOCK_UNDOCK_DISTANCE
     sign = 1.0 if entry == 'BACKWARD' else -1.0
     return (x + sign * DOCK_UNDOCK_DISTANCE * math.cos(theta), y + sign * DOCK_UNDOCK_DISTANCE * math.sin(theta), theta)
+
+
+def approach_of(c: 'Charger'):
+    """충전기의 진입 노드 (x, y, theta, 직접 정했는가). 정하지 않았으면 기본 위치."""
+    if c.approach_x is not None and c.approach_y is not None:
+        return c.approach_x, c.approach_y, c.theta, True
+    ax, ay, at = approach_pose(c.x, c.y, c.theta, c.entry)
+    return ax, ay, at, False
+
+
+def dump_chargers(chargers) -> bytes:
+    import json
+    return json.dumps({'chargers': [c.model_dump(exclude_none=True) for c in chargers]}, ensure_ascii=False).encode('utf-8')
 
 
 def require_charger(store, map_id, pose, entry):

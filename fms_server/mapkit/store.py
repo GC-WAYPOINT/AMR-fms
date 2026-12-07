@@ -520,7 +520,7 @@ class MapStore:
 
     def add_charger(self, map_id: str, base_version: str, charger) -> IngestResult:
         """충전기를 원본에 추가해 새 버전을 준비한다. 목적지 저장 후 호출자가 활성화한다."""
-        from fms_server.mapkit.chargers import read_chargers
+        from fms_server.mapkit.chargers import dump_chargers, read_chargers
 
         with _EDIT_LOCK:
             if self.active_version(map_id) != base_version:
@@ -528,6 +528,8 @@ class MapStore:
             model = self.load_map_model(map_id, base_version)
             if not model.in_bounds(charger.x, charger.y):
                 raise MapStoreError("도킹 스테이션은 맵 범위 안에 있어야 합니다.")
+            if charger.approach_x is not None and not model.in_bounds(charger.approach_x, charger.approach_y):
+                raise MapStoreError("진입 노드는 맵 범위 안에 있어야 합니다.")
             source = self._version_dir(map_id, base_version) / SOURCE_DIR
             if not source.is_dir():
                 raise MapStoreError("원본 맵이 없습니다. 맵을 다시 업로드하세요.")
@@ -539,9 +541,7 @@ class MapStore:
             if any(c.id == charger.id for c in chargers):
                 raise MapStoreError("같은 ID의 도킹 스테이션이 이미 있습니다.")
             chargers.append(charger)
-            files["chargers.json"] = json.dumps(
-                {"chargers": [c.model_dump() for c in chargers]}, ensure_ascii=False
-            ).encode("utf-8")
+            files["chargers.json"] = dump_chargers(chargers)
             return self.ingest_upload(
                 map_id, files, activate=False,
                 despeckle_iterations=self.manifest(map_id, base_version).get("despeckle_iterations", 0),
@@ -558,9 +558,13 @@ class MapStore:
         return next((c for c in read_chargers(json.loads(path.read_text())) if c.id == charger_id), None)
 
     def update_charger(self, map_id: str, base_version: str, charger_id: str, *, x: float, y: float,
-                       theta: float, entry: Optional[str] = None) -> IngestResult:
-        """충전기의 위치·방향(·진입 방향)을 바꿔 새 버전을 준비한다. 목적지 갱신 후 호출자가 활성화한다."""
-        from fms_server.mapkit.chargers import read_chargers
+                       theta: float, entry: Optional[str] = None, approach: Optional[tuple] = None,
+                       reset_approach: bool = False) -> IngestResult:
+        """충전기의 위치·방향(·진입 방향·진입 노드)을 바꿔 새 버전을 준비한다. 목적지 갱신 후 호출자가 활성화한다.
+
+        approach=(x, y) 는 진입 노드를 직접 정한다. 주지 않으면 지금 값을 둔다. reset_approach 는 기본 위치로 되돌린다.
+        """
+        from fms_server.mapkit.chargers import dump_chargers, read_chargers
 
         with _EDIT_LOCK:
             if self.active_version(map_id) != base_version:
@@ -580,11 +584,50 @@ class MapStore:
             if index is None:
                 raise MapStoreError(f"도킹 스테이션 {charger_id!r} 이(가) 이 맵에 없습니다.")
             current = chargers[index]
-            chargers[index] = current.model_copy(update={"x": x, "y": y, "theta": theta,
-                                                         "entry": current.entry if entry is None else entry})
-            files["chargers.json"] = json.dumps(
-                {"chargers": [c.model_dump() for c in chargers]}, ensure_ascii=False
-            ).encode("utf-8")
+            changes = {"x": x, "y": y, "theta": theta, "entry": current.entry if entry is None else entry}
+            if reset_approach:
+                changes.update(approach_x=None, approach_y=None)
+            elif approach is not None:
+                if not model.in_bounds(approach[0], approach[1]):
+                    raise MapStoreError("진입 노드는 맵 범위 안에 있어야 합니다.")
+                changes.update(approach_x=float(approach[0]), approach_y=float(approach[1]))
+            chargers[index] = current.model_copy(update=changes)
+            files["chargers.json"] = dump_chargers(chargers)
+            return self.ingest_upload(
+                map_id, files, activate=False,
+                despeckle_iterations=self.manifest(map_id, base_version).get("despeckle_iterations", 0),
+            )
+
+    def list_chargers(self, map_id: str, version: Optional[str] = None):
+        """활성(또는 지정) 버전 원본의 충전기 전부."""
+        from fms_server.mapkit.chargers import read_chargers
+
+        v = self.resolve_version(map_id, version)
+        path = self._version_dir(map_id, v) / SOURCE_DIR / "chargers.json"
+        if not path.is_file():
+            return []
+        return read_chargers(json.loads(path.read_text()))
+
+    def remove_chargers(self, map_id: str, base_version: str, charger_ids) -> IngestResult:
+        """충전기들을 원본에서 지워 새 버전을 준비한다. 목적지 삭제 후 호출자가 활성화한다."""
+        from fms_server.mapkit.chargers import dump_chargers, read_chargers
+
+        ids = set(charger_ids)
+        with _EDIT_LOCK:
+            if self.active_version(map_id) != base_version:
+                raise MapVersionConflict("맵 버전이 변경되었습니다. 새로고침 후 다시 지우세요.")
+            source = self._version_dir(map_id, base_version) / SOURCE_DIR
+            if not source.is_dir():
+                raise MapStoreError("원본 맵이 없습니다. 맵을 다시 업로드하세요.")
+            files = {p.name: p.read_bytes() for p in source.iterdir() if p.is_file()}
+            try:
+                chargers = read_chargers(json.loads(files.get("chargers.json", b'{"chargers":[]}')))
+            except ValueError as exc:
+                raise MapStoreError(f"충전기 입력 오류: {exc}") from exc
+            missing = ids - {c.id for c in chargers}
+            if missing:
+                raise MapStoreError(f"도킹 스테이션 {sorted(missing)[0]!r} 이(가) 이 맵에 없습니다.")
+            files["chargers.json"] = dump_chargers([c for c in chargers if c.id not in ids])
             return self.ingest_upload(
                 map_id, files, activate=False,
                 despeckle_iterations=self.manifest(map_id, base_version).get("despeckle_iterations", 0),

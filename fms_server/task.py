@@ -36,6 +36,7 @@ from common.schemas import (
 )
 from fms_server.fleet import Fleet, FleetEvent, RobotLiveness
 from fms_server.locations import LocationError, LocationNotFound
+from fms_server.mapkit.store import MapStoreError
 from fms_server.mqtt_client import FmsMqttClient, send_instant
 from fms_server.sites import SiteRegistry
 
@@ -214,31 +215,33 @@ def _parse_command(entry: dict):
 
 
 def expand_docking_approach(registry):
-    """도킹 명령 앞에 진입 노드(`<충전소> 진입`)로 가는 move 를 끼운다 (충전소와 함께 만든 노드가 있을 때만).
+    """도킹 명령 앞에 충전기의 진입 노드로 가는 move 를 끼운다.
 
-    로봇은 진입 노드로 move 로 와서 충전기에 직선으로 밀착한다. 이미 그 노드로 가는 명령이 앞에 있으면 더 넣지 않는다.
+    진입 노드는 충전기(chargers.json)가 직접 들고 있는 자리다(목적지가 아님). 로봇은 그 자리까지 move 로 와서
+    충전기에 직선으로 밀착한다. 앞에 이미 그 충전소로 가는 move 가 있으면 더 넣지 않는다.
+    끼운 move 는 target 이 충전소 이름이고, 좌표(resolved_steps)만 진입 노드다.
     resolved_steps 가 주어졌으면 같은 위치에 해당 단계를 끼워 명령과 길이를 맞춘다.
     """
-    from fms_server.mapkit.chargers import approach_name
+    from fms_server.mapkit.chargers import approach_of
 
     def expand(site_id, parsed, resolved):
         locations = registry.location_store(site_id)
         out, steps = [], ([] if resolved else resolved)
         for i, command in enumerate(parsed):
             if isinstance(command, ActionCommand) and command.kind == "docking" and command.target:
-                name = approach_name(command.target)
                 previous = out[-1] if out else None
-                if not (isinstance(previous, MoveCommand) and previous.target == name):
+                if not (isinstance(previous, MoveCommand) and previous.target == command.target):
                     try:
-                        charger, node = locations.get(command.target), locations.get(name)
-                        map_id, pose = locations.resolve_pose(name)
-                    except (LocationError, LocationNotFound):
-                        charger = node = None
-                    if charger and node and charger.type == "charger" and node.type == "waypoint" \
-                            and charger.map_id == node.map_id:
-                        out.append(MoveCommand(target=name))
+                        charger = locations.get(command.target)
+                        entry = registry.map_store(site_id).charger_entry(charger.map_id, charger.name) \
+                            if charger.type == "charger" else None
+                    except (LocationError, LocationNotFound, MapStoreError, ValueError, OSError):
+                        charger = entry = None
+                    if entry is not None:
+                        ax, ay, atheta, _ = approach_of(entry)
+                        out.append(MoveCommand(target=command.target))
                         if resolved:
-                            steps.append({"map_id": map_id, "pose": pose.model_dump()})
+                            steps.append({"map_id": charger.map_id, "pose": {"x": ax, "y": ay, "theta": atheta}})
             out.append(command)
             if resolved:
                 steps.append(resolved[i])

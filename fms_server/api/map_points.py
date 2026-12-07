@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from fms_server.locations import LocationError, LocationNotFound
-from fms_server.mapkit.chargers import Charger, approach_name, approach_pose
+from fms_server.mapkit.chargers import Charger, approach_name, approach_of
 from fms_server.mapkit.store import MapStoreError, MapVersionConflict, _EDIT_LOCK
 from fms_server.sites import SiteError, SiteNotFound
 
@@ -28,6 +28,16 @@ class MapPointRequest(MapPoseRequest):
 
 class DockingStationRequest(MapPoseRequest):
     entry: Literal['FORWARD', 'BACKWARD'] = 'FORWARD'
+    # 진입 노드(충전기 자체 노드). 주지 않으면 충전기에서 0.6 m 떨어진 기본 위치.
+    approach_x: float | None = None
+    approach_y: float | None = None
+
+
+def _approach_json(c):
+    if c is None:
+        return None
+    ax, ay, at, custom = approach_of(c)
+    return {'x': ax, 'y': ay, 'theta': at, 'custom': custom}
 
 
 def _create(request, site, map_id, body, *, docking=False):
@@ -53,32 +63,24 @@ def _create(request, site, map_id, body, *, docking=False):
                 raise LocationError('같은 이름의 목적지가 이미 있습니다.')
             result = None
             if docking:
+                if (body.approach_x is None) != (body.approach_y is None):
+                    raise LocationError('진입 노드는 x, y 를 함께 주세요.')
                 result = store.add_charger(map_id, body.base_version, Charger(
-                    id=body.name, x=body.x, y=body.y, theta=body.theta, entry=body.entry))
+                    id=body.name, x=body.x, y=body.y, theta=body.theta, entry=body.entry,
+                    approach_x=body.approach_x, approach_y=body.approach_y))
             loc, warnings = locations.create(body.name, map_id, body.x, body.y, body.theta,
                                              type='charger' if docking else body.type)
-            approach = None
-            if docking:
-                # 도킹 스테이션과 함께 진입 노드를 만든다. 로봇은 이 노드로 move 로 와서 충전기에 밀착한다.
-                ax, ay, atheta = approach_pose(body.x, body.y, body.theta, body.entry)
-                try:
-                    approach, extra = locations.create(approach_name(body.name), map_id, ax, ay, atheta, 'waypoint')
-                    warnings = [*warnings, *extra]
-                except LocationError as exc:
-                    warnings = [*warnings, f'진입 노드를 만들지 못했습니다: {exc}']
             if result:
                 try:
                     store.activate(map_id, result.version)
                 except Exception:
-                    if approach is not None:
-                        locations.delete(approach.name)
                     locations.delete(loc.name)
                     raise
         notified = request.app.state.coordinator.notify_map_activated(site, map_id) if result else []
         return {'name': loc.name, 'map_id': map_id, 'type': loc.type,
                 'x': loc.x, 'y': loc.y, 'theta': loc.theta,
                 'version': result.version if result else body.base_version,
-                'approach': approach.name if approach is not None else None,
+                'approach': _approach_json(store.charger_entry(map_id, loc.name, result.version)) if result else None,
                 'warnings': warnings, 'notified_robots': notified}
     except MapVersionConflict as exc:
         raise HTTPException(409, str(exc)) from None
@@ -106,6 +108,23 @@ class DockingStationUpdate(BaseModel):
     y: float
     theta: float = Field(default=0, ge=-math.pi, le=math.pi)
     entry: Literal['FORWARD', 'BACKWARD'] | None = None
+    # 진입 노드. 주면 그 자리로 정하고, 안 주면 지금 값을 둔다. reset_approach 는 기본 위치(충전기에서 0.6 m)로 되돌린다.
+    approach_x: float | None = None
+    approach_y: float | None = None
+    reset_approach: bool = False
+
+
+@router.get('/docking-stations')
+def list_docking_stations(site_id: str, map_id: str, request: Request):
+    """맵의 도킹 스테이션 전부와 진입 노드 (실시간 맵이 그린다)."""
+    try:
+        chargers = request.app.state.sites.map_store(site_id).list_chargers(map_id)
+    except SiteNotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (MapStoreError, SiteError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    return [{'name': c.id, 'x': c.x, 'y': c.y, 'theta': c.theta, 'entry': c.entry, 'approach': _approach_json(c)}
+            for c in chargers]
 
 
 @router.get('/docking-stations/{name}')
@@ -119,7 +138,8 @@ def get_docking_station(site_id: str, map_id: str, name: str, request: Request):
         raise HTTPException(422, str(exc)) from None
     if charger is None:
         raise HTTPException(404, f'도킹 스테이션 {name!r} 이(가) 이 맵에 없습니다.')
-    return {'name': charger.id, 'x': charger.x, 'y': charger.y, 'theta': charger.theta, 'entry': charger.entry}
+    return {'name': charger.id, 'x': charger.x, 'y': charger.y, 'theta': charger.theta, 'entry': charger.entry,
+            'approach': _approach_json(charger)}
 
 
 @router.put('/docking-stations/{name}')
@@ -137,37 +157,59 @@ def update_docking_station(site_id: str, map_id: str, name: str, body: DockingSt
             if loc.map_id != map_id or loc.type != 'charger':
                 raise LocationError('이 맵의 충전소 목적지가 아닙니다.')
             old = (loc.x, loc.y, loc.theta)
-            previous = store.charger_entry(map_id, name)
-            result = store.update_charger(map_id, body.base_version, name, x=body.x, y=body.y,
-                                          theta=body.theta, entry=body.entry)
-            entry = body.entry or (previous.entry if previous else '') or 'FORWARD'
+            if (body.approach_x is None) != (body.approach_y is None):
+                raise LocationError('진입 노드는 x, y 를 함께 주세요.')
+            approach = None if body.approach_x is None else (body.approach_x, body.approach_y)
+            result = store.update_charger(map_id, body.base_version, name, x=body.x, y=body.y, theta=body.theta,
+                                          entry=body.entry, approach=approach, reset_approach=body.reset_approach)
             loc, warnings = locations.update(name, x=body.x, y=body.y, theta=body.theta)
-            # 진입 노드도 함께 옮긴다 (없으면 만든다 — 노드 도입 전에 만든 충전소).
-            ax, ay, atheta = approach_pose(body.x, body.y, body.theta, entry)
-            approach_old = None
-            try:
-                try:
-                    current = locations.get(approach_name(name))
-                except LocationNotFound:
-                    locations.create(approach_name(name), map_id, ax, ay, atheta, 'waypoint')
-                    approach_old = False
-                else:
-                    approach_old = (current.x, current.y, current.theta)
-                    locations.update(approach_name(name), x=ax, y=ay, theta=atheta)
-            except LocationError as exc:
-                warnings = [*warnings, f'진입 노드를 갱신하지 못했습니다: {exc}']
             try:
                 store.activate(map_id, result.version)
             except Exception:
                 locations.update(name, x=old[0], y=old[1], theta=old[2])
-                if approach_old is False:
-                    locations.delete(approach_name(name))
-                elif approach_old:
-                    locations.update(approach_name(name), x=approach_old[0], y=approach_old[1], theta=approach_old[2])
                 raise
         notified = request.app.state.coordinator.notify_map_activated(site_id, map_id)
         return {'name': loc.name, 'map_id': map_id, 'type': loc.type, 'x': loc.x, 'y': loc.y, 'theta': loc.theta,
-                'version': result.version, 'warnings': warnings, 'notified_robots': notified}
+                'version': result.version, 'approach': _approach_json(store.charger_entry(map_id, name, result.version)),
+                'warnings': warnings, 'notified_robots': notified}
+    except MapVersionConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (SiteNotFound, LocationNotFound) as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (LocationError, MapStoreError, SiteError) as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.delete('/docking-stations/{name}')
+def delete_docking_station(site_id: str, map_id: str, name: str, base_version: str, request: Request):
+    """도킹 스테이션을 지운다: 충전기 원본과 충전소 목적지(예전 방식의 `<이름> 진입` 경유점 포함)."""
+    registry = request.app.state.sites
+    try:
+        store = registry.map_store(site_id)
+        locations = registry.location_store(site_id)
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK, locations._lock:
+            from fms_server.api.traffic import ensure_editable
+            ensure_editable(request, site_id, map_id)
+            if store.active_version(map_id) != base_version:
+                raise MapVersionConflict('맵 버전이 변경되었습니다. 새로고침 후 다시 지우세요.')
+            if store.charger_entry(map_id, name) is None:
+                raise LocationNotFound(f'도킹 스테이션 {name!r} 이(가) 이 맵에 없습니다.')
+            result = store.remove_chargers(map_id, base_version, [name])
+            try:
+                loc = locations.get(name)
+            except LocationNotFound:
+                loc = None
+            if loc is not None and loc.type == 'charger' and loc.map_id == map_id:
+                locations.delete(name)
+            try:
+                legacy = locations.get(approach_name(name))
+                if legacy.type == 'waypoint' and legacy.map_id == map_id:
+                    locations.delete(legacy.name)
+            except LocationNotFound:
+                pass
+            store.activate(map_id, result.version)
+        notified = request.app.state.coordinator.notify_map_activated(site_id, map_id)
+        return {'deleted': name, 'map_id': map_id, 'version': result.version, 'notified_robots': notified}
     except MapVersionConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except (SiteNotFound, LocationNotFound) as exc:

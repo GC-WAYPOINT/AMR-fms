@@ -6,18 +6,30 @@ window.pointEditor = (()=>{
   let active=false,busy=false,kind='location',pose=null,gesture=null,baseVersion=null;
   // 편집 모드: 기존 목적지·충전소를 같은 패널에서 옮긴다. 충전소는 이름(=충전기 ID)을 못 바꾼다.
   let mode='create',editName=null,lockName=false,lockType=false;
+  // 충전기의 진입 노드(자체 노드). null 이면 기본 위치(충전기에서 0.6 m)라 충전기를 따라다니고, 값이 있으면 직접 정한 자리다.
+  let approach=null,approachWasCustom=false;
   function screen(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
   function world(p){return {x:(p.x-view.tx)/view.scale*view.meta.resolution+view.meta.origin_x,
     y:(p.y-view.ty)/view.scale*view.meta.resolution+view.meta.origin_y};}
   function inBounds(p){const m=view.meta;return p.x>=m.origin_x&&p.y>=m.origin_y&&p.x<m.origin_x+m.width_px*m.resolution&&p.y<m.origin_y+m.height_px*m.resolution;}
+  // 서버 charger_pool.DOCK_UNDOCK_DISTANCE 와 같은 거리: FORWARD 는 충전기 뒤쪽, BACKWARD 는 앞쪽
+  const DOCK_APPROACH_DISTANCE=0.6;
+  function chargerApproachPose(p,entry){
+    const sign=entry==='BACKWARD'?1:-1;
+    return {x:p.x+sign*DOCK_APPROACH_DISTANCE*Math.cos(p.theta),y:p.y+sign*DOCK_APPROACH_DISTANCE*Math.sin(p.theta),theta:p.theta};
+  }
+  const curApproach=()=>approach||chargerApproachPose(pose,input('entry').value);
   function sync(){
-    for(const key of ['x','y','heading'])input(key).disabled=!pose||busy;
-    if(pose){input('x').value=Number(pose.x.toFixed(3));input('y').value=Number(pose.y.toFixed(3));input('heading').value=Number((pose.theta*180/Math.PI).toFixed(3));}
+    for(const key of ['x','y','heading','approach_x','approach_y'])input(key).disabled=!pose||busy;
+    $('#resetApproach').disabled=!pose||busy||!approach;
+    $('#mapPointApproachRow').hidden=kind!=='dock';
+    if(pose){input('x').value=Number(pose.x.toFixed(3));input('y').value=Number(pose.y.toFixed(3));input('heading').value=Number((pose.theta*180/Math.PI).toFixed(3));
+      if(kind==='dock'){const a=curApproach();input('approach_x').value=Number(a.x.toFixed(3));input('approach_y').value=Number(a.y.toFixed(3));}}
     $('#saveMapPoint').disabled=!pose||busy;$('#cancelMapPoint').disabled=busy;
     input('name').disabled=busy||lockName;input('type').disabled=busy||kind==='dock'||lockType;input('entry').disabled=busy||kind!=='dock';
     $('#mapPointHint').textContent=busy?'위치를 저장하고 있습니다…':pose?'클릭해 위치를 옮기거나, 드래그·숫자 입력으로 방향을 조절하세요.':'맵에서 위치를 클릭하거나 드래그해 방향을 정하세요.';
   }
-  function cancel(){active=false;mode='create';editName=null;lockName=false;lockType=false;pose=null;gesture=null;panel.hidden=true;canvas.classList.remove('point-placing');draw();}
+  function cancel(){active=false;approach=null;approachWasCustom=false;mode='create';editName=null;lockName=false;lockType=false;pose=null;gesture=null;panel.hidden=true;canvas.classList.remove('point-placing');draw();}
   function canLeave(){
     if(!active)return true;
     if(busy){notify('위치 저장이 끝날 때까지 기다려 주세요.');return false;}
@@ -28,7 +40,7 @@ window.pointEditor = (()=>{
     $('#addObjectMenu').open=false;
     if(!view.image){notify('먼저 활성 맵을 선택하세요.');return;}
     if(!canLeave() || (window.zoneEditor && !window.zoneEditor.canLeave()))return;
-    kind=nextKind;active=true;baseVersion=view.version;form.reset();pose=null;
+    kind=nextKind;active=true;baseVersion=view.version;form.reset();pose=null;approach=null;approachWasCustom=false;
     mode='create';editName=null;lockName=false;lockType=false;
     for(const o of input('type').querySelectorAll('option[data-temp]'))o.remove();
     input('name').placeholder=kind==='dock'?'충전소-A':'작업 지점-A';
@@ -64,16 +76,16 @@ window.pointEditor = (()=>{
     if(!view.image){notify('먼저 활성 맵을 선택하세요.');return;}
     if(!canLeave() || (window.zoneEditor && !window.zoneEditor.canLeave()))return;
     const dock=l.type==='charger';
-    let entry='FORWARD';
+    let entry='FORWARD',saved=null;
     if(dock){
-      try{entry=(await request(`${mapURL()}/docking-stations/${enc(l.name)}`)).entry||'FORWARD';}
+      try{const d=await request(`${mapURL()}/docking-stations/${enc(l.name)}`);entry=d.entry||'FORWARD';saved=d.approach;}
       catch(error){notify(`충전소 정보를 읽지 못했습니다: ${error.message}`);return;}
     }
     start(dock?'dock':'location');
     mode='edit';editName=l.name;lockName=dock;
     pose={x:l.x,y:l.y,theta:l.theta||0};
     input('name').value=l.name;
-    if(dock)input('entry').value=entry;
+    if(dock){input('entry').value=entry;approach=saved?.custom?{x:saved.x,y:saved.y}:null;approachWasCustom=!!saved?.custom;}
     else{
       const select=input('type');
       if(![...select.options].some(o=>o.value===l.type)){   // 위치 추가 폼에 없는 용도는 그대로 두고 못 바꾸게 한다
@@ -82,18 +94,28 @@ window.pointEditor = (()=>{
       select.value=l.type;
     }
     $('#mapPointTitle').textContent=dock?'충전소 편집':'목적지 편집';
-    $('#mapPointDescription').textContent=dock?'충전 도킹 위치와 방향을 옮깁니다. 저장하면 새 맵 버전을 만들어 로봇에 전달합니다. 이름은 바꿀 수 없습니다.':'위치·방향·용도·이름을 고칩니다. 맵을 클릭하거나 끌어 옮길 수 있습니다.';
+    $('#mapPointDescription').textContent=dock?'충전기 위치·방향과 진입 노드를 옮깁니다. 저장하면 새 맵 버전을 만들어 로봇에 전달합니다. 이름은 바꿀 수 없습니다.':'위치·방향·용도·이름을 고칩니다. 맵을 클릭하거나 끌어 옮길 수 있습니다.';
     sync();draw();
   }
   function pointerDown(e){
     if(!active)return false;if(busy)return true;
-    const p=screen(e),w=world(p);if(!inBounds(w)){notify('맵 범위 안의 위치를 선택하세요.');return true;}
+    const p=screen(e);
+    if(kind==='dock'&&pose){   // 진입 노드 마름모를 잡으면 그것만 옮긴다
+      const a=point(curApproach());
+      if(Math.hypot(p.x-a.x,p.y-a.y)<=14){
+        gesture={approach:true,old:approach?{...approach}:null};
+        canvas.setPointerCapture(e.pointerId);sync();draw();return true;
+      }
+    }
+    const w=world(p);if(!inBounds(w)){notify('맵 범위 안의 위치를 선택하세요.');return true;}
     gesture={screen:p,old:pose?{...pose}:null};pose={...w,theta:pose?.theta||0};
     canvas.setPointerCapture(e.pointerId);sync();draw();return true;
   }
   function pointerMove(e){
     if(!active)return false;if(!gesture||busy)return true;
-    const p=screen(e),dx=p.x-gesture.screen.x,dy=p.y-gesture.screen.y;
+    const p=screen(e);
+    if(gesture.approach){const w=world(p);if(inBounds(w))approach={x:w.x,y:w.y};sync();draw();return true;}
+    const dx=p.x-gesture.screen.x,dy=p.y-gesture.screen.y;
     if(Math.hypot(dx,dy)>6)pose.theta=Math.atan2(dy,dx);
     sync();draw();return true;
   }
@@ -102,13 +124,7 @@ window.pointEditor = (()=>{
     if(gesture){pointerMove(e);gesture=null;if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);}
     return true;
   }
-  function pointerCancel(){if(gesture){pose=gesture.old;gesture=null;sync();draw();}}
-  // 서버 charger_pool.DOCK_UNDOCK_DISTANCE 와 같은 거리: FORWARD 는 충전기 뒤쪽, BACKWARD 는 앞쪽
-  const DOCK_APPROACH_DISTANCE=0.6;
-  function chargerApproachPose(p,entry){
-    const sign=entry==='BACKWARD'?1:-1;
-    return {x:p.x+sign*DOCK_APPROACH_DISTANCE*Math.cos(p.theta),y:p.y+sign*DOCK_APPROACH_DISTANCE*Math.sin(p.theta),theta:p.theta};
-  }
+  function pointerCancel(){if(gesture){if(gesture.approach)approach=gesture.old;else pose=gesture.old;gesture=null;sync();draw();}}
   function drawEditor(){
     if(!active||!pose||!view.image)return;
     const p=point(pose),color=kind==='dock'?'#77d8c3':'#e2bd79';
@@ -118,11 +134,9 @@ window.pointEditor = (()=>{
       ctx.rotate(-pose.theta);
       drawChargerIcon(color,pose.theta,input('entry').value==='BACKWARD'?1:-1);
       ctx.rotate(pose.theta);
-      // 진입 노드 위치 미리보기 (저장하면 이 자리에 노드도 같이 생긴다)
-      const ap=chargerApproachPose(pose,input('entry').value),q=point(ap);
-      ctx.restore();ctx.save();ctx.translate(q.x,q.y);ctx.fillStyle='#152334';ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.setLineDash([3,3]);
-      ctx.rotate(Math.PI/4);ctx.strokeRect(-5,-5,10,10);ctx.rotate(-Math.PI/4);ctx.setLineDash([]);
-      ctx.restore();text('진입 노드',q.x+9,q.y-9,color);
+      // 진입 노드(충전기 자체 노드): 마름모를 끌어 옮긴다. 기본 위치면 점선이고 충전기를 따라다닌다.
+      ctx.restore();
+      drawApproachMarker(p,point(curApproach()),color,!!approach,'진입 노드');
       text(input('name').value.trim()||'새 위치',p.x+18,p.y-17,color);return;
     }
     ctx.beginPath();ctx.arc(0,0,9,0,Math.PI*2);ctx.fill();ctx.stroke();
@@ -137,6 +151,13 @@ window.pointEditor = (()=>{
     const theta=(degrees%360)*Math.PI/180;
     pose={x,y,theta:Math.atan2(Math.sin(theta),Math.cos(theta))};draw();
   });
+  for(const key of ['approach_x','approach_y'])input(key).addEventListener('input',()=>{
+    if(!pose||busy||kind!=='dock')return;
+    const x=Number(input('approach_x').value),y=Number(input('approach_y').value);
+    if(['approach_x','approach_y'].some(k=>input(k).value==='')||![x,y].every(Number.isFinite)||!inBounds({x,y}))return;
+    approach={x,y};$('#resetApproach').disabled=false;draw();
+  });
+  $('#resetApproach').onclick=()=>{approach=null;sync();draw();};
   input('name').addEventListener('input',()=>draw());
   input('entry').addEventListener('change',()=>draw());
   form.addEventListener('submit',e=>{
@@ -147,12 +168,18 @@ window.pointEditor = (()=>{
       if(![x,y,heading].every(Number.isFinite)||!inBounds({x,y}))throw new Error('맵 범위 안의 좌표와 유효한 방향을 입력하세요.');
       const radians=(heading%360)*Math.PI/180;
       const data={base_version:baseVersion,name,x,y,theta:Math.atan2(Math.sin(radians),Math.cos(radians))};
-      if(kind==='dock')data.entry=input('entry').value;else data.type=input('type').value;
+      if(kind==='dock'){
+        data.entry=input('entry').value;
+        const a=curApproach();
+        if(!inBounds(a))throw new Error('진입 노드가 맵 범위 밖입니다. 위치를 옮기거나 기본 위치로 되돌리세요.');
+        if(approach){data.approach_x=approach.x;data.approach_y=approach.y;}
+      }else data.type=input('type').value;
       if(mode==='edit'){
         const camera={tx:view.tx,ty:view.ty,scale:view.scale},isDock=kind==='dock';
         busy=true;sync();try{
           const result=isDock
-            ?await request(`${mapURL()}/docking-stations/${enc(editName)}`,'PUT',{base_version:data.base_version,x:data.x,y:data.y,theta:data.theta,entry:data.entry})
+            ?await request(`${mapURL()}/docking-stations/${enc(editName)}`,'PUT',{base_version:data.base_version,x:data.x,y:data.y,theta:data.theta,entry:data.entry,
+              ...(approach?{approach_x:approach.x,approach_y:approach.y}:approachWasCustom?{reset_approach:true}:{})})
             :await request(`${siteURL()}/locations/${enc(editName)}`,'PUT',{name:data.name,x:data.x,y:data.y,theta:data.theta,...(lockType?{}:{type:data.type})});
           cancel();await refreshSite();Object.assign(view,camera);draw();
           notify(`${isDock?'충전소를':'목적지를'} 수정했습니다.${result.warnings?.length?' '+result.warnings.join(' / '):''}`);
