@@ -139,6 +139,16 @@ class AutomaticGate:
     gate_id: str
 
 
+@dataclass(frozen=True)
+class EntryGate:
+    """gate 존 안 목적지로 들어가는 길: 입구(wait) node 와 그 뒤 대기열만 있고 출구는 없다 (나갈 때 따로 구한다).
+    노드 없는 존과 달리 일반 gate 처럼 줄 서기(선입선출)로 차례를 가린다."""
+    wait: Pose
+    exit: None
+    gate_id: str
+    queue: tuple = ()
+
+
 def near_polygon(polygon, x, y, margin):
     """점(또는 좌표 배열)이 다각형 안이거나 변에서 margin 이내인가 (robot map_model.cpp polygon_near 와 같은 규칙)."""
     inside, near = False, False
@@ -386,7 +396,7 @@ class ZonePlanner:
                 gate = self._fixed_gate(entering, origin, "wait")
                 if gate is not None:
                     crossings.extend(self.route(origin, gate.wait, penalties))
-                    crossings.append((entering, AutomaticGate(gate.wait, None, f"auto-{gate.gate_id}")))
+                    crossings.append((entering, EntryGate(gate.wait, None, gate.gate_id, tuple(gate.queue))))
                     return crossings
             points = self.path(origin, goal, penalties)
             spans, xs, ys, vertex = self._spans(points)
@@ -1452,6 +1462,13 @@ class TrafficController:
             return True
         return any(j.job_id == lease["job"] and j.status.terminal for j in self.jobs.list(job.site_id))
 
+    def _leaving_from_inside(self, lease, job, state):
+        """줄 서서 들어와 존 안 목적지에서 작업을 마친 로봇이 다음 작업(나가는 길)을 받았다: 존 허가를 이어받는다."""
+        return (lease["kind"] == "zone" and not lease.get("automatic") and lease["robot"] == job.robot_id
+                and state.order_id != lease["order"]
+                and any(j.job_id == lease["job"] and j.status.terminal for j in self.jobs.list(job.site_id))
+                and intersects(lease["bounds"], state.pose, radius(state)))
+
     def _arrived_at_wait(self, job, crossing, lease, zone_busy):
         if crossing.get("arrived"):
             return
@@ -1694,7 +1711,8 @@ class TrafficController:
                            and (near_origin or intersects(c["bounds"], s.pose, radius(s) + STOP_CLEARANCE)))
             if at_wait:
                 self._arrived_at_wait(job, c, leases.get(wk), owner is not None)
-            resident = wait is None and owner and self._can_transfer_automatic(owner, job, s, t["version"])
+            resident = wait is None and owner and (self._can_transfer_automatic(owner, job, s, t["version"])
+                                                   or self._leaving_from_inside(owner, job, s))
             # gate 존(자동문 제외)은 줄 맨 앞(대기 node 예약)이고 대기 node 에 PASS_THROUGH_DISTANCE 안으로 왔으면
             # 서기 전에도 진입을 허가한다. 존이 비어 있으면 먼저 온 로봇은 멈추지 않고 지나간다.
             # 멀리서 미리 잡지 않는다 (가는 동안 존을 묶어 두고, 장애물에 막혀도 재경로할 수 없게 된다).

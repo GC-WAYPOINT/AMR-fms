@@ -226,3 +226,36 @@ def test_route_failure_is_not_retried_every_second(env):
     assert r.status_code == 200, r.text
     coord.allocate_pending(t0 + ROUTE_RETRY_SECONDS + 2)
     assert len(calls) == 3
+
+
+def test_goal_inside_gate_zone_queues_behind_entry_node_and_next_job_leaves_through_exit(env):
+    """존 안 목적지도 입구 node 뒤에서 줄을 선다. 안에서 작업을 마친 로봇이 다음 작업을 받으면 출구 node 로 나가고 뒤 로봇이 들어간다."""
+    from fms_server.task import JobStatus
+    queue_zone(env)
+    env['registry'].location_store('hq').create('inside', 'f1', 8, 3, 0)
+    a, oa = dispatch(env, 'R1', 'inside')
+    # 노드 순서: [줄 끝 (3,3), 2번째 (4,3), 입구 (5,3), 목적지 (8,3)] — 방향과 상관없이 입구 node 를 거친다
+    assert [(n.position.x, n.position.y) for n in oa.nodes[:4]] == [(3, 3), (4, 3), (5, 3), (8, 3)]
+    b, _ = dispatch(env, 'R3', 'inside')
+    assert not any(released(b)) and b.traffic['waiting'] == '대기열 가득 참'     # A 가 아직 줄 끝을 지나는 중
+    at(env, a, SECOND, x=4.2)
+    assert released(a)[3] and leases(env, 'zone')[0]['robot'] == 'R1'
+    at(env, a, WAIT)
+    env['coord'].tick_traffic()
+    assert released(b) == [True, True, False, False]                             # B 가 줄에서 기다린다
+    assert b.traffic['waiting'] == '대기열 2번째 자리 대기'
+    at(env, b, TAIL)
+    at(env, b, SECOND)
+    # A 가 목적지에서 작업을 마치고 다음 작업(출구로 나가는 길)을 받는다: 존 허가를 이어받아 출구 node 로 나간다
+    at(env, a, 3)
+    a.status = JobStatus.SUCCESS
+    env['jobs'].save(a)
+    env['report']('R1', 8, 3)                                                    # 작업을 마치고 존 안에 서 있다
+    out, oo = dispatch(env, 'R1', 'east')
+    assert (oo.nodes[0].position.x, oo.nodes[0].position.y) == (11, 3)           # 출구 node 부터
+    env['coord'].tick_traffic()
+    assert released(out)[0] and leases(env, 'zone')[0]['robot'] == 'R1'
+    assert not released(b)[3]                                                    # 아직 A 가 안에 있다
+    at(env, out, 0, x=12.6)
+    env['coord'].tick_traffic()
+    assert released(b)[3] and leases(env, 'zone')[0]['robot'] == 'R3'
