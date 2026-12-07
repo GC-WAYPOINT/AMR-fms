@@ -584,3 +584,19 @@ def test_finished_job_zone_lease_released_when_robot_gets_new_order(env):
     env['report']('R1', 11, 3, ob, node=0)
     env['coord'].tick_traffic()
     assert [l['job'] for l in leases(env, 'zone')] != [a.job_id]
+
+
+def test_gate_zone_enters_and_leaves_through_fixed_nodes_regardless_of_direction(env):
+    """gate 존 안 목적지는 방향과 상관없이 입구(wait) node 에서 차례를 기다린 뒤 들어가고, 나올 때는 출구(exit) node 를 거친다."""
+    from common.map_annotations import TrafficGate, Zone, ZoneType, rectangle_polygon
+    from fms_server.traffic import ZonePlanner
+    # 입구 node(6, 7)·출구 node(6, 8.5) 는 같은 쪽(존 서남쪽 밖)에 있다: 막다른 칸처럼 들어간 쪽으로 나온다.
+    gate = TrafficGate(gate_id="g1", wait=Pose(x=6, y=7, theta=0), exit=Pose(x=6, y=8.5, theta=0))
+    zone = Zone(zone_id="bay", name="하차칸", type=ZoneType.OCCUPANCY, polygon=rectangle_polygon(8, 3, 3, 2), gates=[gate])
+    planner = ZonePlanner(env["registry"].map_store("hq").load_map_model("f1"), [zone], env["fleet"].get("R1").state)
+    entering = planner.route(Pose(x=2, y=8, theta=0), Pose(x=9.5, y=4, theta=0))
+    assert [z.zone_id for z, _ in entering] == ["bay"]
+    assert (entering[0][1].wait.x, entering[0][1].wait.y) == (6, 7) and entering[0][1].exit is None
+    leaving = planner.route(Pose(x=9.5, y=4, theta=0), Pose(x=14, y=8, theta=0))
+    assert [z.zone_id for z, _ in leaving] == ["bay"]
+    assert leaving[0][1].wait is None and (leaving[0][1].exit.x, leaving[0][1].exit.y) == (6, 8.5)

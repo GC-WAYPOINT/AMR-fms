@@ -118,7 +118,7 @@ window.zoneEditor = (() => {
       ? '구역에 로봇이 있으면 다음 로봇은 경계 밖에서 기다립니다. 대기 위치는 작업마다 자동으로 정합니다.'
       : occupancy()
       ? (oneway() ? '대기 node 에서 출구 node 방향으로만, 한 대씩 통과합니다. 반대 방향 진입로는 만들지 않습니다. 저장하면 새 맵 버전을 로봇에 전달합니다.'
-        : '한 대씩 통과합니다. 진입 방향을 추가하면 구역 양쪽 밖에 대기·출구 node 가 놓이고, 맵의 삼각형을 끌거나 좌표 칸으로 옮깁니다. 대기·출구는 차체 여유를 두고 배치하세요. 저장하면 새 맵 버전을 로봇에 전달합니다.')
+        : '한 대씩 통과합니다. 구역 안 목적지로 갈 때는 입구 node 에서 차례를 기다린 뒤 들어가고, 나올 때는 출구 node 를 거칩니다. 입구·출구는 방향과 상관없이 어디든 찍을 수 있고, 맵의 삼각형을 끌거나 좌표 칸으로 옮깁니다. 차체 여유를 두고 구역 밖에 배치하세요. 저장하면 새 맵 버전을 로봇에 전달합니다.')
       : field('type').value === 'slow' ? '구역 안에서 로봇이 이 속도 이하로 달립니다. 주행을 막지는 않습니다. 감속을 지원하는 로봇 클라이언트가 필요합니다.'
       : field('type').value === 'work' ? '지나가는 경로는 이 구역을 피합니다. 목적지나 출발 위치가 구역 안일 때만 들어갑니다. 작업 전용 구역을 지원하는 로봇 클라이언트가 필요합니다.'
       : '저장하면 새 맵 버전을 활성화하고 로봇에 전달합니다. 엘리베이터 구역은 위치 표시용입니다.';
@@ -273,10 +273,11 @@ window.zoneEditor = (() => {
   }
   // 찍은 대기·출구 node 의 방향은 대기 -> 출구 진행 방향으로 맞춘다 (목적지에서 고른 node 는 그 방향을 쓴다).
   function aim(g) {
-    if (!g.wait || !g.exit) return;
-    const theta = Math.atan2(g.exit.y - g.wait.y, g.exit.x - g.wait.x);
-    if (g.wait.clicked) g.wait.theta = theta;
-    if (g.exit.clicked) g.exit.theta = theta;
+    // 입구·출구 node 는 어디에 찍어도 된다 (통과 방향은 따지지 않는다). 표식은 입구가 구역 쪽, 출구가 구역 바깥쪽을 향한다.
+    if (!rect) return;
+    const c = geometry.center(rect);
+    if (g.wait?.clicked) g.wait.theta = Math.atan2(c.y - g.wait.y, c.x - g.wait.x);
+    if (g.exit?.clicked) g.exit.theta = Math.atan2(g.exit.y - c.y, g.exit.x - c.x);
   }
   function place(w) {
     if (!inBounds(w)) { notify('맵 범위 안의 위치를 선택하세요.'); return; }
@@ -363,18 +364,18 @@ window.zoneEditor = (() => {
     field(k[0]).value = Number(to.x.toFixed(3));
     field(k[1]).value = Number(to.y.toFixed(3));
   }
-  // 새 진입 방향: 구역의 긴 변 방향으로 양쪽 경계 밖(0.8 m)에 대기·출구 node 를 기본 배치한다. 방향이 늘 때마다 반대로 놓는다.
-  // 마우스로 끌거나 좌표 칸으로 고친다. 구역을 아직 안 그렸으면 비워 둔다.
+  // 새 입구·출구: 구역 긴 변 한쪽 경계 밖(0.8 m)에 입구 node 를 놓고, 출구 node 는 그 옆 1.2 m 에 놓는다 (겹치지 않게).
+  // 위치는 자유라서 마우스로 끌거나 좌표 칸으로 옮긴다. 구역을 아직 안 그렸으면 비워 둔다.
   function newGate() {
     const g = {gate_id: `gate-${Date.now()}-${Math.random().toString(16).slice(2)}`, wait: null, exit: null, queue: []};
     if (!rect) return g;
-    const long = rect.width >= rect.height, sign = gates.length % 2 ? -1 : 1;
+    const long = rect.width >= rect.height, r3 = n => Number(n.toFixed(3));
     const d = (long ? rect.width : rect.height) / 2 + DOOR_OFFSET;
-    const wait = geometry.world(long ? {x: -sign * d, y: 0} : {x: 0, y: -sign * d}, rect);
-    const exit = geometry.world(long ? {x: sign * d, y: 0} : {x: 0, y: sign * d}, rect);
-    const theta = Math.atan2(exit.y - wait.y, exit.x - wait.x), r3 = n => Number(n.toFixed(3));
-    g.wait = {x: r3(wait.x), y: r3(wait.y), theta, clicked: true};
-    g.exit = {x: r3(exit.x), y: r3(exit.y), theta, clicked: true};
+    const wait = geometry.world(long ? {x: -d, y: 0} : {x: 0, y: -d}, rect);
+    const exit = geometry.world(long ? {x: -d, y: 1.2} : {x: 1.2, y: -d}, rect);
+    g.wait = {x: r3(wait.x), y: r3(wait.y), theta: 0, clicked: true};
+    g.exit = {x: r3(exit.x), y: r3(exit.y), theta: 0, clicked: true};
+    aim(g);
     return g;
   }
   // 대기·출구 node 와 대기열 자리 삼각형 위인지 판정한다 (자동문 표식과 같은 기준)
@@ -593,11 +594,11 @@ window.zoneEditor = (() => {
       const label = (pose, title, c) => { const p = point(pose); text(title, p.x + 9 * iconScale(DOOR_MARKER_HEIGHT), p.y - 9 * iconScale(DOOR_MARKER_HEIGHT), c); };
       gates.forEach((g, i) => {
         const on = key => gateGesture?.gate === i && gateGesture.key === key;
-        if (g.wait) { drawDoorMarker(point(g.wait), g.wait.theta || 0, GATE_COLORS.wait, on('wait')); label(g.wait, `대기 ${i + 1}`, GATE_COLORS.wait); }
+        if (g.wait) { drawDoorMarker(point(g.wait), g.wait.theta || 0, GATE_COLORS.wait, on('wait')); label(g.wait, `입구 ${i + 1}`, GATE_COLORS.wait); }
         if (g.exit) { drawDoorMarker(point(g.exit), g.exit.theta || 0, GATE_COLORS.exit, on('exit')); label(g.exit, `출구 ${i + 1}`, GATE_COLORS.exit); }
         if (g.wait) queuePoses(g.queue, g.wait).forEach((q, k) => {
           drawDoorMarker(point(q), q.theta, GATE_COLORS.wait, on('queue') && gateGesture.index === k);
-          label(q, `대기 ${i + 1}-줄 ${k + 2}`, GATE_COLORS.wait);
+          label(q, `입구 ${i + 1}-줄 ${k + 2}`, GATE_COLORS.wait);
         });
       });
     }
@@ -652,8 +653,8 @@ window.zoneEditor = (() => {
       ...(view.annotations.locations || []).map(l => ({name:`맵: ${l.name}`,pose:l.pose}))];
     gates.forEach((gate, index) => {
       const row = el('div');
-      row.append(el('strong', `방향 ${index+1}`));
-      for (const [key, title] of [['wait','대기 node'], ['exit','출구 node']]) {
+      row.append(el('strong', `입구·출구 ${index+1}`));
+      for (const [key, title] of [['wait','입구 node'], ['exit','출구 node']]) {
         const labelNode = el('label', title), select = el('select');
         select.append(new Option('선택하세요', ''));
         if (gate[key]) {
@@ -686,7 +687,7 @@ window.zoneEditor = (() => {
       }
       const queueBox = el('div');
       queueBox.className = 'queue-list';
-      queueBox.append(el('span', `대기열 ${gate.queue.length ? gate.queue.length + '자리 (대기 node 뒤)' : '없음'}`));
+      queueBox.append(el('span', `대기열 ${gate.queue.length ? gate.queue.length + '자리 (입구 node 뒤)' : '없음'}`));
       gate.queue.forEach((q, k) => {
         const item = el('div', `줄 ${k + 2}: X `);
         const qxy = ['x', 'y'].map(axis => {
@@ -707,11 +708,11 @@ window.zoneEditor = (() => {
       });
       const queuing = placing?.gate === index && placing.key === 'queue';
       queueBox.append(button(queuing ? '찍기 끝' : '대기열 자리 찍기', () => {
-        if (!gate.wait) { notify('대기 node 를 먼저 지정하세요.'); return; }
+        if (!gate.wait) { notify('입구 node 를 먼저 지정하세요.'); return; }
         togglePlacing({gate: index, key: 'queue'});
       }));
       row.append(queueBox);
-      row.append(button('방향 삭제', () => { gates.splice(index,1); anchors?.gates.splice(index,1); placing = null; renderGates(); draw(); }));
+      row.append(button('입구·출구 삭제', () => { gates.splice(index,1); anchors?.gates.splice(index,1); placing = null; renderGates(); draw(); }));
       box.append(row);
     });
   }
@@ -810,7 +811,7 @@ window.zoneEditor = (() => {
             data.door_queues = [doorQueues.a.map(queueCopy), doorQueues.b.map(queueCopy)];
         }
         if (data.type === 'occupancy') {
-          if (!gates.length || gates.some(g => !g.wait || !g.exit)) throw new Error('방향별 대기 node와 출구 node를 선택하세요.');
+          if (!gates.length || gates.some(g => !g.wait || !g.exit)) throw new Error('입구 node와 출구 node를 지정하세요.');
           data.gates = gates.map(g => ({gate_id: g.gate_id, wait: plain(g.wait), exit: plain(g.exit),
                                         queue: queuePoses(g.queue, g.wait)}));
         }

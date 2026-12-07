@@ -946,14 +946,14 @@ function draw() {
       }else for(const g of z.gates||[]){
         // 노드 있는 점유구역: 대기·출구 node 와 대기열 자리를 자동문처럼 삼각형으로 그린다 (뾰족한 끝 = 좌표, 향하는 방향).
         const gk=9*iconScale(DOOR_MARKER_HEIGHT);
-        for(const [pose,title,c] of [[g.wait,'대기',GATE_COLORS.wait],[g.exit,'출구',GATE_COLORS.exit]]){
+        for(const [pose,title,c] of [[g.wait,'입구',GATE_COLORS.wait],[g.exit,'출구',GATE_COLORS.exit]]){
           const p=point(pose);drawDoorMarker(p,pose.theta||0,c);
           if(view.layers.labels)text(title,p.x+gk,p.y-gk,c);
         }
         const q=g.queue||[],angs=doorQueueAngles(q,g.wait);
         q.forEach((pose,k)=>{
           const p=point(pose);drawDoorMarker(p,angs[k],GATE_COLORS.wait);
-          if(view.layers.labels)text(`대기 줄 ${k+2}`,p.x+gk,p.y-gk,GATE_COLORS.wait);
+          if(view.layers.labels)text(`입구 줄 ${k+2}`,p.x+gk,p.y-gk,GATE_COLORS.wait);
         });
       }
       if(traffic&&traffic.status!=='free')text(traffic.status==='blocked'?'확인 필요':`${traffic.status==='occupied'?'점유':'예약'} ${traffic.owner||''}`,pts[0].x+6,pts[0].y+32,color);

@@ -369,6 +369,25 @@ class ZonePlanner:
         penalties = dict(zone_penalties or {})
         avoided = set()
         for _ in range(sum(len(z.gates) for z in self.zones) + len(self.zones) + 1):
+            # 출발이나 목적지가 gate 존 안이면 방향과 상관없이 사용자가 정한 입구(wait)·출구(exit) node 를 거친다:
+            # 안에 있는 로봇이 나갈 때는 가까운 출구 node 로 나가 거기서 다시 경로를 구하고, 존 안 목적지로 들어갈 때는
+            # 가까운 입구 node 까지 먼저 가서 차례를 기다린다 (그 뒤 존 안으로 들어간다).
+            leaving = next((z for z in self.zones if z.gates and not z.door and intersects(bounds(z), origin, self.margin)
+                            and not intersects(bounds(z), goal, self.margin)), None)
+            if leaving is not None:
+                gate = self._fixed_gate(leaving, goal, "exit")
+                if gate is not None:
+                    crossings.append((leaving, AutomaticGate(None, gate.exit, f"auto-{gate.gate_id}")))
+                    origin = gate.exit
+                    continue
+            entering = next((z for z in self.zones if z.gates and not z.door and intersects(bounds(z), goal, self.margin)
+                             and not intersects(bounds(z), origin, self.margin)), None)
+            if entering is not None:
+                gate = self._fixed_gate(entering, origin, "wait")
+                if gate is not None:
+                    crossings.extend(self.route(origin, gate.wait, penalties))
+                    crossings.append((entering, AutomaticGate(gate.wait, None, f"auto-{gate.gate_id}")))
+                    return crossings
             points = self.path(origin, goal, penalties)
             spans, xs, ys, vertex = self._spans(points)
             restart = None
@@ -420,6 +439,19 @@ class ZonePlanner:
         x, y, qx, qy = xs[index], ys[index], xs[toward], ys[toward]
         theta = math.atan2(qy - y, qx - x) if toward > index else math.atan2(y - qy, x - qx)
         return Pose(x=float(x), y=float(y), theta=theta)
+
+    def _fixed_gate(self, zone, ref, use):
+        """입구("wait")·출구("exit") node 가 ref 에 가장 가까운 gate. 방향은 보지 않는다.
+        node 는 주행 가능하고 어느 존(자기 존 포함)의 차체 여유 안에도 들지 않아야 한다. 없으면 None (예전 동작)."""
+        best = None
+        for gate in zone.gates:
+            node = getattr(gate, use)
+            if not self._walkable_at(node) or any(intersects(bounds(z), node, self.margin) for z in self.zones):
+                continue
+            cost = math.hypot(node.x - ref.x, node.y - ref.y)
+            if best is None or cost < best[0]:
+                best = (cost, gate)
+        return best[1] if best else None
 
     def _pick_gate(self, zone, entry, leave):
         """경로 진행 방향(entry -> leave)과 같은 방향이고 대기·출구 node 가 주행 가능한 gate 중 가장 가까운 것."""
