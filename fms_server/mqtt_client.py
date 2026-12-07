@@ -125,7 +125,9 @@ class FmsMqttClient:
 
     def _on_disconnect(self, client: mqtt.Client, userdata, *args) -> None:
         self._connected = False
-        log.warning("MQTT 연결 끊김 — 재연결 시도 중")
+        # args: (disconnect_flags, reason_code, properties) — 끊긴 이유를 남긴다 (클라이언트가 닫았는지, keepalive 인지 등)
+        reason = args[1] if len(args) > 1 else (args[0] if args else None)
+        log.warning("MQTT 연결 끊김 — 재연결 시도 중 (reason=%s)", reason)
 
     def _on_message(self, client: mqtt.Client, userdata, msg: mqtt.MQTTMessage) -> None:
         robot_id, kind = _parse_topic(msg.topic)
