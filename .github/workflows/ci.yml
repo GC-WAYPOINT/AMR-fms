@@ -1,0 +1,74 @@
+name: FMS CI
+
+on:
+  push:
+    branches:
+      - main
+      - "dev/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fms-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            ai/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r ai/requirements.txt
+
+      - name: Run tests and collect core coverage
+        run: |
+          python -m pytest -q fms_server/tests \
+            --cov=fms_server.traffic --cov=fms_server.allocator \
+            --cov=fms_server.missions --cov=fms_server.inventory \
+            --cov=fms_server.planner --cov=fms_server.ai_adapter \
+            --cov-branch --cov-report=term-missing --cov-report=json:coverage.json
+
+      - name: Require 80 percent for every core module
+        run: python scripts/check_core_coverage.py coverage.json --minimum 80
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-coverage
+          path: coverage.json
+          if-no-files-found: ignore
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
