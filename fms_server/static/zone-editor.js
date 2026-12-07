@@ -868,7 +868,7 @@ window.zoneEditor = (() => {
         notify(done);
         if (result.warnings?.length) {
           console.info('맵 편집 경고', result.warnings);
-          const gap = result.warnings.find(w => w.includes('간격'));
+          const gap = result.warnings.find(w => w.includes('간격') || w.includes('떨어뜨'));
           if (gap) notify(`${done} 주의: ${gap}`);
         }
       } finally {busy=false; if(active)sync();}

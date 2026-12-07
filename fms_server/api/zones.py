@@ -61,6 +61,7 @@ class RectangleZoneRequest(BaseModel):
 
 
 DOOR_NODE_OFFSET = 0.8  # 자동문 기본 진입점이 문 구역 경계에서 떨어지는 거리 (m)
+GATE_NODE_MIN_CLEARANCE = 0.6  # 입구·출구 node 가 구역 경계에서 떨어져야 하는 거리 (m). 로봇 차체 여유(약 0.55 m)보다 크게
 QUEUE_MIN_GAP = 0.8     # 대기열 자리 사이 최소 간격 (m). 실제로는 로봇 길이 + 여유 이상 띄운다
 
 
@@ -136,7 +137,12 @@ def _edit_locked(request, site_id, map_id, version, zone_id, zone=None, *, creat
     from fms_server.api.events import record
     record(request, 'zone.created' if create else 'zone.deleted' if zone is None else 'zone.updated',
            site_id=site_id, map_id=map_id, zone_id=zone_id, version=result.version)
-    return {'zone_id': zone_id, 'version': result.version, 'warnings': result.warnings,
+    warnings = list(result.warnings)
+    if zone and zone.type == ZoneType.OCCUPANCY and not zone.door and any(
+            intersects(bounds(zone), p, GATE_NODE_MIN_CLEARANCE) for g in zone.gates for p in (g.wait, g.exit)):
+        warnings.append(f'입구·출구 node 가 구역 경계에서 {GATE_NODE_MIN_CLEARANCE} m 안에 있습니다. 로봇 차체가 구역 안으로 판정돼 '
+                        f'경로 배정이 막힐 수 있으니 {GATE_NODE_MIN_CLEARANCE} m 이상 떨어뜨리세요.')
+    return {'zone_id': zone_id, 'version': result.version, 'warnings': warnings,
             'notified_robots': notified}
 
 
