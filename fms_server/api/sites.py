@@ -40,7 +40,7 @@ from pydantic import BaseModel
 
 from fms_server.locations import LocationError
 from fms_server.mapkit.store import (
-    LOCATIONS_EXPORT_NAME, MAP_INFO_NAME, MapNameConflict, MapStoreError, expand_zip, new_map_id,
+    LOCATIONS_EXPORT_NAME, MAP_INFO_NAME, MapNameConflict, MapStoreError, _EDIT_LOCK, expand_zip, new_map_id,
 )
 from fms_server.sites import SiteError, SiteNotFound
 
@@ -110,11 +110,15 @@ class IngestResultOut(BaseModel):
     notified_robots: list[str]
     warnings: list[str]
     stats: dict
+    requires_confirmation: bool = False
+    activation_base_version: str | None = None
 
 
 class ActivateRequest(BaseModel):
     version: str
     notify: bool = True
+    force: bool = False
+    base_version: str | None = None
 
 
 class ActivateResultOut(BaseModel):
@@ -122,6 +126,7 @@ class ActivateResultOut(BaseModel):
     map_id: str
     version: str
     notified_robots: list[str]
+    warnings: list[str] = []
 
 
 class RegisterRobotRequest(BaseModel):
@@ -289,6 +294,7 @@ async def upload_map(
     name: str | None = Form(None, description="맵 표시 이름 (site 안에서 유일)"),
     despeckle_iterations: int | None = Form(None),
     activate: bool = Form(False),
+    force: bool = Form(False),
     files: list[UploadFile] = None,  # noqa: RUF013
 ) -> IngestResultOut:
     registry = _registry(request)
@@ -305,7 +311,7 @@ async def upload_map(
             payload[f.filename] = await f.read()
 
     try:
-        with request.app.state.job_coordinator.lock:
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK:
             if len(payload) == 1 and next(iter(payload)).lower().endswith(".zip"):
                 payload = expand_zip(next(iter(payload.values())))
             info = _pop_json(payload, MAP_INFO_NAME)
@@ -325,26 +331,36 @@ async def upload_map(
             if activate:
                 from fms_server.api.traffic import ensure_editable
                 ensure_editable(request, site_id, map_id)
+            previous_version = store.active_version(map_id)
             result = store.ingest_upload(
                 map_id, payload, name=name, default_name=str(info.get("name") or "") or None,
-                despeckle_iterations=despeckle_iterations, activate=activate,
+                despeckle_iterations=despeckle_iterations, activate=False,
             )
             warnings = list(result.warnings)
             if is_new and saved:
                 warnings += _restore_locations(registry.location_store(site_id), map_id, saved)
+            from fms_server.map_activation import activation_warnings
+            # #2는 기존 맵의 버전 전환을 확인한다. 새 맵 import의 기존 자동 활성화는 유지한다.
+            review = activation_warnings(registry,site_id,map_id,result.version) if not is_new else []
+            warnings += review
+            requires_confirmation = bool(activate and review and not force)
+            activated = bool(activate and not requires_confirmation)
+            if activated:
+                store.activate(map_id,result.version)
     except MapNameConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except (MapStoreError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
     notified: list[str] = []
-    if activate:
+    if activated:
         notified = _coordinator(request).notify_map_activated(site_id, map_id)
 
     return IngestResultOut(
         site_id=site_id, map_id=result.map_id, map_uid=result.map_uid, name=result.name,
-        version=result.version, created=result.created, activated=activate,
+        version=result.version, created=result.created, activated=activated,
         notified_robots=notified, warnings=warnings, stats=result.stats,
+        requires_confirmation=requires_confirmation, activation_base_version=previous_version,
     )
 
 
@@ -436,9 +452,17 @@ def get_file(site_id: str, map_id: str, filename: str, request: Request, version
 def activate_map(site_id: str, map_id: str, body: ActivateRequest, request: Request) -> ActivateResultOut:
     try:
         store = _registry(request).map_store(site_id)
-        with request.app.state.job_coordinator.lock:
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK:
             from fms_server.api.traffic import ensure_editable
             ensure_editable(request, site_id, map_id)
+            if 'base_version' in body.model_fields_set and store.active_version(map_id)!=body.base_version:
+                raise HTTPException(409,'확인 후 활성 버전이 변경되었습니다. 새로고침 후 다시 확인하세요.')
+            from fms_server.map_activation import activation_warnings
+            warnings=activation_warnings(_registry(request),site_id,map_id,body.version)
+            if warnings and not body.force:
+                raise HTTPException(409,{'message':'목적지 좌표 경고를 확인한 뒤 활성화하세요.',
+                    'requires_confirmation':True,'warnings':warnings,'version':body.version,
+                    'base_version':store.active_version(map_id)})
             store.activate(map_id, body.version)
     except (SiteError, MapStoreError) as exc:
         raise _404(str(exc)) from None
@@ -449,7 +473,7 @@ def activate_map(site_id: str, map_id: str, body: ActivateRequest, request: Requ
     from fms_server.api.events import record
     record(request, "map.activated", site_id=site_id, map_id=map_id, version=body.version)
     return ActivateResultOut(
-        site_id=site_id, map_id=map_id, version=body.version, notified_robots=notified
+        site_id=site_id, map_id=map_id, version=body.version, notified_robots=notified, warnings=warnings
     )
 
 

@@ -84,7 +84,7 @@ async function request(url, method='GET', body) {
   }
   if(!r.ok){
     const d=data.detail;
-    throw new Error(typeof d==='string'?d:JSON.stringify(d||data));
+    throw Object.assign(new Error(typeof d==='string'?d:JSON.stringify(d||data)),{status:r.status,detail:d});
   }
   return data;
 }
@@ -318,9 +318,9 @@ function renderMaps() {
     for(const v of m.versions){
       if(v.is_active)versions.append(el('span',`${v.version} · 사용 중`,'ok'));
       else versions.append(button(v.version,async()=>{
-        if(!confirm(`${site.name} / ${m.name}의 ${v.version} 버전을 활성화할까요? 배정 로봇에 맵이 전송됩니다.`))return;await request(`${base}/maps/${enc(m.map_id)}/activate`,'POST',{
-          version:v.version
-        });await loadRobotSites();if(site.site_id===app.site)await refreshSite();notify('맵 버전을 활성화했습니다.');
+        if(!confirm(`${site.name} / ${m.name}의 ${v.version} 버전을 활성화할까요? 배정 로봇에 맵이 전송됩니다.`))return;
+        if(!await activateMapVersion(base,m.map_id,v.version))return;
+        await loadRobotSites();if(site.site_id===app.site)await refreshSite();notify('맵 버전을 활성화했습니다.');
       }));
     }
     const title=el('div');
@@ -346,10 +346,23 @@ async function downloadMap(m,base=siteURL()) {
   a.click();
   a.remove();
 }
+async function activateMapVersion(base,mapId,version) {
+  const url=`${base}/maps/${enc(mapId)}/activate`;
+  try { await request(url,'POST',{version}); return true; }
+  catch(error) {
+    const detail=error.detail;
+    if(error.status!==409||!detail?.requires_confirmation)throw error;
+    if(!confirm(`활성 버전 ${detail.base_version||'없음'} → ${version}\n${detail.warnings.join('\n')}\n\n경고를 확인했으며 이 버전을 활성화할까요?`))return false;
+    await request(url,'POST',{version,force:true,base_version:detail.base_version});
+    return true;
+  }
+}
 function syncMapForm() {
   // 새 맵은 이름을 정할 수 있고, 기존 맵은 비우면 이름이 유지된다.
   const target=$('#mapTarget').value;
   $('#mapForm').elements.name.placeholder=target?`${mapName(target)} (유지)`:'floor-1 (비우면 파일의 이름)';
+  const current=app.detail?.maps.find(m=>m.map_id===target)?.active_version;
+  $('#mapVersionHint').textContent=target?`새 버전으로 올립니다 (활성 버전 ${current||'없음'} → 새 버전). 경고가 있으면 확인 전까지 활성 버전을 유지합니다.`:'새 맵으로 등록합니다. 맵 ID는 서버가 발급합니다.';
 }
 $('#mapTarget').onchange=syncMapForm;
 let robotBoardSnapshot;
@@ -630,9 +643,13 @@ form('#siteForm',async f=>{
   const site=await request('/api/v1/sites','POST',Object.fromEntries(f));$('#siteForm').reset();await loadSites();await selectSite(site.site_id);notify('현장을 등록했습니다.');
 });
 form('#mapForm',async f=>{
+  const base=siteURL();
   f.set('activate',$('#mapForm').elements.activate.checked?'true':'false');
   for(const k of ['map_id','name','despeckle_iterations'])if(!f.get(k))f.delete(k);
-  const result=await request(`${siteURL()}/maps`,'POST',f);$('#mapForm').reset();await refreshSite();await loadSites();notify(`맵을 업로드했습니다.${result.warnings?.length?' '+result.warnings.join(' / '):''}`);
+  const result=await request(`${base}/maps`,'POST',f);
+  if(result.requires_confirmation)result.activated=await activateMapVersion(base,result.map_id,result.version);
+  $('#mapForm').reset();await refreshSite();await loadSites();syncMapForm();
+  notify(`맵을 저장했습니다.${result.requires_confirmation&&!result.activated?' 활성화는 보류했습니다.':''}${result.warnings?.length?' '+result.warnings.join(' / '):''}`);
 });
 form('#locForm',async f=>{
   const data=Object.fromEntries(f);

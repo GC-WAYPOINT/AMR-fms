@@ -221,7 +221,8 @@
   <section id="page-maps" class="page content-page" hidden>
     <div class="page-heading"><div><h2>맵 관리</h2><p>맵을 업로드하고 현장에서 사용할 버전을 활성화합니다.</p></div></div>
     <div class="panel"><h3>맵 업로드</h3><form id="mapForm"><label>대상 맵<select name="map_id" id="mapTarget"><option value="">새 맵</option></select></label><label>이름<input name="name" maxlength="128" placeholder="floor-1"></label><label>맵 파일<input name="files" type="file" multiple required></label><label>노이즈 정리 횟수<input name="despeckle_iterations" type="number" min="0" max="20" placeholder="0"></label><label class="check"><input name="activate" type="checkbox" checked>업로드 후 활성화</label><button class="primary">맵 업로드</button></form><p class="muted">생성 맵: fms_map.json과 참조 PNG. 벤더 맵: grid_cfg.grid와 항법 PNG. 위치·구역 파일은 선택입니다. 다운로드한 zip 은 그대로 올리면 됩니다. 맵 ID(UUID)는 서버가 발급합니다.</p></div>
-    <div class="table-wrap"><table><thead><tr><th>현장</th><th>맵</th><th>활성 버전</th><th>버전 선택·활성화</th><th></th></tr></thead><tbody id="mapRows"></tbody></table></div>
+      <p id="mapVersionHint" class="muted" role="status">새 맵으로 등록합니다. 맵 ID는 서버가 발급합니다.</p>
+      <div class="table-wrap"><table><thead><tr><th>현장</th><th>맵</th><th>활성 버전</th><th>버전 선택·활성화</th><th></th></tr></thead><tbody id="mapRows"></tbody></table></div>
   </section>
   <section id="page-pixels" class="page pixel-page" hidden>
     <div class="pixel-toolbar">
