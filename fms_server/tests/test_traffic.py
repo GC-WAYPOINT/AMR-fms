@@ -494,18 +494,19 @@ def test_automatic_and_explicit_gates_in_same_route(env):
 
 
 def test_gate_zone_allows_destination_and_start_inside(env):
-    """gate 존 안의 목적지(예: 통로 안 상차지점)는 그 경로에서 노드 없는 존처럼 허가한다."""
+    """gate 존 안의 목적지(예: 통로 안 상차지점)는 방향과 상관없이 gate 의 입구 node 에서 줄을 서서 들어가고 출구 node 로 나온다."""
     z = add_zone(env)
     env["registry"].location_store("hq").create("inside", "f1", 8, 3, 0)
     job = env["jobs"].create("hq", [
         dict(type="pickup", target="inside", duration=2), dict(type="move", target="east")], "R1")
     env["coord"].dispatch(job.job_id)
     crossings = job.traffic["crossings"]
-    assert len(crossings) == 1 and crossings[0]["automatic"] and crossings[0]["zone"] == z["zone_id"]
+    assert len(crossings) == 1 and not crossings[0].get("automatic") and crossings[0]["zone"] == z["zone_id"]
     order = latest(job)
     wait = crossings[0]["wait"]
-    assert wait is not None and order.nodes[wait].position.x < 7     # 존 앞 경로 점에서 허가를 받는다
-    assert crossings[0]["exit"] is not None and order.nodes[crossings[0]["exit"]].position.x > 9
+    assert wait is not None and (order.nodes[wait].position.x, order.nodes[wait].position.y) == (5, 3)   # gate 입구 node
+    assert crossings[0]["exit"] is not None and (order.nodes[crossings[0]["exit"]].position.x,
+                                                 order.nodes[crossings[0]["exit"]].position.y) == (11, 3)   # gate 출구 node
     arrive(env, job, wait)
     assert leases(env, "zone")[0]["robot"] == "R1"
     # 다른 로봇은 같은 존을 지나지 못한다.
