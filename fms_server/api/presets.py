@@ -36,7 +36,8 @@ def _call(request,site,fn):
 
 @router.get('')
 def list_presets(site_id: str, request: Request):
-    return _call(request,site_id,lambda store: store.list(site_id))
+    from fms_server.map_deletion import preset_state
+    return _call(request,site_id,lambda store: [preset_state(p,request.app.state.sites,site_id) for p in store.list(site_id)])
 
 
 @router.post('')

@@ -329,7 +329,8 @@ function renderMaps() {
       showPage('map',{site:site.site_id,map:m.map_id});
     }),button('다운로드',()=>downloadMap(m,base)),
        button('로드맵 생성·저장',()=>window.fmsRoadmap.generate(base,m)),
-       button('로드맵 경로 전환',()=>window.fmsRoadmap.toggle(base,m))]]);
+       button('로드맵 경로 전환',()=>window.fmsRoadmap.toggle(base,m)),
+       button('맵 삭제',()=>deleteMapWithPreview(base,site,m),'danger')]]);
     }
   }
   empty(tb,5,app.sites.length?'현장별 맵을 불러오는 중입니다.':'현장 설정에서 현장을 등록하세요.');
@@ -345,6 +346,30 @@ async function downloadMap(m,base=siteURL()) {
   document.body.append(a);
   a.click();
   a.remove();
+}
+async function deleteMapWithPreview(base,site,map) {
+  const url=`${base}/maps/${enc(map.map_id)}`;
+  const preview=await request(url+'/delete-preview');
+  if(!preview.can_delete)throw new Error('맵 삭제 차단: '+preview.blockers.map(b=>`${b.message} ${b.items.join(', ')}`).join(' / '));
+  const dialog=el('dialog'),form=el('form'),input=el('input'),submit=el('button','맵 삭제','danger');
+  form.append(el('h3',`${preview.name} 삭제 확인`));
+  form.append(el('p',`버전 ${preview.counts.versions}개, 목적지 ${preview.counts.locations}개, 픽업스테이션 ${preview.counts.pickup_stations}개, 구역 ${preview.counts.zones}개를 정리합니다. 대기 작업 ${preview.counts.cancel_jobs}개는 취소됩니다.`));
+  form.append(el('p',`영향 받는 프리셋: ${preview.presets.map(p=>p.name).join(', ')||'없음'}. 프리셋은 남고 없는 목적지로 표시됩니다.`));
+  form.append(el('p','맵은 7일간 보관한 뒤 정리됩니다. 삭제하려면 아래에 맵 이름을 그대로 입력하세요.'));
+  const label=el('label','맵 이름 확인');input.autocomplete='off';input.required=true;label.append(input);form.append(label);
+  submit.type='submit';submit.disabled=true;input.oninput=()=>submit.disabled=input.value!==preview.name;
+  const cancel=button('취소',()=>dialog.close());form.append(cancel,submit);dialog.append(form);
+  dialog.addEventListener('close',()=>dialog.remove());
+  form.onsubmit=event=>{event.preventDefault();if(submit.disabled)return;run(async()=>{
+    submit.disabled=true;
+    try {
+      await request(url,'DELETE',{name:input.value,preview_token:preview.preview_token});
+      dialog.close();await loadRobotSites();await loadSites();
+      if(app.site===site.site_id)await refreshSite();
+      notify('맵을 삭제했습니다.');
+    }finally{submit.disabled=input.value!==preview.name;}
+  });};
+  document.body.append(dialog);dialog.showModal();input.focus();
 }
 async function activateMapVersion(base,mapId,version) {
   const url=`${base}/maps/${enc(mapId)}/activate`;
@@ -545,7 +570,10 @@ function renderLocations() {
   tb.replaceChildren();
   // 픽업·반납 지점은 구역과 함께 맵의 픽업스테이션 메뉴에서 삭제한다. 여기서는 이름만 바꾼다 (반납 지점은 스테이션 이름을 따른다).
   for(const l of app.locations)row(tb,[l.name,mapName(l.map_id),types[l.type]||l.type,poseText(l),[...(l.type==='tray_return'?[]:[button('편집',()=>fillLocation(l,true))]),...(['pickup','tray_return'].includes(l.type)?[]:[button('삭제',async()=>{
-    if(!confirm(`목적지 '${l.name}'을 삭제할까요?`))return;await request(`${siteURL()}/locations/${enc(l.name)}`,'DELETE');if(app.edit===l.name)resetEdit();await refreshSite();notify('목적지를 삭제했습니다.');
+    const url=`${siteURL()}/locations/${enc(l.name)}`;
+    const impact=await request(url+'/delete-preview');
+    if(!confirm(`목적지 '${l.name}'을 삭제할까요?${impact.presets.length?'\n영향 받는 프리셋: '+impact.presets.map(p=>p.name).join(', '):''}`))return;
+    await request(url,'DELETE');if(app.edit===l.name)resetEdit();await refreshSite();notify('목적지를 삭제했습니다.');
   },'danger')])]]);
   empty(tb,5,app.site?'등록한 목적지가 없습니다.':'먼저 현장을 선택하세요.');
   options($('#jobTarget'),app.locations.map(l=>[l.name,`${l.name} (${mapName(l.map_id)})`]),'목적지 선택');

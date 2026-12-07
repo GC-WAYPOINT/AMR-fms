@@ -238,3 +238,14 @@ def delete_location(site_id: str, name: str, request: Request):
     except LocationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"deleted": name, "site_id": site_id}
+
+
+@router.get('/{name}/delete-preview')
+def location_delete_preview(site_id: str, name: str, request: Request):
+    store=_store(request,site_id)
+    with request.app.state.job_coordinator.lock:
+        try:store.get(name)
+        except LocationNotFound as exc:raise HTTPException(404,str(exc)) from None
+        presets=[{'preset_id':p['preset_id'],'name':p['name']} for p in request.app.state.presets.list(site_id)
+                 if any(c.get('target')==name for c in p['commands'])]
+        return {'name':name,'presets':presets}

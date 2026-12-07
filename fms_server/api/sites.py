@@ -129,6 +129,11 @@ class ActivateResultOut(BaseModel):
     warnings: list[str] = []
 
 
+class DeleteMapRequest(BaseModel):
+    name: str
+    preview_token: str
+
+
 class RegisterRobotRequest(BaseModel):
     robot_id: str
     map_id: str
@@ -480,6 +485,36 @@ def activate_map(site_id: str, map_id: str, body: ActivateRequest, request: Requ
 # =============================================================================
 # Robot
 # =============================================================================
+
+
+@router.get('/{site_id}/maps/{map_id}/delete-preview')
+def preview_map_delete(site_id: str, map_id: str, request: Request):
+    from fms_server.map_deletion import preview
+    try:
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK:
+            return preview(request.app.state,site_id,map_id)
+    except (SiteError,MapStoreError) as exc:
+        raise _404(str(exc)) from None
+
+
+@router.delete('/{site_id}/maps/{map_id}')
+def delete_map(site_id: str, map_id: str, body: DeleteMapRequest, request: Request):
+    from fms_server.api.events import actor_of,record
+    from fms_server.map_deletion import MapDeleteConflict,delete
+    if getattr(request.app.state.settings,'auth',False):
+        identity=getattr(request.state,'api_key',None)
+        if not identity or identity.get('role')!='admin':
+            raise HTTPException(403,'맵 삭제는 admin 권한이 필요합니다.')
+    try:
+        with request.app.state.job_coordinator.lock:
+            result=delete(request.app.state,site_id,map_id,body.name,body.preview_token,actor_of(request))
+    except MapDeleteConflict as exc:
+        raise HTTPException(409,exc.detail) from None
+    except (SiteError,MapStoreError) as exc:
+        raise _404(str(exc)) from None
+    record(request,'map.deleted',site_id=site_id,map_id=map_id,name=result['name'],
+        counts=result['counts'],trash_entry=result['trash_entry'])
+    return result
 
 @router.post("/{site_id}/robots", response_model=RegisterRobotResultOut)
 def register_robot(site_id: str, body: RegisterRobotRequest, request: Request) -> RegisterRobotResultOut:

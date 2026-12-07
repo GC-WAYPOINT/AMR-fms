@@ -145,6 +145,8 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     scheduler = Scheduler(schedules, presets, registry, jobs, job_coordinator, events=events)
     allocator = JobAllocator(job_coordinator, ticks=[
         ("battery", battery.tick), ("scheduler", scheduler.tick), ("robot-events", robot_events.tick)])
+    from fms_server.map_deletion import MapTrash
+    allocator.ticks.append(('map-trash', MapTrash(settings.data_root).tick))
     app.state.battery, app.state.schedules, app.state.scheduler = battery, schedules, scheduler
     alerts = AlertManager(events, job_coordinator, battery=battery, elevators=elevator_store)
     anomaly_monitor = AnomalyMonitor(
