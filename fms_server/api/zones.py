@@ -118,7 +118,7 @@ def _edit_locked(request, site_id, map_id, version, zone_id, zone=None, *, creat
                     if any(not model.is_free(p.x,p.y) or intersects(bounds(zone),p,0.1) for p in gate.queue):
                         raise HTTPException(422, '대기열 node는 존 바깥의 FREE 위치에 지정하세요.')
                     line = [gate.wait, *gate.queue]
-                    if any(math.hypot(a.x-b.x, a.y-b.y) < QUEUE_MIN_GAP for a, b in zip(line, line[1:])):
+                    if any(math.hypot(a.x-b.x, a.y-b.y) < QUEUE_MIN_GAP - 1e-6 for a, b in zip(line, line[1:])):
                         raise HTTPException(422, f'대기열 자리는 앞 자리와 {QUEUE_MIN_GAP} m 이상 떨어뜨리세요.')
         if not create:
             existing = store.load_annotations(map_id).zone_by_id(zone_id)
