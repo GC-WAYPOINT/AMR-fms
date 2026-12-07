@@ -924,6 +924,7 @@ function draw() {
   }))];
   for(const l of locs){
     if(l.zone_id&&window.zoneEditor?.editingId===l.zone_id)continue;
+    if(window.pointEditor?.editingName===l.name)continue;   // 편집 중인 목적지는 편집기가 그린다
     const dock=['charger','parking'].includes(l.type);
     if(!(dock?view.layers.docks:view.layers.locations))continue;
     const p=point(l.pose),selected=app.selection?.key===`location:${l.source}:${l.name}`;
@@ -1052,9 +1053,12 @@ function showObject(hit) {
     }
   }
   else if(hit.kind==='location'){
-    box.append(el('h3',d.name),el('p',types[d.type]||d.type),el('p',`좌표: ${poseText(d.pose)}`),el('p',d.source==='등록'?'관리자가 등록한 목적지':'맵에 포함된 원본 위치'),button(d.source==='등록'?'목적지 편집':'목적지로 가져오기',()=>fillLocation({
-      ...d.pose,name:d.name,type:d.type,map_id:app.map
-    },d.source==='등록')));
+    box.append(el('h3',d.name),el('p',types[d.type]||d.type),el('p',`좌표: ${poseText(d.pose)}`),el('p',d.source==='등록'?'관리자가 등록한 목적지':'맵에 포함된 원본 위치'),(d.source==='등록'&&deletable(d)
+      // 위치를 바꿀 수 있는 목적지·충전소는 페이지를 옮기지 않고 오른쪽 패널에서 편집한다 (맵을 끌어 옮김).
+      ?button(d.type==='charger'?'충전소 편집':'목적지 편집',()=>{$('#closeInfo').click();window.pointEditor.edit(d);})
+      :button(d.source==='등록'?'목적지 편집':'목적지로 가져오기',()=>fillLocation({
+        ...d.pose,name:d.name,type:d.type,map_id:app.map
+      },d.source==='등록'))));
     if(d.source==='등록'){
       if(window.pointEditor?.copyable(d))box.append(button('목적지 복사',()=>{$('#closeInfo').click();window.pointEditor.copy(d);}));
       if(deletable(d))box.append(button('목적지 삭제',async()=>{if(await deleteLocation(d))$('#closeInfo').click();},'danger'));

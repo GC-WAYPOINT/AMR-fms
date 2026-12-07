@@ -84,3 +84,61 @@ def create_map_location(site_id: str, map_id: str, body: MapPointRequest, reques
 @router.post('/docking-stations')
 def create_docking_station(site_id: str, map_id: str, body: DockingStationRequest, request: Request):
     return _create(request, site_id, map_id, body, docking=True)
+
+
+class DockingStationUpdate(BaseModel):
+    """도킹 스테이션(충전소) 수정. 이름(=충전기 ID)은 바꾸지 않는다."""
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    base_version: str = Field(min_length=1)
+    x: float
+    y: float
+    theta: float = Field(default=0, ge=-math.pi, le=math.pi)
+    entry: Literal['FORWARD', 'BACKWARD'] | None = None
+
+
+@router.get('/docking-stations/{name}')
+def get_docking_station(site_id: str, map_id: str, name: str, request: Request):
+    registry = request.app.state.sites
+    try:
+        charger = registry.map_store(site_id).charger_entry(map_id, name)
+    except SiteNotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (MapStoreError, SiteError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    if charger is None:
+        raise HTTPException(404, f'도킹 스테이션 {name!r} 이(가) 이 맵에 없습니다.')
+    return {'name': charger.id, 'x': charger.x, 'y': charger.y, 'theta': charger.theta, 'entry': charger.entry}
+
+
+@router.put('/docking-stations/{name}')
+def update_docking_station(site_id: str, map_id: str, name: str, body: DockingStationUpdate, request: Request):
+    registry = request.app.state.sites
+    try:
+        store = registry.map_store(site_id)
+        locations = registry.location_store(site_id)
+        with request.app.state.job_coordinator.lock, _EDIT_LOCK, locations._lock:
+            from fms_server.api.traffic import ensure_editable
+            ensure_editable(request, site_id, map_id)
+            if store.active_version(map_id) != body.base_version:
+                raise MapVersionConflict('맵 버전이 변경되었습니다. 새로고침 후 다시 편집하세요.')
+            loc = locations.get(name)
+            if loc.map_id != map_id or loc.type != 'charger':
+                raise LocationError('이 맵의 충전소 목적지가 아닙니다.')
+            old = (loc.x, loc.y, loc.theta)
+            result = store.update_charger(map_id, body.base_version, name, x=body.x, y=body.y,
+                                          theta=body.theta, entry=body.entry)
+            loc, warnings = locations.update(name, x=body.x, y=body.y, theta=body.theta)
+            try:
+                store.activate(map_id, result.version)
+            except Exception:
+                locations.update(name, x=old[0], y=old[1], theta=old[2])
+                raise
+        notified = request.app.state.coordinator.notify_map_activated(site_id, map_id)
+        return {'name': loc.name, 'map_id': map_id, 'type': loc.type, 'x': loc.x, 'y': loc.y, 'theta': loc.theta,
+                'version': result.version, 'warnings': warnings, 'notified_robots': notified}
+    except MapVersionConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (SiteNotFound, LocationNotFound) as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (LocationError, MapStoreError, SiteError) as exc:
+        raise HTTPException(422, str(exc)) from None

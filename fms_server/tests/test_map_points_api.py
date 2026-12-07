@@ -75,6 +75,35 @@ def test_docking_station_creates_destination_and_physical_charger(env):
     assert notifications==[('hq','f1')]
 
 
+def test_docking_station_update_moves_charger_and_destination(env):
+    client,registry,store,version,notifications=env
+    created=client.post(BASE+'/docking-stations',json=payload(version,name='충전-A',entry='BACKWARD',theta=-math.pi/2))
+    assert created.status_code==200,created.text
+    v1=created.json()['version']
+    got=client.get(BASE+'/docking-stations/충전-A');assert got.status_code==200
+    assert got.json()['entry']=='BACKWARD' and got.json()['x']==2
+    r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=v1,x=3,y=0,theta=math.pi/2))
+    assert r.status_code==200,r.text
+    v2=r.json()['version'];assert v2!=v1 and store.active_version('f1')==v2
+    loc=registry.location_store('hq').get('충전-A')
+    assert (loc.x,loc.y,loc.theta)==(3,0,math.pi/2) and loc.type=='charger'
+    require_charger(store,'f1',Pose(x=3,y=0,theta=math.pi/2),'BACKWARD')      # entry 는 그대로
+    assert store.verify_integrity('f1')==[]
+    r=client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=v2,x=3,y=0,theta=math.pi/2,entry='FORWARD'))
+    assert r.status_code==200 and store.charger_entry('f1','충전-A').entry=='FORWARD'
+
+
+def test_docking_station_update_rejects_stale_missing_and_out_of_bounds(env):
+    client,registry,store,version,_=env
+    v1=client.post(BASE+'/docking-stations',json=payload(version,name='충전-A')).json()['version']
+    assert client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=version,x=3,y=0)).status_code==409
+    assert client.put(BASE+'/docking-stations/없음',json=dict(base_version=v1,x=3,y=0)).status_code==404
+    assert client.put(BASE+'/docking-stations/충전-A',json=dict(base_version=v1,x=99,y=0)).status_code==422
+    assert store.active_version('f1')==v1 and registry.location_store('hq').get('충전-A').x==2
+    registry.location_store('hq').create('작업','f1',2,1)
+    assert client.put(BASE+'/docking-stations/작업',json=dict(base_version=v1,x=3,y=0)).status_code==422   # 충전소가 아님
+
+
 @pytest.mark.parametrize('change',[
     {'x':10},{'y':-3},{'theta':4},{'name':''},{'entry':'SIDEWAYS'},
 ])

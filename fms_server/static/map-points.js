@@ -4,6 +4,8 @@ window.pointEditor = (()=>{
   const form=$('#mapPointForm'), panel=$('#mapPointEditor');
   const input=name=>form.elements.namedItem(name);
   let active=false,busy=false,kind='location',pose=null,gesture=null,baseVersion=null;
+  // 편집 모드: 기존 목적지·충전소를 같은 패널에서 옮긴다. 충전소는 이름(=충전기 ID)을 못 바꾼다.
+  let mode='create',editName=null,lockName=false,lockType=false;
   function screen(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
   function world(p){return {x:(p.x-view.tx)/view.scale*view.meta.resolution+view.meta.origin_x,
     y:(p.y-view.ty)/view.scale*view.meta.resolution+view.meta.origin_y};}
@@ -12,10 +14,10 @@ window.pointEditor = (()=>{
     for(const key of ['x','y','heading'])input(key).disabled=!pose||busy;
     if(pose){input('x').value=Number(pose.x.toFixed(3));input('y').value=Number(pose.y.toFixed(3));input('heading').value=Number((pose.theta*180/Math.PI).toFixed(3));}
     $('#saveMapPoint').disabled=!pose||busy;$('#cancelMapPoint').disabled=busy;
-    input('name').disabled=busy;input('type').disabled=busy||kind==='dock';input('entry').disabled=busy||kind!=='dock';
+    input('name').disabled=busy||lockName;input('type').disabled=busy||kind==='dock'||lockType;input('entry').disabled=busy||kind!=='dock';
     $('#mapPointHint').textContent=busy?'위치를 저장하고 있습니다…':pose?'클릭해 위치를 옮기거나, 드래그·숫자 입력으로 방향을 조절하세요.':'맵에서 위치를 클릭하거나 드래그해 방향을 정하세요.';
   }
-  function cancel(){active=false;pose=null;gesture=null;panel.hidden=true;canvas.classList.remove('point-placing');draw();}
+  function cancel(){active=false;mode='create';editName=null;lockName=false;lockType=false;pose=null;gesture=null;panel.hidden=true;canvas.classList.remove('point-placing');draw();}
   function canLeave(){
     if(!active)return true;
     if(busy){notify('위치 저장이 끝날 때까지 기다려 주세요.');return false;}
@@ -27,6 +29,8 @@ window.pointEditor = (()=>{
     if(!view.image){notify('먼저 활성 맵을 선택하세요.');return;}
     if(!canLeave() || (window.zoneEditor && !window.zoneEditor.canLeave()))return;
     kind=nextKind;active=true;baseVersion=view.version;form.reset();pose=null;
+    mode='create';editName=null;lockName=false;lockType=false;
+    for(const o of input('type').querySelectorAll('option[data-temp]'))o.remove();
     input('name').placeholder=kind==='dock'?'충전소-A':'작업 지점-A';
     $('#mapPointTitle').textContent=kind==='dock'?'도킹 스테이션 추가':'목적지 추가';
     $('#mapPointTypeLabel').hidden=kind==='dock';$('#mapPointEntryLabel').hidden=kind!=='dock';
@@ -54,6 +58,32 @@ window.pointEditor = (()=>{
     $('#mapPointTitle').textContent='목적지 복사';
     $('#mapPointDescription').textContent='복사본을 원하는 위치로 옮긴 뒤 저장하세요. 이름·용도·방향은 원본과 같습니다.';
     sync();draw();notify('복사본을 원하는 위치로 옮긴 뒤 저장하세요.');
+  }
+  // 등록된 목적지·충전소 편집 (맵 정보창에서). 맵을 클릭하거나 끌어 옮기고, 숫자로도 고친다. 저장하면 같은 항목을 갱신한다.
+  async function edit(l){
+    if(!view.image){notify('먼저 활성 맵을 선택하세요.');return;}
+    if(!canLeave() || (window.zoneEditor && !window.zoneEditor.canLeave()))return;
+    const dock=l.type==='charger';
+    let entry='FORWARD';
+    if(dock){
+      try{entry=(await request(`${mapURL()}/docking-stations/${enc(l.name)}`)).entry||'FORWARD';}
+      catch(error){notify(`충전소 정보를 읽지 못했습니다: ${error.message}`);return;}
+    }
+    start(dock?'dock':'location');
+    mode='edit';editName=l.name;lockName=dock;
+    pose={x:l.x,y:l.y,theta:l.theta||0};
+    input('name').value=l.name;
+    if(dock)input('entry').value=entry;
+    else{
+      const select=input('type');
+      if(![...select.options].some(o=>o.value===l.type)){   // 위치 추가 폼에 없는 용도는 그대로 두고 못 바꾸게 한다
+        const option=document.createElement('option');option.value=l.type;option.textContent=types[l.type]||l.type;option.dataset.temp='1';select.append(option);lockType=true;
+      }
+      select.value=l.type;
+    }
+    $('#mapPointTitle').textContent=dock?'충전소 편집':'목적지 편집';
+    $('#mapPointDescription').textContent=dock?'충전 도킹 위치와 방향을 옮깁니다. 저장하면 새 맵 버전을 만들어 로봇에 전달합니다. 이름은 바꿀 수 없습니다.':'위치·방향·용도·이름을 고칩니다. 맵을 클릭하거나 끌어 옮길 수 있습니다.';
+    sync();draw();
   }
   function pointerDown(e){
     if(!active)return false;if(busy)return true;
@@ -99,6 +129,17 @@ window.pointEditor = (()=>{
       const radians=(heading%360)*Math.PI/180;
       const data={base_version:baseVersion,name,x,y,theta:Math.atan2(Math.sin(radians),Math.cos(radians))};
       if(kind==='dock')data.entry=input('entry').value;else data.type=input('type').value;
+      if(mode==='edit'){
+        const camera={tx:view.tx,ty:view.ty,scale:view.scale},isDock=kind==='dock';
+        busy=true;sync();try{
+          const result=isDock
+            ?await request(`${mapURL()}/docking-stations/${enc(editName)}`,'PUT',{base_version:data.base_version,x:data.x,y:data.y,theta:data.theta,entry:data.entry})
+            :await request(`${siteURL()}/locations/${enc(editName)}`,'PUT',{name:data.name,x:data.x,y:data.y,theta:data.theta,...(lockType?{}:{type:data.type})});
+          cancel();await refreshSite();Object.assign(view,camera);draw();
+          notify(`${isDock?'충전소를':'목적지를'} 수정했습니다.${result.warnings?.length?' '+result.warnings.join(' / '):''}`);
+        }finally{busy=false;if(active)sync();}
+        return;
+      }
       const url=`${mapURL()}/${kind==='dock'?'docking-stations':'locations'}`,camera={tx:view.tx,ty:view.ty,scale:view.scale};
       busy=true;sync();try{
         const result=await request(url,'POST',data);
@@ -115,5 +156,5 @@ window.pointEditor = (()=>{
   $('#addObjectMenu').addEventListener('keydown',e=>{if(e.key==='Escape'){$('#addObjectMenu').open=false;$('#mapAddButton').focus();}});
   document.addEventListener('pointerdown',e=>{if(!$('#addObjectMenu').contains(e.target))$('#addObjectMenu').open=false;});
   window.addEventListener('beforeunload',e=>{if(active){e.preventDefault();e.returnValue='';}});
-  return {get active(){return active;},canLeave,cancel,copy,copyable,draw:drawEditor,pointerDown,pointerMove,pointerUp,pointerCancel};
+  return {get active(){return active;},get editingName(){return active&&mode==='edit'?editName:null;},canLeave,cancel,copy,copyable,edit,draw:drawEditor,pointerDown,pointerMove,pointerUp,pointerCancel};
 })();
