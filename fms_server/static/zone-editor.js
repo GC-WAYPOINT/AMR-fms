@@ -180,7 +180,15 @@ window.zoneEditor = (() => {
     gates = structuredClone(zone?.door ? [] : zone?.gates || []);
     doorNodes = zone?.door ? {a: {...zone.door.node_a}, b: {...zone.door.node_b}} : null;
     doorTouched = !!zone?.door;
-    gates.forEach(g => { g.queue = g.queue || []; });
+    gates.forEach(g => {
+      g.queue = g.queue || [];
+      if (!g.wait) return;
+      let ahead = g.wait;   // 저장된 방향이 앞 자리를 보는 자동 방향과 다르면 직접 정한 방향이다
+      g.queue.forEach(q => {
+        q.manual = Math.abs(wrap((q.theta || 0) - Math.atan2(ahead.y - q.y, ahead.x - q.x))) > 0.01;
+        ahead = q;
+      });
+    });
     doorQueues = {a: (zone?.door?.queue_a || []).map(queueCopy),
                   b: (zone?.door?.queue_b || []).map(queueCopy)};
     renderGates();
@@ -276,8 +284,8 @@ window.zoneEditor = (() => {
     // 입구·출구 node 는 어디에 찍어도 된다 (통과 방향은 따지지 않는다). 표식은 입구가 구역 쪽, 출구가 구역 바깥쪽을 향한다.
     if (!rect) return;
     const c = geometry.center(rect);
-    if (g.wait?.clicked) g.wait.theta = Math.atan2(c.y - g.wait.y, c.x - g.wait.x);
-    if (g.exit?.clicked) g.exit.theta = Math.atan2(g.exit.y - c.y, g.exit.x - c.x);
+    if (g.wait?.clicked && !g.wait.manual) g.wait.theta = Math.atan2(c.y - g.wait.y, c.x - g.wait.x);
+    if (g.exit?.clicked && !g.exit.manual) g.exit.theta = Math.atan2(g.exit.y - c.y, g.exit.x - c.x);
   }
   function place(w) {
     if (!inBounds(w)) { notify('맵 범위 안의 위치를 선택하세요.'); return; }
@@ -310,7 +318,10 @@ window.zoneEditor = (() => {
   // 대기열 자리의 방향: 각 자리는 앞 자리(맨 앞은 대기 node)를 본다. 서버 queue_poses 와 같다.
   function queuePoses(points, head) {
     let ahead = head;
-    return points.map(q => { const pose = {x: q.x, y: q.y, theta: Math.atan2(ahead.y - q.y, ahead.x - q.x)}; ahead = q; return pose; });
+    return points.map(q => {
+      const auto = Math.atan2(ahead.y - q.y, ahead.x - q.x);
+      const pose = {x: q.x, y: q.y, theta: q.manual ? wrap(q.theta) : auto}; ahead = q; return pose;
+    });
   }
   const plain = pose => pose && {x: pose.x, y: pose.y, theta: wrap(pose.theta || 0)};
   function rectangle(polygon) {
@@ -396,6 +407,11 @@ window.zoneEditor = (() => {
   }
   function moveGate(e) {
     const g = gateGesture, w = bounded(world(mouse(e))), gate = gates[g.gate];
+    if (g.aim) {
+      const target = g.key === 'queue' ? gate.queue[g.index] : gate[g.key], c = world(mouse(e));
+      if (Math.hypot(c.x - target.x, c.y - target.y) > view.meta.resolution) { target.theta = Math.atan2(c.y - target.y, c.x - target.x); target.manual = true; }
+      return;
+    }
     const to = {x: Number((w.x + g.off.x).toFixed(3)), y: Number((w.y + g.off.y).toFixed(3))};
     if (g.key === 'queue') {
       gate.queue[g.index] = {...gate.queue[g.index], ...to};
@@ -427,7 +443,8 @@ window.zoneEditor = (() => {
       const hit = gateAt(p);
       if (hit) {
         const w = world(p);
-        gateGesture = {gate: hit.gate, key: hit.key, index: hit.index, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
+        // Shift 를 누르고 끌면 위치는 그대로 두고 방향만 커서 쪽으로 돌린다 (입구·출구·대기열 자리 모두)
+        gateGesture = {gate: hit.gate, key: hit.key, index: hit.index, aim: e.shiftKey, off: {x: hit.pose.x - w.x, y: hit.pose.y - w.y},
                        old: structuredClone(gates)};
         canvas.setPointerCapture(e.pointerId);
         draw(); return true;
@@ -670,7 +687,7 @@ window.zoneEditor = (() => {
         // 좌표 칸: 맵에서 삼각형을 끌어도 같은 값이 바뀐다. 둘 다 숫자일 때만 반영한다.
         const xy = ['x', 'y'].map(axis => {
           const input = el('input');
-          input.type = 'number'; input.step = '0.01'; input.style.width = '6.5em'; input.title = `${title} ${axis.toUpperCase()} 좌표 (m)`;
+          input.type = 'number'; input.step = 'any'; input.style.width = '6.5em'; input.title = `${title} ${axis.toUpperCase()} 좌표 (m)`;
           if (gate[key]) input.value = Number(gate[key][axis].toFixed(3));
           return input;
         });
@@ -682,7 +699,18 @@ window.zoneEditor = (() => {
           aim(gate); draw();
         };
         xy.forEach(i => i.addEventListener('input', applyXY));
-        row.append(' X ', xy[0], ' Y ', xy[1], ' ',
+        const deg = el('input');   // 방향(°): 입구는 구역 쪽, 출구는 바깥쪽이 기본. 직접 고치면 그 값을 유지한다
+        deg.type = 'number'; deg.step = 'any'; deg.style.width = '5em'; deg.placeholder = '자동';
+        deg.title = `${title} 방향(°). 비우면 자동입니다. 맵에서는 Shift+드래그로도 돌릴 수 있습니다.`;
+        if (gate[key]) deg.value = Number((wrap(gate[key].theta || 0) * 180 / Math.PI).toFixed(1));
+        deg.addEventListener('input', () => {
+          if (!gate[key]) return;
+          const v = deg.value.trim();
+          if (v === '' || !Number.isFinite(Number(v))) { gate[key].manual = false; aim(gate); }
+          else { gate[key].theta = wrap(Number(v) * Math.PI / 180); gate[key].manual = true; }
+          draw();
+        });
+        row.append(' X ', xy[0], ' Y ', xy[1], ' 방향 ', deg, '° ',
           button(picking ? '찍기 취소' : `${title} 맵에서 찍기`, () => togglePlacing({gate: index, key})));
       }
       const queueBox = el('div');
@@ -692,7 +720,7 @@ window.zoneEditor = (() => {
         const item = el('div', `줄 ${k + 2}: X `);
         const qxy = ['x', 'y'].map(axis => {
           const input = el('input');
-          input.type = 'number'; input.step = '0.01'; input.style.width = '6.5em'; input.value = Number(q[axis].toFixed(3));
+          input.type = 'number'; input.step = 'any'; input.style.width = '6.5em'; input.value = Number(q[axis].toFixed(3));
           return input;
         });
         const applyQ = () => {
@@ -702,7 +730,17 @@ window.zoneEditor = (() => {
           gate.queue[k] = {...gate.queue[k], x, y}; draw();
         };
         qxy.forEach(i => i.addEventListener('input', applyQ));
-        item.append(qxy[0], ' Y ', qxy[1], ' ');
+        const qdeg = el('input');
+        qdeg.type = 'number'; qdeg.step = 'any'; qdeg.style.width = '5em'; qdeg.placeholder = '자동';
+        qdeg.title = '방향(°). 비우면 앞 자리를 바라봅니다. 맵에서는 Shift+드래그로도 돌릴 수 있습니다.';
+        if (q.manual) qdeg.value = Number((wrap(q.theta || 0) * 180 / Math.PI).toFixed(1));
+        qdeg.addEventListener('input', () => {
+          const v = qdeg.value.trim();
+          if (v === '' || !Number.isFinite(Number(v))) q.manual = false;
+          else { q.theta = wrap(Number(v) * Math.PI / 180); q.manual = true; }
+          draw();
+        });
+        item.append(qxy[0], ' Y ', qxy[1], ' 방향 ', qdeg, '° ');
         item.append(button('삭제', () => { gate.queue.splice(k, 1); anchors?.gates[index]?.queue.splice(k, 1); renderGates(); draw(); }));
         queueBox.append(item);
       });
