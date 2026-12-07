@@ -19,6 +19,7 @@ import logging
 import threading
 import time
 from typing import Optional
+from urllib.parse import quote
 
 from common.schemas import InstantActionType, PauseSource
 from fms_server.fleet import Fleet, FleetEvent, RobotLiveness
@@ -187,11 +188,11 @@ class SiteCoordinator:
 
         # URL 경로와 로봇이 보는 이름 모두 map_id(UUID). map_uid 는 같은 값이다.
         url = (
-            f"{self._public_url}/api/v1/sites/{assignment.site_id}"
-            f"/maps/{assignment.map_id}/bundle?version={target_version}"
+            f"{self._public_url}/api/v1/sites/{quote(assignment.site_id, safe='')}"
+            f"/maps/{quote(assignment.map_id, safe='')}/bundle?version={target_version}"
         )
         if self._robot_token:
-            url += f"&token={self._robot_token}"
+            url += f"&token={quote(self._robot_token, safe='')}"
         send_instant(self._mqtt, robot_id, InstantActionType.SET_MAP, {
             "map_id": map_uid,          # 로봇은 이 값을 맵 이름으로 쓴다
             "map_version": target_version,

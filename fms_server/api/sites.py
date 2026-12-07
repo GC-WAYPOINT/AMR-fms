@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from urllib.parse import quote
 
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
@@ -151,6 +152,12 @@ def _registry(request: Request):
 
 def _coordinator(request: Request):
     return request.app.state.coordinator
+
+
+def _download_name(filename: str) -> str:
+    """헤더는 ASCII로 보내고 실제 파일명은 UTF-8 확장 매개변수에 담는다."""
+    fallback = re.sub(r'[^A-Za-z0-9._-]', '_', filename)
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename, safe="")}'
 
 
 def _map_summary_out(summary) -> MapSummaryOut:
@@ -380,7 +387,7 @@ def get_bundle(site_id: str, map_id: str, request: Request, version: str | None 
         content=data,
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="{site_id}-{map_id}-{resolved}.zip"',
+            "Content-Disposition": _download_name(f'{site_id}-{map_id}-{resolved}.zip'),
             "X-Map-Version": resolved,
         },
     )

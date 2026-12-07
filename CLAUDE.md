@@ -64,6 +64,8 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 
 ## 구조
 
+- 맵 다운로드·활성화·삭제의 동작과 검증은 [docs/map-lifecycle.md](docs/map-lifecycle.md)에 기록한다. bundle 헤더는 UTF-8 확장 파일명을 쓰고 SET_MAP 경로 조각을 인코딩한다.
+
 세부는 [docs/architecture.md](docs/architecture.md), 기능별로 [docs/traffic.md](docs/traffic.md)·[docs/autodoor.md](docs/autodoor.md)·[docs/elevators.md](docs/elevators.md)·[docs/pickup-station.md](docs/pickup-station.md), 제약은 [docs/known-issues.md](docs/known-issues.md), 미구현 기능 계획은 [docs/roadmap.md](docs/roadmap.md). 요약:
 
 - `main.py` lifespan: 저장소·MQTT·맵 코디네이터·작업 코디네이터·승강기 제어기/내장 시뮬레이터·배정 루프를 만들어 `app.state` 에 싣는다. `api/` 라우터는 전역 객체 대신 `request.app.state.*` 로 꺼내 쓴다.
