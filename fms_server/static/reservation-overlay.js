@@ -44,10 +44,10 @@ window.reservationOverlay = (() => {
     for (const e of graph.edges) {
       const g = geometry(e.edge_id, 'EDGE'); if (!g) continue;
       const [a, b] = g.map(point);
-      ctx.lineWidth = 3;   // 최소 3px
+      ctx.lineWidth = e.single_occupancy ? 3 : 1.2;
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
-    for (const n of graph.nodes) { const p = point(n); ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill(); }
+    for (const n of graph.nodes) { const p = point(n); ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2); ctx.fill(); }
     // 예약: 허가(실선 굵게) / 앞으로의 시간창(점선)
     const now = Date.now() / 1000, marks = {};
     for (const it of items) {

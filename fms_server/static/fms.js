@@ -808,19 +808,6 @@ function drawDoorMarker(p,ang,color,selected=false){
   ctx.fill();ctx.stroke();ctx.restore();
 }
 
-// 줌을 많이 빼도 요소가 이보다 작아 보이지 않게 한다 (화면 픽셀).
-const MIN_PX=3;
-// 구역 다각형: 가로나 세로가 MIN_PX 보다 작게 투영되면 그 방향으로만 중심 기준 늘린다.
-function minScreenPolygon(pts){
-  const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y);
-  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
-  const w=x1-x0,h=y1-y0;
-  if(w>=MIN_PX&&h>=MIN_PX)return pts;
-  const cx=(x0+x1)/2,cy=(y0+y1)/2;
-  const sx=w>=MIN_PX?1:(w>0?MIN_PX/w:0),sy=h>=MIN_PX?1:(h>0?MIN_PX/h:0);
-  return pts.map(p=>({x:cx+(w>=MIN_PX?p.x-cx:w>0?(p.x-cx)*sx:(p.x<cx?-1:1)*MIN_PX/2),
-    y:cy+(h>=MIN_PX?p.y-cy:h>0?(p.y-cy)*sy:(p.y<cy?-1:1)*MIN_PX/2)}));
-}
 function point(p) {
   const m=view.meta;
   return {
@@ -874,7 +861,7 @@ function drawObstacles() {
   const res=view.meta.resolution;
   ctx.save();
   for(const o of list){
-    const a=point({x:o.x-o.width/2,y:o.y-o.height/2}),w=Math.max(MIN_PX,o.width/res*view.scale),h=Math.max(MIN_PX,o.height/res*view.scale);
+    const a=point({x:o.x-o.width/2,y:o.y-o.height/2}),w=Math.max(4,o.width/res*view.scale),h=Math.max(4,o.height/res*view.scale);
     ctx.fillStyle='#ff9f4338';ctx.fillRect(a.x,a.y,w,h);
     ctx.strokeStyle='#ff9f43';ctx.lineWidth=1.5;ctx.setLineDash([3,2]);ctx.strokeRect(a.x,a.y,w,h);
   }
@@ -914,7 +901,7 @@ function draw() {
   drawCongestionHeatmap();
   if(view.layers.zones)for(const z of view.annotations.zones||[]){
     if(window.zoneEditor?.editingId===z.zone_id)continue;
-    const pts=minScreenPolygon(z.polygon.map(point));
+    const pts=z.polygon.map(point);
     if(pts.length<3)continue;
     ctx.beginPath();
     pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));
