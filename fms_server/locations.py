@@ -166,10 +166,12 @@ class LocationStore:
         except MapStoreError:
             raise LocationError(f"맵 {map_id!r} 가 이 site 에 없다 — 먼저 업로드해라") from None
 
-    def _pose_warnings(self, map_id: str, x: float, y: float, *, version: Optional[str] = None) -> list[str]:
+    def _pose_warnings(self, map_id: str, x: float, y: float, *, version: Optional[str] = None, model=None) -> list[str]:
         """좌표가 맵 안이고 주행 가능 셀인지. 치명적이지 않으니 경고로만."""
         try:
-            model = self._maps.load_map_model(map_id, version)
+            # 새 버전 검사는 후보 격자를 한 번 읽어 모든 목적지에 재사용한다.
+            if model is None:
+                model = self._maps.load_map_model(map_id, version)
         except MapStoreError:
             return ["맵에 활성 버전이 없어 좌표 검증을 생략했다"]
         warnings: list[str] = []
