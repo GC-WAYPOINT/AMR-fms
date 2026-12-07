@@ -763,7 +763,10 @@ const CHARGER_ICON={length:28,thickness:9,contact:3};
 // 확대해도 아이콘이 맵 픽셀 MIN_ICON_MAP_PX 칸보다 작아 보이지 않게 하는 배율. extent 는 아이콘의 기본 크기(화면 px).
 // view.scale 은 맵 픽셀 하나의 화면 크기라서, 줌인하면 아이콘이 최소 3칸 크기로 같이 커진다.
 const MIN_ICON_MAP_PX=3;
-const iconScale=extent=>Math.max(1,MIN_ICON_MAP_PX*view.scale/extent);
+const iconScale=(extent,mapPx=MIN_ICON_MAP_PX)=>Math.max(1,mapPx*view.scale/extent);
+// 충전기는 긴 변(가로)이 맵 픽셀 10칸보다 작아 보이지 않게 한다.
+const CHARGER_MIN_MAP_PX=10;
+const chargerScale=()=>iconScale(CHARGER_ICON.length,CHARGER_MIN_MAP_PX);
 // 단자 면은 로봇이 들어오는 쪽: BACKWARD 진입이면 진행 방향 앞(+1), 아니면(없을 때 포함) 뒤(-1).
 function chargerTerminalSide(l){
   const d=(app.dockStations||[]).find(x=>x.name===l.name);
@@ -782,7 +785,7 @@ async function refreshDockStations(){
   app.dockStations=app.map?await request(`${mapURL()}/docking-stations`).catch(()=>[]):[];
 }
 function drawChargerIcon(color,theta,side,selected=false){
-  const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2,k=iconScale(L);
+  const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2,k=chargerScale();
   ctx.save();ctx.rotate(theta||0);ctx.scale(k,k);
   ctx.lineWidth=(selected?3:2)/k;ctx.strokeStyle=color;ctx.fillStyle='#152334';
   ctx.beginPath();ctx.rect(-h,-L/2,T,L);ctx.fill();ctx.stroke();       // 본체
@@ -971,7 +974,7 @@ function draw() {
     if(!(dock?view.layers.docks:view.layers.locations))continue;
     const p=point(l.pose),selected=app.selection?.key===`location:${l.source}:${l.name}`;
     const color=l.type==='charger'?'#77d8c3':l.type==='parking'?'#b3a1ed':l.type==='pickup'?'#f0a35e':l.type==='tray_return'?'#5ec8f0':l.type==='storage'?'#a3c46b':l.type==='buffer'?'#c49a6b':'#e2bd79';
-    const ik=iconScale(l.type==='charger'?CHARGER_ICON.length:dock?16:14),k=l.type==='charger'?1:ik;   // 충전기 아이콘은 스스로 배율을 적용한다
+    const ik=l.type==='charger'?chargerScale():iconScale(dock?16:14),k=l.type==='charger'?1:ik;   // 충전기 아이콘은 스스로 배율을 적용한다
     ctx.save();
     ctx.translate(p.x,p.y);ctx.scale(k,k);
     ctx.strokeStyle=color;
