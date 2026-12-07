@@ -527,13 +527,19 @@ function assignedRobot(site,assigned) {
 function poseText(p) {
   return `${Number(p.x).toFixed(3)} / ${Number(p.y).toFixed(3)} / ${Number(p.theta||0).toFixed(3)}`;
 }
+// 목적지 삭제 (목적지 표와 맵 정보창이 같이 쓴다). 픽업·반납 지점은 픽업스테이션 메뉴에서 지운다.
+const deletable=l=>!['pickup','tray_return'].includes(l.type);
+async function deleteLocation(l){
+  if(!confirm(`목적지 '${l.name}'을 삭제할까요?`))return false;
+  await request(`${siteURL()}/locations/${enc(l.name)}`,'DELETE');
+  if(app.edit===l.name)resetEdit();
+  await refreshSite();notify('목적지를 삭제했습니다.');return true;
+}
 function renderLocations() {
   const tb=$('#locationRows');
   tb.replaceChildren();
   // 픽업·반납 지점은 구역과 함께 맵의 픽업스테이션 메뉴에서 삭제한다. 여기서는 이름만 바꾼다 (반납 지점은 스테이션 이름을 따른다).
-  for(const l of app.locations)row(tb,[l.name,mapName(l.map_id),types[l.type]||l.type,poseText(l),[...(l.type==='tray_return'?[]:[button('편집',()=>fillLocation(l,true))]),...(['pickup','tray_return'].includes(l.type)?[]:[button('삭제',async()=>{
-    if(!confirm(`목적지 '${l.name}'을 삭제할까요?`))return;await request(`${siteURL()}/locations/${enc(l.name)}`,'DELETE');if(app.edit===l.name)resetEdit();await refreshSite();notify('목적지를 삭제했습니다.');
-  },'danger')])]]);
+  for(const l of app.locations)row(tb,[l.name,mapName(l.map_id),types[l.type]||l.type,poseText(l),[...(l.type==='tray_return'?[]:[button('편집',()=>fillLocation(l,true))]),...(deletable(l)?[button('삭제',()=>deleteLocation(l),'danger')]:[])]]);
   empty(tb,5,app.site?'등록한 목적지가 없습니다.':'먼저 현장을 선택하세요.');
   options($('#jobTarget'),app.locations.map(l=>[l.name,`${l.name} (${mapName(l.map_id)})`]),'목적지 선택');
   renderAnnotations();
@@ -1049,6 +1055,10 @@ function showObject(hit) {
     box.append(el('h3',d.name),el('p',types[d.type]||d.type),el('p',`좌표: ${poseText(d.pose)}`),el('p',d.source==='등록'?'관리자가 등록한 목적지':'맵에 포함된 원본 위치'),button(d.source==='등록'?'목적지 편집':'목적지로 가져오기',()=>fillLocation({
       ...d.pose,name:d.name,type:d.type,map_id:app.map
     },d.source==='등록')));
+    if(d.source==='등록'){
+      if(window.pointEditor?.copyable(d))box.append(button('목적지 복사',()=>{$('#closeInfo').click();window.pointEditor.copy(d);}));
+      if(deletable(d))box.append(button('목적지 삭제',async()=>{if(await deleteLocation(d))$('#closeInfo').click();},'danger'));
+    }
     const station=['pickup','tray_return'].includes(d.type)&&d.source==='등록'?app.pickupStations.find(s=>s.station_id===d.zone_id):null;
     if(station)pickupStationInfo(box,station,false);
   }

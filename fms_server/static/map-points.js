@@ -34,6 +34,27 @@ window.pointEditor = (()=>{
     $('#objectInfo').hidden=true;$('#layers').open=false;panel.hidden=false;
     canvas.classList.add('point-placing');sync();input('name').focus();
   }
+  // 목적지 복사: 원본 옆에 같은 용도·방향의 새 위치를 올려 두고, 옮긴 뒤 저장하면 새 목적지로 등록한다 (구역 복사와 같은 흐름).
+  const COPYABLE=['station','waypoint','parking','other'];   // 위치 추가 폼이 만들 수 있는 용도
+  const copyable=l=>COPYABLE.includes(l.type);
+  function copyName(name){
+    const taken=new Set((app.locations||[]).map(l=>l.name));let n=`${name} 복사`,i=2;
+    while(taken.has(n))n=`${name} 복사 ${i++}`;
+    return n;
+  }
+  function copy(l){
+    if(!view.image){notify('먼저 활성 맵을 선택하세요.');return;}
+    if(!copyable(l)){notify('이 용도의 목적지는 복사할 수 없습니다.');return;}
+    if(!canLeave() || (window.zoneEditor && !window.zoneEditor.canLeave()))return;
+    start('location');
+    // 원본과 겹치지 않게 1 m 옆으로 놓는다. 맵 밖이면 반대쪽·아래·위 순서로 시도한다.
+    const at=[[1,0],[-1,0],[0,1],[0,-1]].map(([dx,dy])=>({x:l.x+dx,y:l.y+dy})).find(inBounds)||{x:l.x,y:l.y};
+    pose={x:at.x,y:at.y,theta:l.theta||0};
+    input('name').value=copyName(l.name);input('type').value=l.type;
+    $('#mapPointTitle').textContent='목적지 복사';
+    $('#mapPointDescription').textContent='복사본을 원하는 위치로 옮긴 뒤 저장하세요. 이름·용도·방향은 원본과 같습니다.';
+    sync();draw();notify('복사본을 원하는 위치로 옮긴 뒤 저장하세요.');
+  }
   function pointerDown(e){
     if(!active)return false;if(busy)return true;
     const p=screen(e),w=world(p);if(!inBounds(w)){notify('맵 범위 안의 위치를 선택하세요.');return true;}
@@ -94,5 +115,5 @@ window.pointEditor = (()=>{
   $('#addObjectMenu').addEventListener('keydown',e=>{if(e.key==='Escape'){$('#addObjectMenu').open=false;$('#mapAddButton').focus();}});
   document.addEventListener('pointerdown',e=>{if(!$('#addObjectMenu').contains(e.target))$('#addObjectMenu').open=false;});
   window.addEventListener('beforeunload',e=>{if(active){e.preventDefault();e.returnValue='';}});
-  return {get active(){return active;},canLeave,cancel,draw:drawEditor,pointerDown,pointerMove,pointerUp,pointerCancel};
+  return {get active(){return active;},canLeave,cancel,copy,copyable,draw:drawEditor,pointerDown,pointerMove,pointerUp,pointerCancel};
 })();
