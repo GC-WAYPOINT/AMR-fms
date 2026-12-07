@@ -1535,6 +1535,15 @@ class TrafficController:
         if ahead:
             job.traffic["blocked_by"] = held[max(ahead)]["robot"]
         before = slots[-1] - 1        # 줄 끝 직전 node (대기열에 들어가기 전 위치)
+        if target == 0 and (pos is None or pos > 0):
+            # 방향 잠금: 한 존의 대기 node 는 상대 방향의 출구 node 자리이기도 하다. 반대쪽 줄 맨 앞(대기 node)을 쥔 로봇이 있거나
+            # 반대쪽에 더 먼저 줄 선 로봇이 있으면 맨 앞(대기 node)으로 나가지 않고 대기열 뒤쪽 자리에서 기다린다.
+            blocker = self._opposite_direction(job, c)
+            if blocker is not None:
+                job.traffic["blocked_by"] = blocker
+                if len(slots) < 2:
+                    return before, "반대 방향 통과 대기", "before_wait"
+                target = 1
         if pos is None:
             if target >= len(slots):
                 return before, "대기열 가득 참", "before_wait"
@@ -1569,6 +1578,26 @@ class TrafficController:
         if pos == 0:
             return None
         return slots[pos], f"대기열 {pos + 1}번째 자리 대기", "queue"
+
+    def _opposite_direction(self, job, c):
+        """같은 존의 반대 방향(다른 gate)이 맨 앞을 쥐었거나 더 먼저 줄 선 로봇이 있으면 그 로봇 id. 없으면 None."""
+        leases = self.data["leases"]
+        prefix = f'wait:{job.traffic["map"]}:{c["zone"]}:'
+        own = f'{prefix}{c["gate"]}'
+        for key, lease in leases.items():
+            if key.startswith(prefix) and key != own and lease["robot"] != job.robot_id and lease["kind"] == "wait":
+                return lease["robot"]
+        mine = (c.get("ticket", float("inf")), job.job_id)
+        for other in self.jobs.list(job.site_id):
+            if other.job_id == job.job_id or other.status.terminal or not other.traffic:
+                continue
+            oc = self._current(other)
+            if (oc is None or other.traffic.get("map") != job.traffic["map"] or oc["zone"] != c["zone"]
+                    or oc["gate"] == c["gate"] or "ticket" not in oc):
+                continue
+            if (oc["ticket"], other.job_id) < mine:
+                return other.robot_id
+        return None
 
     def _standing_on(self, job, pose, margin):
         """예약 없이 그 자리에 서 있는 다른 로봇 (작업 없는 로봇이면 비켜 달라고 요청한다)."""

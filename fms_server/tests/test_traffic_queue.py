@@ -100,7 +100,7 @@ def test_robot_ahead_still_on_next_slot_keeps_follower_back(env):
     assert released(b) == [True, False, False, False, False]
 
 
-def test_other_gate_head_that_arrived_first_enters_first(env):
+def test_other_gate_cannot_take_head_while_opposite_head_holds_it(env):
     r = env['client'].post(BASE + '/zones', json=zone_body(env['version']))
     assert r.status_code == 200, r.text
     env['report']('R1', 3, 3)                            # 새 맵 버전으로 다시 보고
@@ -108,14 +108,16 @@ def test_other_gate_head_that_arrived_first_enters_first(env):
     env['report']('R3', 8, 5)                            # 작업 없는 로봇이 존 안에 서 있어 둘 다 기다린다
     a, _ = dispatch(env, 'R1', 'east')                   # 서쪽 gate: 대기 (5,3) -> 출구 (11,3)
     b, _ = dispatch(env, 'R2', 'west')                   # 동쪽 gate: 대기 (11,7) -> 출구 (5,7)
-    at(env, b, 0)                                        # R2 가 줄 맨 앞(대기 node)에 먼저 도착
-    at(env, a, 0)                                        # R1 은 나중에 도착 (R1 작업이 먼저 배정됐다)
+    # 방향 잠금: 대기 node 를 먼저 잡은 쪽(R1, 먼저 배정)이 맨 앞을 쥐고, 반대쪽 R2 는 대기 node 를 잡지 못한다.
+    # (서로의 대기 node 가 상대의 출구 자리라 둘이 동시에 맨 앞에 서면 교착한다)
+    assert b.traffic['waiting'] == '반대 방향 통과 대기' and b.traffic['blocked_by'] == 'R1'
+    at(env, a, 0)
     assert not latest(a).nodes[1].released and not latest(b).nodes[1].released
     env['report']('R3', 14, 9)                           # 존이 비었다
     env['coord'].tick_traffic()
-    assert latest(b).nodes[1].released                   # 먼저 도착한 R2 가 먼저 들어간다
-    assert not latest(a).nodes[1].released
-    assert a.traffic['waiting'] == '점유 존 진입 허가 대기' and leases(env, 'zone')[0]['robot'] == 'R2'
+    assert latest(a).nodes[1].released                   # 먼저 맨 앞을 잡은 R1 이 들어간다
+    assert not latest(b).nodes[1].released
+    assert leases(env, 'zone')[0]['robot'] == 'R1'
 
 
 def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
@@ -259,3 +261,28 @@ def test_goal_inside_gate_zone_queues_behind_entry_node_and_next_job_leaves_thro
     at(env, out, 0, x=12.6)
     env['coord'].tick_traffic()
     assert released(b)[3] and leases(env, 'zone')[0]['robot'] == 'R3'
+
+
+def test_opposite_direction_waits_in_queue_instead_of_taking_the_head_node(env):
+    """방향 잠금: 서쪽 gate 의 로봇이 맨 앞(대기 node)을 쥐고 있으면, 동쪽 gate 로 온 로봇은 대기 node(= 상대의 출구 자리)에
+    서지 않고 대기열 뒤쪽 자리에서 기다린다. 상대가 존을 나가면 맨 앞으로 나가 들어간다."""
+    body = zone_body(env['version'])
+    body['gates'][0]['queue'] = [pose(4, 3), pose(3, 3)]
+    body['gates'][1]['queue'] = [pose(12, 7), pose(13, 7)]
+    r = env['client'].post(BASE + '/zones', json=body)
+    assert r.status_code == 200, r.text
+    for rid, x, y in [('R1', 2, 2), ('R2', 14, 8), ('R3', 0.5, 5)]:
+        env['report'](rid, x, y)
+    a, oa = dispatch(env, 'R1', 'east')          # 서쪽 gate: 대기 (5,3) -> 출구 (11,3)
+    assert kinds(env, 'R1') == [('queue', 0), ('queue', 1), ('wait', WAIT)]
+    b, ob = dispatch(env, 'R2', 'west')          # 동쪽 gate: 대기 (11,7) -> 출구 (5,7)
+    # B 의 대기 node(11,7)는 A 의 출구 쪽이다: 맨 앞을 잡지 않고 대기열 2번째 자리에서 기다린다
+    assert ('wait', WAIT) not in kinds(env, 'R2')
+    assert b.traffic['waiting'] == '대기열 2번째 자리 대기' and b.traffic['blocked_by'] == 'R1'
+    at(env, a, SECOND, x=4.2)
+    at(env, a, WAIT)
+    env['coord'].tick_traffic()
+    assert ('wait', WAIT) not in kinds(env, 'R2')          # A 가 존을 쓰는 동안은 계속 기다린다
+    at(env, a, EXIT, x=12.6)                               # A 가 출구를 지나 존을 비운다
+    env['coord'].tick_traffic()
+    assert ('wait', WAIT) in kinds(env, 'R2') or leases(env, 'zone')[0]['robot'] == 'R2'   # B 가 맨 앞으로 나간다
