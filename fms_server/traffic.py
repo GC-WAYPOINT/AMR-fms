@@ -35,6 +35,7 @@ ENTRY_WINDOW = 180.0         # 존 진입 시각을 이 시간(초)만큼 기억
 BEFORE_WAIT = ("대기 node 사용 중", "대기 node 주변 확인 대기", "반대 방향 통과 대기")
 GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 QUEUE_JOIN_DISTANCE = 20.0  # m. 이만큼 가까워지기 전에는 대기열 자리를 잡지 않는다 (멀리서 줄 전체를 묶지 않게)
+START_SNAP = 1.5            # m. 출발 위치가 흰 픽셀 밖이면(충전기 안에 도킹한 로봇 등) 이 안의 가장 가까운 흰 픽셀에서 출발한다
 PASS_THROUGH_DISTANCE = 1.5  # m. 줄 맨 앞 로봇이 대기 node 에 이만큼 가까워지면 서지 않고 존에 들어가게 허가한다
 STATION_MATCH_M = 0.05      # 오더 node 와 location 좌표가 이만큼 가까우면 그 location 으로 가는 node (FR-S-24)
 STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 멈춰 서 있으면 사용 중으로 본다
@@ -288,7 +289,12 @@ class ZonePlanner:
         a, b = model.world_to_pixel(start.x, start.y), model.world_to_pixel(goal.x, goal.y)
         # 출발점은 장애물 바로 옆에 서 있을 수 있다 (막혀서 멈춘 로봇). 정적 맵에서 갈 수 있으면 출발은 허용한다.
         if not (0 <= a[0] < w and 0 <= a[1] < h and self.free[a[1], a[0]]):
-            raise TrafficError("출발 위치가 주행 가능 영역(흰 픽셀) 밖입니다")
+            # 충전기 안에 도킹한 로봇은 굽힌 충전기 칸(비주행) 위에 있다. 로봇은 먼저 진입했던 직선으로 빠져나오므로
+            # 가까운 흰 픽셀에서 출발한 것으로 계산한다. 그런 칸이 없으면 예전처럼 거절한다.
+            snapped = self._nearest_free(a, START_SNAP)
+            if snapped is None:
+                raise TrafficError("출발 위치가 주행 가능 영역(흰 픽셀) 밖입니다")
+            a = snapped
         if not (0 <= b[0] < w and 0 <= b[1] < h and walk[b[1], b[0]]):
             raise TrafficError("목적지가 주행 가능 영역(흰 픽셀) 밖이거나 장애물에 막혔습니다")
         # 출발 칸을 연 격자는 출발점마다 달라서 캐시하지 않는다.
@@ -317,6 +323,23 @@ class ZonePlanner:
         if not cells:
             raise TrafficError("흰 픽셀 위로 목적지까지 가는 경로가 없습니다")
         return [(start.x, start.y)] + [self._cell_point(c, walk) for c in cells[1:-1]] + [(goal.x, goal.y)]
+
+    def _nearest_free(self, pixel, radius_m):
+        """pixel 에서 radius_m 안의 가장 가까운 흰 픽셀 (x, y). 없으면 None."""
+        r = int(math.ceil(radius_m / self.model.metadata.resolution))
+        h, w = self.free.shape
+        x0, x1 = max(0, pixel[0] - r), min(w, pixel[0] + r + 1)
+        y0, y1 = max(0, pixel[1] - r), min(h, pixel[1] + r + 1)
+        if x0 >= x1 or y0 >= y1:
+            return None
+        ys, xs = np.nonzero(self.free[y0:y1, x0:x1])
+        if len(xs) == 0:
+            return None
+        d = (xs + x0 - pixel[0]) ** 2 + (ys + y0 - pixel[1]) ** 2
+        i = int(np.argmin(d))
+        if d[i] > r * r:
+            return None
+        return int(xs[i] + x0), int(ys[i] + y0)
 
     def _cell_point(self, cell, walk):
         """거친 칸 안에서 주행 가능한 정밀 픽셀 중 칸 중심에 가장 가까운 점 (대기·퇴장 node 후보가 된다)."""

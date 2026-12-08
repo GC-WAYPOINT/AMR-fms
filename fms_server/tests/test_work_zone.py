@@ -70,3 +70,26 @@ def test_api_stores_work_zone_without_baking(setup):  # noqa: F811
     assert r.status_code == 200, r.text
     assert store.load_annotations('hall').zones[-1].type is ZoneType.WORK
     assert np.array_equal(store.load_map_model('hall').classify_grid(), codes)
+
+
+@pytest.fixture
+def walled(tmp_path):
+    """오른쪽 끝 x 8~10 m 가 검은 칸(충전기 안처럼 주행 불가)인 맵"""
+    from PIL import Image
+    img = Image.new('L', (100, 60), 255)
+    for x in range(80, 100):
+        for y in range(60):
+            img.putpixel((x, y), 0)
+    img.save(tmp_path / 'grid.png')
+    meta = MapMetadata(name='hall', image='grid.png', resolution=0.1, origin_x=0, origin_y=0,
+                       width_px=100, height_px=60)
+    return MapModel(meta, base_dir=tmp_path)
+
+
+def test_start_just_inside_a_blocked_cell_snaps_to_free(walled):
+    """충전기 안에 도킹한 로봇처럼 출발점이 흰 픽셀 밖이어도 1.5 m 안에 흰 픽셀이 있으면 그 자리에서 출발한다."""
+    planner = ZonePlanner(walled, [], STATE, [])
+    path = planner.path(pose(8.6, 3), pose(2, 3))
+    assert path[0] == (8.6, 3) and path[-1] == (2, 3)
+    with pytest.raises(TrafficError, match='출발 위치'):
+        planner.path(pose(9.8, 3), pose(2, 3))   # 1.5 m 안에 흰 픽셀이 없다
