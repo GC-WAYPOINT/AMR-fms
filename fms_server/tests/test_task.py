@@ -308,3 +308,29 @@ def test_order_by_wait_defers_jobs_heading_into_predicted_congestion(env, monkey
     first.created_at = datetime.fromtimestamp(old, timezone.utc).isoformat()
     ordered = coord._order_by_wait([urgent, first, second], time.time())
     assert [j.job_id for j in ordered] == [urgent.job_id, first.job_id, second.job_id]
+
+
+def test_target_group_picks_cell_at_dispatch(env, tmp_path):
+    # 목적지 묶음 (FR-S-15): 게시 때는 첫 칸을 임시로, 배정 때 가까운 칸(distance)을 고른다. 상한이 찬 칸은 뺀다
+    from fms_server.target_groups import TargetGroups
+    reg, store, coord = env["registry"], env["store"], env["coord"]
+    reg.location_store("hq").create("far", "floor-1", 9.0, 9.0, 0.0, "station")
+    reg.location_store("hq").create("near", "floor-1", 3.5, 4.0, 0.0, "station")
+    store.target_groups = TargetGroups(tmp_path)
+    store.target_groups.set_groups("hq", {"drops": ["far", "near"]}, reg.location_store("hq"))
+    job = store.create("hq", [{"type": "move", "target": "dest"},
+                              {"type": "drop", "target": "group:drops", "duration": 1}], None, auto_assign=True)
+    assert job.target_groups == {"1": "drops"} and job.commands[1].target == "far"   # 임시로 첫 칸
+    state = env["fleet"].get("AMR-001").state
+    coord._bind_targets(job, state)
+    assert job.commands[1].target == "near"                       # dest(3, 4) 에서 가까운 칸
+    assert job.resolved_steps == [] or job.resolved_steps[1]["pose"]["x"] == 3.5
+
+    other = store.create("hq", [{"type": "drop", "target": "near", "duration": 1}], "AMR-001")
+    other.status = JobStatus.WORKING
+    coord._allocation = lambda site_id: ("GREEDY", {"default_max_inbound": 1})
+    coord._bind_targets(job, state)
+    assert job.commands[1].target == "far"                        # near 는 상한(1) 이 찼다
+
+    with pytest.raises(JobError):
+        store.create("hq", [{"type": "drop", "target": "group:none", "duration": 1}], None)

@@ -1147,39 +1147,47 @@ class TrafficController:
 
     def job_wait_forecast(self, job, steps, state):
         """오더 순서 (FR-S-15, route_policy rule/ai): 작업의 첫 지점 -> 끝 지점이 지나는 존들의 예상 대기 합(초).
-
-        지나는 존은 거리 최단 경로로 한 번 구해 (지도 버전, 두 지점)마다 캐시한다. 예상 대기는 경로 정책과 같은
-        RouteCostPolicy 로 구한다 (ai 면 혼잡 모델, 대기열·예약·점유가 없는 존은 0). 층을 넘는 작업·distance 정책은 0.
-        돌려주는 값: (초, [{zone_id, expected_wait_s, source}])."""
+        층을 넘는 작업·distance 정책은 0. 돌려주는 값: (초, [{zone_id, expected_wait_s, source, ...}])."""
         if not steps or steps[0]["map_id"] != steps[-1]["map_id"]:
             return 0.0, []
         map_id = steps[0]["map_id"]
         if self.options(job.site_id, map_id)["route_policy"] == "distance":
             return 0.0, []
+        _, wait, forecast = self.leg_forecast(job, map_id, steps[0]["pose"], steps[-1]["pose"], state)
+        return wait, forecast
+
+    def leg_forecast(self, job, map_id, start, goal, state):
+        """start -> goal (pose dict 또는 Pose) 한 구간: (거리 최단 경로 길이 m, 지나는 존 예상 대기 합 초, 존별 예측).
+
+        경로(지나는 존·길이)는 (지도 버전, 두 지점)마다 한 번 구해 캐시한다. 예상 대기는 경로 정책과 같은
+        RouteCostPolicy (distance 면 0, rule 은 규칙, ai 는 혼잡 모델·대기열 없는 존은 0)."""
+        as_pose = lambda p: p if isinstance(p, Pose) else Pose(x=p["x"], y=p["y"], theta=p.get("theta", 0.0))
+        start, goal = as_pose(start), as_pose(goal)
         store = self.registry.map_store(job.site_id)
         version = store.active_version(map_id)
-        start = Pose(x=steps[0]["pose"]["x"], y=steps[0]["pose"]["y"], theta=steps[0]["pose"].get("theta", 0.0))
-        goal = Pose(x=steps[-1]["pose"]["x"], y=steps[-1]["pose"]["y"], theta=steps[-1]["pose"].get("theta", 0.0))
         cache_key = (job.site_id, map_id, version, round(start.x, 1), round(start.y, 1), round(goal.x, 1), round(goal.y, 1))
-        crossed = self._job_zones.get(cache_key)
-        if crossed is None:
+        cached = self._job_zones.get(cache_key)
+        if cached is None:
             zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
-            if not zones:
-                crossed = []
-            else:
+            length = math.hypot(goal.x - start.x, goal.y - start.y)
+            crossed = []
+            if zones:
                 planner = self._planner(store, job.site_id, map_id, version, zones, state)
                 planner.set_obstacles(())
                 try:
                     crossed = list({id(z): z for z, _ in planner.route(start, goal)}.values())
+                    points = planner.path(start, goal)
+                    length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
                 except TrafficError:
                     crossed = []
-            if len(self._job_zones) > 2000:
+            if len(self._job_zones) > 5000:
                 self._job_zones.clear()
-            self._job_zones[cache_key] = crossed
-        if not crossed:
-            return 0.0, []
+            cached = self._job_zones[cache_key] = (crossed, length)
+        crossed, length = cached
+        if not crossed or self.options(job.site_id, map_id)["route_policy"] == "distance":
+            return length, 0.0, []
         _, forecast = self._route_penalties(job, map_id, start, goal, crossed)
-        return sum(item["expected_wait_s"] for item in forecast), forecast
+        return length, sum(item["expected_wait_s"] for item in forecast), forecast
 
     def _route_penalties(self, job, map_id, start, goal, zones):
         """존별 예상 대기를 거리 비용으로 바꾸고 설명 가능한 예측값을 함께 돌려준다."""

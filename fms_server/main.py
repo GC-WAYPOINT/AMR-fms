@@ -51,6 +51,8 @@ from fms_server.task import JobCoordinator, JobStore, expand_docking_approach
 from fms_server.api.events import router as events_router
 from fms_server.api.ops import router as ops_router
 from fms_server.api.charging import router as charging_router
+from fms_server.api.target_groups import router as target_groups_router
+from fms_server.target_groups import TargetGroups
 from fms_server.api.inventory import router as inventory_router
 from fms_server.api.missions import router as missions_router
 from fms_server.api.config import router as config_router
@@ -118,6 +120,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     jobs = JobStore(settings.data_root)
     # 도킹 명령 앞에 진입 노드 move 를 끼운다. 현장 레지스트리는 app.state 에서 매번 읽는다 (시험이 바꿔 끼운다).
     jobs.command_expander = lambda site_id, parsed, resolved: expand_docking_approach(app.state.sites)(site_id, parsed, resolved)
+    jobs.target_groups = TargetGroups(settings.data_root)   # 목적지 묶음 target 'group:<이름>' (FR-S-15)
     policy_tuner = PolicyTuner(settings.data_root)
     elevator_ctl = ElevatorController(settings, events=events,
                                       lease_path=Path(settings.data_root) / "elevator_leases.json")
@@ -266,6 +269,7 @@ app.include_router(observe_router, dependencies=_AUTH)
 app.include_router(auth_router, dependencies=_AUTH)
 app.include_router(users_router, dependencies=_AUTH)
 app.include_router(charging_router, dependencies=_AUTH)
+app.include_router(target_groups_router, dependencies=_AUTH)
 app.include_router(inventory_router, dependencies=_AUTH)
 app.include_router(missions_router, dependencies=_AUTH)
 app.include_router(config_router, dependencies=_AUTH)

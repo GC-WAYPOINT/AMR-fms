@@ -213,6 +213,25 @@ FMS 가 보고받은 위치로 계산한 "충돌로 간주되는 접근". 같은
 - `STRAIGHT`/`DOCK` 직선 진입·탈출은 검사하지 않는다.
 - 대기·주차 목적지가 구역 안에 있으면 목적지이므로 들어간다. 길 비켜 주기용 주차 지점은 구역 밖에 두는 것이 좋다.
 
+## 경로 정책·오더 분산·목적지 묶음 (FR-S-15)
+
+맵 교통 설정 `route_policy`(`distance` 기본 / `rule` / `ai`)가 세 곳에 같이 쓰인다. 존 예상 대기는
+`route_cost.RouteCostPolicy` 하나로 구한다: `rule` = (대기열 + 앞선 예약) × 평균 통과 시간, `ai` = 혼잡 모델
+(`docs/ai.md`). `ai` 라도 대기열·예약·점유가 하나도 없는 존은 학습 범위 밖이라 0초로 본다. 예상 대기 1초는 0.6 m 로 환산한다.
+
+1. **문·통로 선택**: 배정된 작업의 경로를 구할 때 지나는 존마다 예상 대기를 거리 벌점으로 더한다 (`_route_penalties`).
+2. **오더 분산**: 배정 루프가 대기 작업을 우선순위 → 게시 순으로 세울 때, 작업의 첫 지점 → 끝 지점이 지나는 존의 예상
+   대기만큼 늦게 게시된 것으로 보고 다시 세운다 (최대 `ORDER_DEFER_MAX_S` 300초). 혼잡한 문으로 가는 작업을 잠시
+   미루고 한가한 쪽 작업을 먼저 준다. 예측은 `job.wait_forecast` 이벤트로 남는다.
+3. **목적지 묶음**: 명령 target 에 `group:<이름>` 을 쓰면 묶음 안 location 중 하나로 간다. 게시 때는 첫 칸을 임시로
+   넣고(좌표 스냅샷·검증용), 배정 루프와 배정 순간에 다시 고른다. `distance` 는 진행 중 작업이 적은 칸 → 경로가 짧은 칸,
+   `rule`/`ai` 는 (경로 길이 / 0.6 m/s + 지나는 존 예상 대기)가 가장 작은 칸. 동시 접근 상한이 찬 칸은 빼고, 고른 결과는
+   `job.target_chosen` 이벤트(후보 5개 비용 포함)로 남는다. 도킹 명령과는 같이 쓸 수 없다.
+   묶음 정의는 `sites/{site}/target_groups.json`, API `GET/PUT /api/v1/sites/{site}/target-groups`
+   (`{"groups": {"하차A": ["하차칸 1", ...]}}`, 한 맵의 location 만).
+
+구간마다 지나는 존·경로 길이는 (맵 버전, 두 지점)마다 한 번 계산해 캐시한다.
+
 ## API와 저장
 
 기존 맵 구역 API에 `type=occupancy`, `gates=[{gate_id, wait:{x,y,theta}, exit:{x,y,theta}}]`를 추가했다.
@@ -222,6 +241,7 @@ FMS 가 보고받은 위치로 계산한 "충돌로 간주되는 접근". 같은
 | API | 용도 |
 |---|---|
 | `GET /api/v1/sites/{site}/maps/{map}/traffic` | 정원, 예약, 존 상태, 대기 작업 조회 |
+| `GET/PUT /api/v1/sites/{site}/target-groups` | 목적지 묶음 정의 ([위](#경로-정책오더-분산목적지-묶음-fr-s-15)) |
 | `PUT /api/v1/sites/{site}/maps/{map}/traffic` | `{"max_moving_robots": 2}` 설정. `null`은 무제한. `conflict_pause`, `route_policy`(`distance`/`rule`/`ai`), `assign_wait`만 보내면 정원은 그대로 둔다 |
 
 `FMS_DATA_ROOT/traffic.json`에 정원과 예약을 원자적으로 저장한다. 작업 파일의 `traffic`에는

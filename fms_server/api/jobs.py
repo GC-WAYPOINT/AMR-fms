@@ -163,6 +163,7 @@ def create_job(site_id: str, body: CreateJobRequest, request: Request) -> JobOut
                 if existing is not None:
                     return JobOut.of(existing)   # 멱등: 같은 외부 주문은 한 번만 만든다
             commands = [c.model_dump(exclude_none=True) for c in body.commands]
+            commands, groups = store.expand_group_commands(site_id, commands)   # target 'group:<이름>' (FR-S-15)
             resolved = None
             if body.auto_assign:
                 # 게시판 작업은 게시 시점의 좌표 스냅샷을 가진다 (프리셋 게시와 같다).
@@ -172,6 +173,7 @@ def create_job(site_id: str, body: CreateJobRequest, request: Request) -> JobOut
                 site_id, commands, body.robot_id, auto_assign=body.auto_assign, resolved_steps=resolved,
                 priority=body.priority, not_before=body.not_before, deadline=body.deadline,
                 robot_group=body.robot_group, external_id=body.external_id, depends_on=body.depends_on,
+                target_groups=groups,
             )
     except JobDependencyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None   # 설계서 ERR-4012

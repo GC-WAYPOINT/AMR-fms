@@ -321,6 +321,7 @@ class Job:
     planned_at: Optional[str] = None
     planned_cost: Optional[float] = None # 사전 배정 때 비용 (재배치 비교 기준)
     reassign_count: int = 0              # PLANNED 재배치 횟수 (정책 reassign_max, 기본 2)
+    target_groups: dict = field(default_factory=dict)  # 명령 번호(str) -> 목적지 묶음 이름 (배정 때 칸을 고른다)
 
     def touch(self) -> None:
         self.updated_at = _now_iso()
@@ -350,6 +351,7 @@ class Job:
             "reroutes": self.reroutes, "resume_from": self.resume_from,
             "planned_robot": self.planned_robot, "planned_at": self.planned_at,
             "planned_cost": self.planned_cost, "reassign_count": self.reassign_count,
+            "target_groups": self.target_groups,
         }
 
     @classmethod
@@ -380,6 +382,7 @@ class Job:
             reroutes=int(data.get("reroutes", 0)), resume_from=int(data.get("resume_from", 0)),
             planned_robot=data.get("planned_robot"), planned_at=data.get("planned_at"),
             planned_cost=data.get("planned_cost"), reassign_count=int(data.get("reassign_count", 0)),
+            target_groups=dict(data.get("target_groups") or {}),
         )
 
 
@@ -400,6 +403,7 @@ class JobStore:
         self._seq: dict[str, int] = {}   # site_id -> 마지막으로 쓴 번호
         # 작업 생성 시 명령을 보정하는 후크 (site_id, 명령, 해석된 단계) -> (명령, 해석된 단계). 도킹 진입 노드 삽입이 쓴다.
         self.command_expander = None
+        self.target_groups = None       # fms_server.target_groups.TargetGroups (main 이 넣는다)
         self._load_all()
 
     # -- 영속화 ----------------------------------------------------------
@@ -475,14 +479,19 @@ class JobStore:
         self, site_id: str, commands: list[dict], robot_id: Optional[str] = None,
         *, auto_assign=False, preset_name=None, resolved_steps=None,
         priority: int = 0, not_before=None, deadline=None, robot_group=None, system=None,
-        retry_of=None, external_id=None, depends_on=None,
+        retry_of=None, external_id=None, depends_on=None, target_groups=None,
     ) -> Job:
         _check_seg(site_id, "site_id")
         if not commands:
             raise JobError("job 에 명령이 하나도 없다")
         parsed = [_parse_command(e) for e in commands]
+        count = len(parsed)
         if self.command_expander is not None:
             parsed, resolved_steps = self.command_expander(site_id, parsed, resolved_steps)
+        if target_groups and len(parsed) != count:
+            raise JobError("목적지 묶음(group:)은 도킹 명령과 함께 쓸 수 없다")
+        # 묶음은 호출자가 미리 풀어 줄 수 있다 (게시판 API 는 좌표 스냅샷을 만들기 전에 expand_group_commands 로 푼다)
+        groups = dict(target_groups) if target_groups else self._expand_groups(site_id, parsed)
         if robot_id is not None:
             _check_seg(robot_id, "robot_id")
         not_before, deadline = parse_time(not_before, "not_before"), parse_time(deadline, "deadline")
@@ -498,13 +507,48 @@ class JobStore:
                       resolved_steps=copy.deepcopy(resolved_steps or []),
                       priority=int(priority), not_before=not_before, deadline=deadline,
                       robot_group=robot_group or None, system=system, retry_of=retry_of,
-                      external_id=external_id, depends_on=depends_on)
+                      external_id=external_id, depends_on=depends_on, target_groups=groups)
             if retry_of is not None and retry_of in self._jobs:
                 self._move_dependency(retry_of, job_id)
             self._jobs[job_id] = job
             self._persist_site(site_id)
         log.info("job 생성: %s (명령 %d개, 로봇 %s)", job_id, len(parsed), robot_id or "-")
         return job
+
+    def expand_group_commands(self, site_id: str, commands: list[dict]) -> tuple[list[dict], dict]:
+        """명령 dict 목록에서 묶음 target 을 첫 location 으로 바꾼 사본과 {명령 번호: 묶음 이름}."""
+        from fms_server.target_groups import TargetGroupError, group_name
+        out, groups = [], {}
+        for i, entry in enumerate(commands):
+            name = group_name(entry.get("target"))
+            if name is not None:
+                if self.target_groups is None:
+                    raise JobError("목적지 묶음(group:)을 쓸 수 없다 (서버 설정 없음)")
+                try:
+                    entry = {**entry, "target": self.target_groups.members(site_id, name)[0]}
+                except TargetGroupError as exc:
+                    raise JobError(str(exc)) from None
+                groups[str(i)] = name
+            out.append(entry)
+        return out, groups
+
+    def _expand_groups(self, site_id: str, parsed: list) -> dict:
+        """target 'group:<이름>' 명령을 묶음의 첫 location 으로 바꿔 두고 {명령 번호: 묶음 이름} 을 돌려준다.
+        실제 칸은 배정 때 JobCoordinator._bind_targets 가 고른다 (fms_server/target_groups.py)."""
+        from fms_server.target_groups import TargetGroupError, group_name
+        out = {}
+        for i, command in enumerate(parsed):
+            name = group_name(getattr(command, "target", None))
+            if name is None:
+                continue
+            if self.target_groups is None:
+                raise JobError("목적지 묶음(group:)을 쓸 수 없다 (서버 설정 없음)")
+            try:
+                command.target = self.target_groups.members(site_id, name)[0]
+            except TargetGroupError as exc:
+                raise JobError(str(exc)) from None
+            out[str(i)] = name
+        return out
 
     def dependents(self, job_id: str) -> list[Job]:
         """job_id 를 선행으로 가진 작업들."""
@@ -913,14 +957,77 @@ class JobCoordinator:
             log.debug("통합 비용 시험 계산 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
             return None
 
+    def _bind_targets(self, job: Job, state, *, record_event: bool = False) -> None:
+        """목적지 묶음 명령의 칸을 고른다 (fms_server/target_groups.py). 바로 앞 단계 위치에서 각 칸까지:
+        - distance: 진행 중 작업 수가 적은 칸 -> 경로가 짧은 칸
+        - rule/ai: 주행 시간(경로 길이 / 0.6 m/s) + 지나는 존(문·칸 점유 존)의 예상 대기 가 가장 작은 칸
+        동시 접근 상한이 찬 칸은 빼고, 다 찼으면 지금 칸을 둔다 (배정 루프의 상한 검사가 기다리게 한다)."""
+        groups = self._store.target_groups
+        if not job.target_groups or groups is None or state is None:
+            return
+        from common.map_annotations import LocationType
+        from fms_server.route_cost import V_AVG_MPS
+        locations = self._registry.location_store(job.site_id)
+        limit = int(self._allocation(job.site_id)[1].get("default_max_inbound") or 0)
+        changed = False
+        for index, name in sorted(job.target_groups.items(), key=lambda item: int(item[0])):
+            i = int(index)
+            if i < job.done_commands or i >= len(job.commands):
+                continue
+            try:
+                members = groups.members(job.site_id, name)
+            except Exception:
+                continue
+            steps = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
+            start = steps[i - 1]["pose"] if i > 0 else state.pose.model_dump()
+            scored = []
+            for member in members:
+                try:
+                    loc = locations.get(member)
+                except LocationNotFound:
+                    continue
+                work = (LocationType.STATION.value, LocationType.STORAGE.value, LocationType.BUFFER.value)
+                cap = loc.max_inbound or (limit if loc.type in work else 0)
+                inbound = self._inbound(job.site_id, member, job.job_id)
+                if cap > 0 and inbound >= cap:
+                    continue
+                try:
+                    length, wait, _ = self.traffic.leg_forecast(job, loc.map_id, start,
+                                                                {"x": loc.x, "y": loc.y, "theta": loc.theta}, state)
+                except Exception:
+                    log.debug("묶음 칸 비용 계산 실패 %s %s", job.job_id, member, exc_info=True)
+                    continue
+                policy = self.traffic.options(job.site_id, loc.map_id)["route_policy"]
+                cost = (inbound, length) if policy == "distance" else (length / V_AVG_MPS + wait, inbound)
+                scored.append((cost, member, round(length, 1), round(wait, 1), inbound))
+            if not scored:
+                continue
+            scored.sort()
+            best = scored[0][1]
+            if job.commands[i].target != best:
+                job.commands[i].target = best
+                changed = True
+            if record_event:
+                self._event("job.target_chosen", job, "info", group=name, command=i, chosen=best,
+                            candidates=[{"target": m, "length_m": L, "wait_s": w, "inbound": n}
+                                        for _, m, L, w, n in scored[:5]])
+        if changed:
+            job.resolved_steps = resolve_steps(job.commands, job.site_id, self._registry)
+
     def _order_by_wait(self, pending: list, now: float) -> list:
         """오더 분산 (FR-S-15): 경로 정책이 rule/ai 인 맵의 작업은 지나는 존의 예상 대기만큼 늦게 게시된 것으로 보고
         줄을 다시 세운다 (우선순위는 그대로 먼저). 혼잡한 문으로 가는 작업을 잠시 미루고 한가한 쪽 작업을 먼저 준다.
         미루는 시간은 ORDER_DEFER_MAX_S 까지 (오래 기다린 작업이 계속 밀리지 않게). 예측 실패는 0 초로 본다."""
-        if len(pending) < 2:
-            return pending
         state = next((record.state for record in self._fleet.available_robots() if record.state is not None), None)
         if state is None:
+            return pending
+        for job in pending:
+            if job.target_groups:       # 묶음 칸은 지금 상황으로 미리 골라 둔다 (상한 검사·예상 대기가 그 칸 기준이 되게)
+                try:
+                    self._bind_targets(job, state)
+                except Exception:
+                    log.debug("묶음 칸 선택 실패 %s", job.job_id, exc_info=True)
+        if len(pending) < 2:
             return pending
         delays = {}
         if len(self._order_forecast) > 5000:
@@ -1161,6 +1268,8 @@ class JobCoordinator:
                 f"배정 맵 활성 버전({active_version})과 다르다 — SET_MAP 동기화 대기"
             )
 
+        if job.target_groups:
+            self._bind_targets(job, record.state, record_event=True)   # 묶음 칸은 배정하는 순간 다시 고른다
         resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
         if {r["map_id"] for r in resolved} != {assignment.map_id}:
             if self.traffic.options(job.site_id,assignment.map_id)['traffic_control'] == 'RESERVATION':
