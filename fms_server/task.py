@@ -68,6 +68,7 @@ DEADLOCK_RESOLVE_AFTER = 5.0     # FR-S-09: 교착이 이 시간(초) 이어지�
 DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에 기다리는 시간(초)
 DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
 DETOUR_CANDIDATES = 8             # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수 (cleanroom2: 가까운 4곳이 모두 문 너머 동쪽 방이라 서쪽 주차에 못 닿았다)
+ORDER_DEFER_MAX_S = 300.0     # 오더 분산: 혼잡 예측으로 작업을 미루는 최대 시간 (초)
 ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
@@ -707,6 +708,7 @@ class JobCoordinator:
         self._ai_battery_history = {}
         self._battery_runtime_history = {}
         self._ai_decisions = {}
+        self._order_forecast = {}       # 작업 ID -> 마지막으로 이벤트에 남긴 예상 대기 (초)
         self.battery = None      # BatteryManager: 충전 정책(min_job_charge)·비켜주기. 없으면 이전 동작
         self.assignment_policy = None  # PolicyTuner. 없으면 기존 상수 가중치
         self.allocation_strategy = None  # fn(site_id) -> {allocator, weights, default_max_inbound} (FR-S-04, StrategyConfig.allocation)
@@ -910,6 +912,42 @@ class JobCoordinator:
         except Exception:
             log.debug("통합 비용 시험 계산 실패 %s/%s", job.job_id, record.robot_id, exc_info=True)
             return None
+
+    def _order_by_wait(self, pending: list, now: float) -> list:
+        """오더 분산 (FR-S-15): 경로 정책이 rule/ai 인 맵의 작업은 지나는 존의 예상 대기만큼 늦게 게시된 것으로 보고
+        줄을 다시 세운다 (우선순위는 그대로 먼저). 혼잡한 문으로 가는 작업을 잠시 미루고 한가한 쪽 작업을 먼저 준다.
+        미루는 시간은 ORDER_DEFER_MAX_S 까지 (오래 기다린 작업이 계속 밀리지 않게). 예측 실패는 0 초로 본다."""
+        if len(pending) < 2:
+            return pending
+        state = next((record.state for record in self._fleet.available_robots() if record.state is not None), None)
+        if state is None:
+            return pending
+        delays = {}
+        if len(self._order_forecast) > 5000:
+            self._order_forecast.clear()
+        for job in pending:
+            if job.system or job.robot_id:
+                continue
+            try:
+                steps = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)
+                wait, forecast = self.traffic.job_wait_forecast(job, steps, state)
+            except Exception:
+                log.debug("작업 예상 대기 계산 실패 %s", job.job_id, exc_info=True)
+                continue
+            if wait <= 0:
+                continue
+            delays[job.job_id] = min(wait, ORDER_DEFER_MAX_S)
+            previous = self._order_forecast.get(job.job_id)
+            if previous is None or abs(previous - wait) >= 10:
+                self._order_forecast[job.job_id] = wait
+                self._event("job.wait_forecast", job, "info", expected_wait_s=round(wait, 1),
+                            source=("ai" if any(f["source"] == "ai" for f in forecast) else "rule"),
+                            zones=[{"zone_id": f["zone_id"], "expected_wait_s": f["expected_wait_s"]}
+                                   for f in forecast if f["expected_wait_s"] > 0])
+        if not delays:
+            return pending
+        return sorted(pending, key=lambda j: (-j.priority, (_epoch(j.created_at) or now) + delays.get(j.job_id, 0.0),
+                                              j.job_id))
 
     def _ai_candidate_cost(self, job, policy, record, assignment, metrics) -> tuple[float, Optional[str]]:
         """AI 대기 비용과 작업 후 SOC를 후보 순위에 더한다. 안전 허가는 건드리지 않는다."""
@@ -1747,6 +1785,7 @@ class JobCoordinator:
         pending = sorted((j for j in self._store.list()
                           if j.status == JobStatus.PENDING and j.auto_assign),
                          key=lambda j: (-j.priority, j.created_at, j.job_id))
+        pending = self._order_by_wait(pending, now)
         for job in pending:
             deadline = _epoch(job.deadline)
             if deadline is not None and now > deadline and not job.deadline_missed:

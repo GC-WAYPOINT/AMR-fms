@@ -282,3 +282,29 @@ def test_job_store_coalesces_writes_when_persist_delay_is_set(tmp_path, monkeypa
     assert not path.exists()                      # 아직 안 썼다
     store.flush()
     assert job.job_id in _json.loads(path.read_text())["jobs"]
+
+
+def test_order_by_wait_defers_jobs_heading_into_predicted_congestion(env, monkeypatch):
+    # 오더 분산 (FR-S-15): 예상 대기만큼 늦게 게시된 것으로 보고 줄을 다시 세운다. 우선순위가 먼저, 미루기는 상한까지
+    import time
+    from datetime import datetime, timezone
+    from fms_server import task as task_mod
+    store, coord = env["store"], env["coord"]
+    first = store.create("hq", [{"type": "move", "target": "dest"}], None, auto_assign=True)    # 혼잡한 쪽
+    second = store.create("hq", [{"type": "move", "target": "dest2"}], None, auto_assign=True)  # 한가한 쪽
+    urgent = store.create("hq", [{"type": "move", "target": "dest"}], None, auto_assign=True, priority=5)
+    waits = {"dest": 90.0, "dest2": 0.0}
+
+    def forecast(job, steps, state):
+        return waits[job.commands[0].target], [{"zone_id": "z", "expected_wait_s": waits[job.commands[0].target],
+                                                "source": "ai"}]
+
+    monkeypatch.setattr(type(coord.traffic), "job_wait_forecast", lambda self, *a: forecast(*a))
+    ordered = coord._order_by_wait([urgent, first, second], time.time())
+    assert [j.job_id for j in ordered] == [urgent.job_id, second.job_id, first.job_id]
+
+    waits["dest"] = 10_000.0          # 아주 오래 미룰 예측이어도 상한(ORDER_DEFER_MAX_S)까지만 미룬다
+    old = time.time() - task_mod.ORDER_DEFER_MAX_S - 60
+    first.created_at = datetime.fromtimestamp(old, timezone.utc).isoformat()
+    ordered = coord._order_by_wait([urgent, first, second], time.time())
+    assert [j.job_id for j in ordered] == [urgent.job_id, first.job_id, second.job_id]
