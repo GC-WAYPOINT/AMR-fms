@@ -48,6 +48,7 @@ class AIAdapter:
         *,
         timeout_ms: float = 100.0,
         breaker_seconds: float = 60.0,
+        breaker_after: int = 1,
         events=None,
         clock: Callable[[], float] = time.time,
         timer: Callable[[], float] = time.perf_counter,
@@ -56,6 +57,10 @@ class AIAdapter:
             raise ValueError("AI 추론 제한 시간은 0보다 커야 합니다")
         self.timeout_ms = float(timeout_ms)
         self.breaker_seconds = float(breaker_seconds)
+        # breaker_seconds 안에 제한 시간 초과가 이만큼 쌓이면 연다. 부하가 큰 순간 한 번 튄 지연으로 60 초씩 AI 가
+        # 꺼져 cleanroom2 AI 비교 회차의 70% 가 규칙값으로 돌았다
+        self.breaker_after = max(1, int(breaker_after))
+        self._timeouts: dict[str, list[float]] = {}
         self._events = events
         self._clock = clock
         self._timer = timer
@@ -186,7 +191,11 @@ class AIAdapter:
         elapsed_ms = max(0.0, (self._timer() - started) * 1000.0)
         if elapsed_ms > self.timeout_ms:
             with self._lock:
-                self._breaker_until[kind] = now + self.breaker_seconds
+                recent = [t for t in self._timeouts.get(kind, []) if t > now - self.breaker_seconds] + [now]
+                self._timeouts[kind] = recent
+                if len(recent) >= self.breaker_after:
+                    self._breaker_until[kind] = now + self.breaker_seconds
+                    self._timeouts[kind] = []
             return self._fallback(kind, "timeout", rule, elapsed_ms, now)
         if not math.isfinite(value):
             return self._fallback(kind, "nan", rule, elapsed_ms, now)

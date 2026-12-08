@@ -143,3 +143,18 @@ def test_reload_discovers_accepted_map_model_and_predicts(tmp_path):
 
     assert status["models"][0]["map_id"] == "map-1"
     assert result.value == 7 and result.source == "ai"
+
+
+def test_breaker_after_needs_repeated_timeouts(tmp_path):
+    now = [100.0]
+    # 느림(200 ms), 빠름, 느림, 느림 -> 세 번째 초과에서 연다
+    timer_values = iter((1.0, 1.2, 2.0, 2.001, 3.0, 3.2, 4.0, 4.2))
+    adapter = AIAdapter(timeout_ms=100, breaker_seconds=60, breaker_after=3, clock=lambda: now[0],
+                        timer=lambda: next(timer_values))
+    adapter.set_model("wait", lambda _: 3.0, name="m")
+    assert adapter.predict("wait", {}, rule_value=10).source == "rule"
+    assert adapter.predict("wait", {}, rule_value=10).source == "ai"     # 한 번 튄 지연으로는 열리지 않는다
+    adapter.predict("wait", {}, rule_value=10)
+    assert adapter.status()["breaker_open"] == []
+    adapter.predict("wait", {}, rule_value=10)
+    assert adapter.status()["breaker_open"] == ["wait"]

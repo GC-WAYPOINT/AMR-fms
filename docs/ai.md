@@ -121,6 +121,7 @@ ADMIN 계정으로 `/react/`에 로그인하면 상단의 **AI 관리** 메뉴�
 | `FMS_AI_DIR` | `models` | 모델 레지스트리 루트 |
 | `FMS_AI_DATASET_DIR` | `datasets` | 데이터셋 카탈로그 루트 |
 | `FMS_AI_TIMEOUT_MS` | `100` | 한 번의 추론 제한 시간(ms) |
+| `FMS_AI_BREAKER_AFTER` | `3` | 60초 안에 제한 시간 초과가 이 횟수면 60초 동안 규칙값만 쓴다 (한 번 튄 지연으로 AI 가 꺼지지 않게) |
 | `FMS_AI_ANOMALY` | `1` | 이상 탐지 주기 실행 여부 |
 
 주요 API:

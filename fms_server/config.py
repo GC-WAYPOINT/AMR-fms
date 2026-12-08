@@ -79,6 +79,7 @@ class Settings:
     ai_dir: str = "models"
     ai_dataset_dir: str = "datasets"
     ai_timeout_ms: float = 100.0
+    ai_breaker_after: int = 3        # 60 초 안에 제한 시간 초과가 이만큼이면 60 초 동안 규칙값만 쓴다
     ai_anomaly: bool = True
 
     # 인증 (기본 꺼짐). 켜면 REST·WebSocket 에 API 키가 필요하다. fms_server/auth.py 참고.
@@ -108,6 +109,7 @@ class Settings:
             ai_dir=_env_str("FMS_AI_DIR", cls.ai_dir),
             ai_dataset_dir=_env_str("FMS_AI_DATASET_DIR", cls.ai_dataset_dir),
             ai_timeout_ms=_env_float("FMS_AI_TIMEOUT_MS", cls.ai_timeout_ms),
+            ai_breaker_after=int(_env_float("FMS_AI_BREAKER_AFTER", cls.ai_breaker_after)),
             ai_anomaly=_env_str("FMS_AI_ANOMALY", "1") not in ("0", "", "false", "False", "no", "off"),
             auth=_env_str("FMS_AUTH", "0") not in ("0", "", "false", "False", "no", "off"),
             admin_key=_env_str("FMS_ADMIN_KEY", ""),

@@ -105,7 +105,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     training = TrainingRunStore(appdb, events=events)
     models = ModelRegistry(settings.ai_dir, events=events)
     datasets = DatasetCatalog(settings.ai_dataset_dir)
-    ai = AIAdapter(timeout_ms=settings.ai_timeout_ms, events=events)
+    ai = AIAdapter(timeout_ms=settings.ai_timeout_ms, breaker_after=settings.ai_breaker_after, events=events)
     ai.reload(models)
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
