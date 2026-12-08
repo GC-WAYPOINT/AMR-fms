@@ -34,6 +34,7 @@ PASS_HISTORY = 10            # 존 통과 시간 평균에 쓰는 최근 통과 
 ENTRY_WINDOW = 180.0         # 존 진입 시각을 이 시간(초)만큼 기억한다 (entries_1m/3m)
 BEFORE_WAIT = ("대기 node 사용 중", "대기 node 주변 확인 대기", "반대 방향 통과 대기")
 GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+QUEUE_JOIN_DISTANCE = 20.0  # m. 이만큼 가까워지기 전에는 대기열 자리를 잡지 않는다 (멀리서 줄 전체를 묶지 않게)
 PASS_THROUGH_DISTANCE = 1.5  # m. 줄 맨 앞 로봇이 대기 node 에 이만큼 가까워지면 서지 않고 존에 들어가게 허가한다
 STATION_MATCH_M = 0.05      # 오더 node 와 location 좌표가 이만큼 가까우면 그 location 으로 가는 node (FR-S-24)
 STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 멈춰 서 있으면 사용 중으로 본다
@@ -1535,6 +1536,11 @@ class TrafficController:
         if ahead:
             job.traffic["blocked_by"] = held[max(ahead)]["robot"]
         before = slots[-1] - 1        # 줄 끝 직전 node (대기열에 들어가기 전 위치)
+        if pos is None and before >= 0 and not self._near_queue(order, s, slots[-1]):
+            # 아직 줄에 서지 않았고 멀리 있거나 줄 앞에 할 동작(상·하차 등)이 남았다: 줄 앞까지만 보내고 자리는 잡지 않는다.
+            # 멀리서 줄 전체(대기 node 포함)를 잡으면, 그 사이 다른 곳에서 막힌 로봇 때문에 줄이 비지 않은 채 묶인다
+            # (cleanroom2: 상차 전 로봇이 자동문 대기열을 다 잡고, 상차를 마친 로봇이 그 줄에 못 들어가 상차 지점을 막았다).
+            return before, None, None
         if target == 0 and (pos is None or pos > 0):
             # 방향 잠금: 한 존의 대기 node 는 상대 방향의 출구 node 자리이기도 하다. 반대쪽 줄 맨 앞(대기 node)을 쥔 로봇이 있거나
             # 반대쪽에 더 먼저 줄 선 로봇이 있으면 맨 앞(대기 node)으로 나가지 않고 대기열 뒤쪽 자리에서 기다린다.
@@ -1578,6 +1584,17 @@ class TrafficController:
         if pos == 0:
             return None
         return slots[pos], f"대기열 {pos + 1}번째 자리 대기", "queue"
+
+    @staticmethod
+    def _near_queue(order, s, tail):
+        """줄 끝 node(tail)에 줄을 설 만큼 다가왔는가: 그 앞에 남은 동작 node 가 없고, 줄 끝까지 QUEUE_JOIN_DISTANCE 안."""
+        reached = s.last_node_sequence_id if (s.order_id == order.order_id and s.last_node_sequence_id is not None) else -1
+        if any(order.nodes[k].action is not None for k in range(max(reached + 1, 0), tail)):
+            return False
+        if reached >= tail - 1:   # 줄 앞 node 까지 왔다 (거기서 줄 끝이 멀어도 더 기다릴 곳이 없다)
+            return True
+        p = order.nodes[tail].position
+        return math.hypot(s.pose.x - p.x, s.pose.y - p.y) <= QUEUE_JOIN_DISTANCE
 
     def _opposite_direction(self, job, c):
         """같은 존의 반대 방향(다른 gate)이 맨 앞을 쥐었거나 더 먼저 줄 선 로봇이 있으면 그 로봇 id. 없으면 None."""
@@ -1702,7 +1719,7 @@ class TrafficController:
                 step = self._queue_step(job, c, order, s, end)
                 if step is not None:                  # 대기열 뒤쪽 자리에서 앞 로봇을 기다린다
                     through, reason, phase = step
-                    self.set_waiting(job, reason, c, phase)
+                    self.set_waiting(job, reason, c, phase)   # reason 이 없으면 줄에 다가가는 중 (대기 아님)
                     break
                 at_wait = (s.order_id == order.order_id and s.last_node_id == wait.node_id
                            and abs(s.velocity) < 0.01 and math.hypot(s.pose.x-wait.position.x, s.pose.y-wait.position.y) < 0.08)

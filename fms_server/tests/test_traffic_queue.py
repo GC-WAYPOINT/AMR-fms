@@ -286,3 +286,21 @@ def test_opposite_direction_waits_in_queue_instead_of_taking_the_head_node(env):
     at(env, a, EXIT, x=12.6)                               # A 가 출구를 지나 존을 비운다
     env['coord'].tick_traffic()
     assert ('wait', WAIT) in kinds(env, 'R2') or leases(env, 'zone')[0]['robot'] == 'R2'   # B 가 맨 앞으로 나간다
+
+
+def test_robot_does_not_hold_queue_before_finishing_actions_ahead_of_it(env):
+    """줄 앞에 상·하차 같은 동작이 남은 로봇은 대기열 자리를 미리 잡지 않는다. 동작을 마치면 줄에 선다.
+    (멀리서 줄 전체를 묶어, 동작을 마친 다른 로봇이 그 줄에 못 들어가 동작 지점을 막는 정체를 막는다)"""
+    queue_zone(env)
+    env['registry'].location_store('hq').create('dock', 'f1', 2, 5, 0)
+    job = env['jobs'].create('hq', [dict(type='pickup', target='dock', duration=1), dict(type='move', target='east')], 'R1')
+    env['coord'].dispatch(job.job_id)
+    order = latest(job)
+    pick = next(n.sequence_id for n in order.nodes if n.action is not None)
+    assert kinds(env, 'R1') == []                       # 상차 전에는 줄 자리를 잡지 않는다
+    assert order.nodes[pick].released                    # 상차 지점까지는 간다
+    assert job.traffic.get('waiting') is None            # 대기가 아니라 줄로 다가가는 중
+    p = order.nodes[pick].position
+    env['report']('R1', p.x, p.y, order, node=pick)      # 상차를 마쳤다
+    env['coord'].tick_traffic()
+    assert ('wait', pick + 3) in kinds(env, 'R1') or any(k == 'queue' for k, _ in kinds(env, 'R1'))
