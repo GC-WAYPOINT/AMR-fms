@@ -868,6 +868,8 @@ class TrafficController:
         화면 표시용 읽기 모델이다. AI가 없거나 실패하면 ``RouteCostPolicy``가
         동일한 특징의 규칙값으로 대체하며, 실제 진입 허가에는 영향을 주지 않는다.
         """
+        from datetime import datetime
+
         from fms_server.route_cost import RouteCostPolicy
 
         now = time.time()

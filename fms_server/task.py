@@ -920,8 +920,10 @@ class JobCoordinator:
         route_options = self.traffic.options(assignment.site_id, assignment.map_id)
         # 후보마다 교통 오더를 시험 준비하는 것은 비싸다 (큰 맵의 여러 구간 작업이면 후보 하나에 1초 가까이, 작업 10건 ×
         # 후보 10대면 배정 루프 한 번이 1분을 넘어 코디네이터 락을 잡는다: cleanroom2 10대 시험). 그 결과(존 특징)를
-        # 쓰는 곳은 거리 외 경로 정책의 대기 예측·assign_wait·배터리 모델뿐이라, 셋 다 아니면 건너뛴다.
-        needs_traffic = (route_options["route_policy"] != "distance" or route_options["assign_wait"]
+        # 쓰는 곳은 assign_wait(후보 순위에 대기 비용)와 배터리 모델뿐이라, 둘 다 아니면 건너뛴다.
+        # 경로 정책(route_policy rule/ai)은 배정된 로봇의 실제 준비(prepare)에서 문·존 선택에 쓰이므로 여기서 계산할 필요가 없다
+        # (넣으면 후보마다 경로를 계산해 코디네이터 락을 오래 잡고, 그동안 State 처리가 밀려 로봇이 STALE 로 보였다).
+        needs_traffic = (route_options["assign_wait"]
                          or not callable(getattr(self.ai, "has_model", None)) or self.ai.has_model("battery"))
         try:
             resolved = job.resolved_steps or resolve_steps(job.commands, job.site_id, self._registry)

@@ -137,6 +137,14 @@ def test_congestion_heatmap_returns_gate_coordinates_and_rule_fallback(env):
     assert west['source'] == 'rule' and west['intensity'] == 0.0
 
 
+def test_congestion_heatmap_with_active_job(env):
+    """진행 중 작업이 있으면 최근 주문 밀도를 계산한다 (예전에는 datetime import 누락으로 500)."""
+    add_zone(env)
+    dispatch(env, 'R1', 'east')
+    response = env['client'].get('/api/v1/ai/sites/hq/maps/f1/congestion-heatmap')
+    assert response.status_code == 200, response.text
+
+
 def test_floor_limit_queues_and_releases_after_confirmed_completion(env):
     assert env['client'].put(BASE+'/traffic',json={'max_moving_robots':1}).status_code == 200
     a, oa = dispatch(env,'R1','east')
