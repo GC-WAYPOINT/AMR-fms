@@ -102,7 +102,7 @@ window.zoneEditor = (() => {
     $('#addTrafficGate').hidden = oneway();
     $('#zoneSpeedLabel').hidden = pickup || field('type').value !== 'slow';
     field('speedLimit').disabled = busy;
-    $('#trafficGateFields').hidden = pickup || field('type').value !== 'occupancy';
+    $('#trafficGateFields').hidden = pickup || !occupancy();   // 점유 존·일방통행 통로 모두 입구·출구 node 를 편집한다
     $('#doorFields').hidden = !autodoor();
     if (autodoor()) {
       const n = currentDoorNodes();
@@ -534,6 +534,10 @@ window.zoneEditor = (() => {
       if(canvas.hasPointerCapture(e.pointerId))canvas.releasePointerCapture(e.pointerId);
       // 새 구역을 그린 직후에는 픽업 지점 지정으로 넘어간다.
       if (pickup && created && !node) step = 'node';
+      if (created && occupancy()) {   // 구역보다 종류를 먼저 고른 경우: 비어 있는 입구·출구를 새 구역에 맞춰 기본 배치한다
+        gates.forEach((g, i) => { if (!g.wait && !g.exit) { const d = newGate(); g.wait = d.wait; g.exit = d.exit; } });
+        renderGates();
+      }
       if (anchors) renderGates();   // 따라 움직인 node 의 저장 좌표 표시를 갱신한다
       sync(); draw();
     }

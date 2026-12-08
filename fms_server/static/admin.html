@@ -98,7 +98,7 @@
           <label>구역 회전 (°)<input name="rotation" type="number" step="any" value="0" required></label>
           <label id="zoneSpeedLabel" hidden>최고 속도 (m/s)<input name="speedLimit" type="number" step="any" min="0.05" max="10" value="0.5"></label>
           <fieldset id="trafficGateFields" hidden>
-            <legend>방향별 대기·출구 node</legend>
+            <legend>입구·출구 node</legend>
             <p class="muted">맵에서 찍거나 목적지로 등록한 node를 고르세요. 좌표를 존에 복사합니다. 입구·출구는 존 밖에 두고 서로의 통로를 막지 않도록 배치하세요. 대기열 자리를 찍으면 앞 로봇이 존을 쓰는 동안 뒤 로봇이 도착 순서대로 섭니다. 입구 node 에서 진입 반대쪽으로 한 줄로, 로봇 길이 + 0.3 m 이상 간격으로 찍으세요.</p>
             <div id="trafficGateRows"></div>
             <button id="addTrafficGate" type="button">입구·출구 추가</button>
