@@ -11,7 +11,9 @@ JobStore는 sites/{site_id}/jobs.json에 스냅샷·상태를 저장한다.
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import copy
 import math
 from functools import wraps
@@ -387,6 +389,11 @@ class Job:
 class JobStore:
     def __init__(self, data_root: Path | str) -> None:
         self._lock = threading.RLock()
+        self._persist_delay = float(os.environ.get("FMS_JOBS_PERSIST_DELAY", "0") or 0)
+        self._dirty: set[str] = set()
+        self._flush_timer: threading.Timer | None = None
+        if self._persist_delay > 0:
+            atexit.register(self.flush)
         self._sites_root = Path(data_root) / "sites"
         self._jobs: dict[str, Job] = {}
         self._seq: dict[str, int] = {}   # site_id -> 마지막으로 쓴 번호
@@ -422,6 +429,30 @@ class JobStore:
             log.info("job %d개 로드", len(self._jobs))
 
     def _persist_site(self, site_id: str) -> None:
+        """jobs.json 을 쓴다. FMS_JOBS_PERSIST_DELAY(초)가 있으면 그동안 바뀐 것을 모아 한 번에 쓴다.
+
+        작업 기록이 쌓이면 jobs.json 이 수 MB 가 되는데, 작업 상태가 바뀔 때마다(교통 대기 사유 포함) 통째로 다시 쓰면
+        FMS 가 CPU 를 다 써서 로봇 상태 처리가 수십 초 밀린다 (cleanroom2 10대 시험, 3.6 MB 에서 45 초 지연)."""
+        if self._persist_delay <= 0:
+            self._write_site(site_id)
+            return
+        self._dirty.add(site_id)
+        if self._flush_timer is None:
+            self._flush_timer = threading.Timer(self._persist_delay, self.flush)
+            self._flush_timer.daemon = True
+            self._flush_timer.start()
+
+    def flush(self) -> None:
+        """모아 둔 jobs.json 쓰기를 지금 한다 (종료할 때도 부른다)."""
+        with self._lock:
+            if self._flush_timer is not None:
+                self._flush_timer.cancel()
+                self._flush_timer = None
+            sites, self._dirty = self._dirty, set()
+            for site_id in sorted(sites):
+                self._write_site(site_id)
+
+    def _write_site(self, site_id: str) -> None:
         path = self._jobs_path(site_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         jobs = {j.job_id: j.to_dict() for j in self._jobs.values() if j.site_id == site_id}

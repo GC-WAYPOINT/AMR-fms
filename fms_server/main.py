@@ -233,6 +233,7 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
         elevator_ctl.stop()
         mqtt.stop()
         job_coordinator.stop()
+        jobs.flush()   # 모아 둔 jobs.json 쓰기 (FMS_JOBS_PERSIST_DELAY)
         coordinator.stop()
         await broadcaster.stop()
         await event_stream.stop()

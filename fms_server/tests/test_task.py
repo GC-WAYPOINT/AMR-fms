@@ -268,3 +268,17 @@ def test_cancel_terminal_rejected(env):
     env["coord"].cancel(job.job_id)
     with pytest.raises(JobError):
         env["coord"].cancel(job.job_id)
+
+
+def test_job_store_coalesces_writes_when_persist_delay_is_set(tmp_path, monkeypatch):
+    """FMS_JOBS_PERSIST_DELAY 가 있으면 jobs.json 을 바로 쓰지 않고 모아 쓴다. flush 하면 바로 쓴다."""
+    import json as _json
+    from fms_server.task import JobStore
+    monkeypatch.setenv("FMS_JOBS_PERSIST_DELAY", "30")
+    (tmp_path / "sites" / "hq").mkdir(parents=True)
+    store = JobStore(tmp_path)
+    job = store.create("hq", [dict(type="move", target="A")], None)
+    path = tmp_path / "sites" / "hq" / "jobs.json"
+    assert not path.exists()                      # 아직 안 썼다
+    store.flush()
+    assert job.job_id in _json.loads(path.read_text())["jobs"]

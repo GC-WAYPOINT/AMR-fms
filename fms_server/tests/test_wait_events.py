@@ -46,20 +46,19 @@ def test_first_wait_is_recorded_and_approach_is_separated(env):
 
 
 def test_queue_wait_measures_only_time_stopped_at_wait_node(env):
+    # 존 안에 작업 없는 로봇(R3)이 서 있어 R2 가 대기 node 에서 기다린다.
+    # (반대 방향 작업 로봇이 존을 쓰는 동안은 방향 잠금으로 대기 node 까지 오지 않는다: test_traffic_queue 참고)
     add_zone(env)
     rec = attach(env)
-    a, oa = dispatch(env, "R1", "east")
+    env["report"]("R3", 8, 5)
     b, ob = dispatch(env, "R2", "west")
-    env["report"]("R1", 5, 3, oa, node=0)          # R1 이 존 진입 허가
-    env["report"]("R2", 11, 7, ob, node=0)         # R2 는 반대편 대기 node 에서 기다림
+    env["report"]("R2", 11, 7, ob, node=0)         # R2 는 대기 node 에서 기다림
     waits = rec.of("traffic.wait", b.job_id)
     assert [w["phase"] for w in waits] == ["approach", "at_wait"]
-    assert rec.of("traffic.at_wait", b.job_id)[0]["zone_busy"] is True
     time.sleep(0.3)
-    env["report"]("R1", 11, 3, latest(a), node=1)  # R1 출구 통과 -> 존 해제 -> R2 허가
+    env["report"]("R3", 14, 9)                     # 존이 비었다 -> R2 허가
+    env["coord"].tick_traffic()
     assert latest(b).nodes[1].released
-    release = [r for r in rec.of("traffic.release", a.job_id) if r["lease_kind"] == "zone"]
-    assert release and release[0]["held_s"] >= 0.3
     grant = [r for r in rec.of("traffic.reserve", b.job_id) if r["lease_kind"] == "zone"][0]
     end = [e for e in rec.of("traffic.wait_end", b.job_id) if e["phase"] == "at_wait"][0]
     assert grant["queued_s"] >= 0.3
@@ -70,9 +69,8 @@ def test_queue_wait_measures_only_time_stopped_at_wait_node(env):
 def test_finish_closes_open_wait_segment(env):
     add_zone(env)
     rec = attach(env)
-    a, oa = dispatch(env, "R1", "east")
+    env["report"]("R3", 8, 5)                      # 존 안에 서 있는 로봇 때문에 R2 가 대기 node 에서 기다린다
     b, ob = dispatch(env, "R2", "west")
-    env["report"]("R1", 5, 3, oa, node=0)
     env["report"]("R2", 11, 7, ob, node=0)
     env["coord"].cancel(b.job_id)
     env["report"]("R2", 11, 7)                     # 취소 확인 (IDLE·정지)
@@ -106,10 +104,10 @@ def test_assign_snapshot_counts_other_jobs_before_own_reservation(env):
     assert zb["reserved_ahead"] == 1 and zb["queue_len"] == 0
     assert zb["entries_1m"] == 1
 
-    env["report"]("R2", 11, 7, ob, node=0)                    # R2 반대편 대기 node 에서 대기
+    env["report"]("R2", 11, 7, ob, node=0)                    # R2 는 방향 잠금으로 대기 node 앞에서 기다린다
     c = env["jobs"].create("hq", [dict(type="move", target="east")], "R3")
     env["coord"].dispatch(c.job_id)
     zc = rec.of("job.assigned", c.job_id)[0]["snapshot"]["zones"][0]
     assert zc["gate_id"] == "west"
-    assert zc["queue_len"] == 1 and zc["queue_len_dir"] == 0  # 대기 중인 R2 는 반대 방향
+    assert zc["queue_len"] == 0 and zc["before_wait"] == 1  # 반대 방향 R2 는 줄(대기 node) 앞에서 대기
     assert zc["reserved_ahead"] == 2
