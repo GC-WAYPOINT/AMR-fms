@@ -41,3 +41,12 @@ def test_ai_policy_uses_prediction_and_keeps_fallback_source():
 def test_invalid_policy_is_rejected():
     with pytest.raises(ValueError):
         RouteCostPolicy("mystery")
+
+
+def test_ai_policy_skips_zones_without_contention():
+    # 기다리는 로봇·예약·점유가 없는 존은 학습 범위 밖이라 AI 예측을 쓰지 않고 규칙값(0)을 쓴다
+    idle = {"queue_len": 0, "reserved_ahead": 0, "occupied": 0, "avg_pass_s": 9, "eta_to_wait_s": 120}
+    cost, wait = RouteCostPolicy("ai", ai=FakeAI(80)).distance_cost(idle)
+    assert cost == 0 and wait.seconds == 0 and wait.source == "rule"
+    _, busy = RouteCostPolicy("ai", ai=FakeAI(80)).distance_cost({**idle, "occupied": 1})
+    assert busy.seconds == 80 and busy.source == "ai"

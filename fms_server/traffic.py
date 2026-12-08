@@ -197,6 +197,7 @@ class ZonePlanner:
         self.obstacle_margin = state.width / 2 + 0.05
         self._walk = None
         self._coarse_walk = {}        # 닫힌 작업 전용 구역 ID 묶음 -> 거친 격자
+        self._penalty_masks = {}      # 존 ID -> 비용 영역 거친 격자 (존 모양·여유는 planner 수명 동안 그대로)
 
     def set_obstacles(self, rects):
         """막힌 통로를 경로 탐색에 반영한다."""
@@ -315,9 +316,12 @@ class ZonePlanner:
             if penalty > 0:
                 # 셀 중심만 표시하면 대각선이 비용 영역의 모서리를 스칠 수 있다.
                 # 거친 셀 대각선만큼 넓혀 실제 존 판정과 같은 경로에 비용을 붙인다.
-                margin = (self.margin + (0 if zone.gates else STOP_CLEARANCE)
-                          + f * model.metadata.resolution * math.sqrt(2))
-                mask = zone_grid.coarsen(self._zone_cells(zone, margin), f)
+                # 정밀 격자 전체를 훑는 연산이라 존마다 한 번만 만든다 (경로마다 만들면 존이 많을 때 수십 초가 걸렸다)
+                mask = self._penalty_masks.get(zone.zone_id)
+                if mask is None:
+                    margin = (self.margin + (0 if zone.gates else STOP_CLEARANCE)
+                              + f * model.metadata.resolution * math.sqrt(2))
+                    mask = self._penalty_masks[zone.zone_id] = zone_grid.coarsen(self._zone_cells(zone, margin), f)
                 penalty_masks.append((mask, penalty / (f * model.metadata.resolution)))
         cells = zone_grid.path(grid, ca, cb, penalty_masks=penalty_masks)
         if not cells:
