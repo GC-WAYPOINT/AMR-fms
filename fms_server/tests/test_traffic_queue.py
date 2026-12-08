@@ -49,55 +49,50 @@ def test_zone_api_stores_queue_and_rejects_bad_queue(env):
 def test_robots_queue_in_arrival_order_and_move_up_when_zone_frees(env):
     queue_zone(env)
     a, oa = dispatch(env, 'R1', 'east')
-    assert [n.position.x for n in oa.nodes[:EXIT + 1]] == [3, 4, 5, 11]
-    # 존도 줄도 비었다: A 가 맨 앞(대기 node)을 잡고, 지나가는 줄 자리도 예약한다.
+    # 줄이 비었다: A 는 맨 앞(대기 node, x=5)으로 곧장 간다. 뒤 자리 node 는 대기 node 자리로 겹쳐 지나가지 않는다.
+    assert [n.position.x for n in oa.nodes[:EXIT + 1]] == [5, 5, 5, 11]
     assert released(a) == [True, True, True, False, False]
-    assert kinds(env, 'R1') == [('queue', 0), ('queue', 1), ('wait', WAIT)]
+    assert kinds(env, 'R1') == [('wait', WAIT)]
+    # B 는 비어 있는 가장 앞자리(2번째, x=4)로 곧장 간다. 줄 끝(x=3)을 거치지 않는다.
     b, _ = dispatch(env, 'R3', 'east')
-    c, _ = dispatch(env, 'R4', 'east')
-    assert not any(released(b)) and not any(released(c))
-    assert b.traffic['waiting'] == c.traffic['waiting'] == '대기열 가득 참'   # A 가 아직 줄 끝을 지나는 중
-
-    # A 가 대기 node 근처까지 오면 서지 않고 존에 들어간다. 지나온 줄 자리는 풀린다.
-    at(env, a, SECOND, x=4.2)
-    assert released(a)[EXIT] and len(leases(env, 'zone')) == 1
-    assert ('queue', 0) not in kinds(env, 'R1')
-    at(env, a, WAIT)
-    assert kinds(env, 'R1') == [('wait', WAIT), ('zone', None)]
-    env['coord'].tick_traffic()
-    # B 보다 줄 끝에 가까운 C 가 먼저 선다. 앞(대기 node)은 A 가 존을 나갈 때까지 가지고 있으므로 2번째 자리다.
-    assert released(c) == [True, True, False, False, False]
-    assert c.traffic['waiting'] == '대기열 2번째 자리 대기'
-    assert b.traffic['waiting'] == '대기열 가득 참'
-
-    at(env, c, TAIL)
-    at(env, c, SECOND)
-    env['coord'].tick_traffic()
-    assert released(b) == [True, False, False, False, False]
-    assert b.traffic['waiting'] == '대기열 3번째 자리 대기'
-    at(env, b, TAIL)
-
-    # A 가 출구를 지나 존을 비우면 C 가 맨 앞으로 당겨 (대기 node 1 m 앞) 바로 들어가고, B 가 2번째로 당긴다.
-    at(env, a, EXIT, x=12.6)                             # 출구를 지나 출구 자리도 비웠다
-    env['coord'].tick_traffic()
-    assert released(c)[EXIT] and leases(env, 'zone')[0]['robot'] == 'R4'
-    assert released(b) == [True, False, False, False, False]   # C 가 아직 2번째 자리에 있다
-    at(env, c, WAIT)
-    env['coord'].tick_traffic()
+    assert [n.position.x for n in latest(b).nodes[:WAIT + 1]] == [4, 4, 5]
     assert released(b) == [True, True, False, False, False]
     assert b.traffic['waiting'] == '대기열 2번째 자리 대기'
+    # C 는 2번째가 찼으니 3번째(줄 끝, x=3)로 간다.
+    c, _ = dispatch(env, 'R4', 'east')
+    assert [n.position.x for n in latest(c).nodes[:WAIT + 1]] == [3, 4, 5]
+    assert released(c) == [True, False, False, False, False]
+    assert c.traffic['waiting'] == '대기열 3번째 자리 대기'
+
+    at(env, a, WAIT)                                     # A 가 맨 앞에서 존에 들어간다
+    assert released(a)[EXIT] and leases(env, 'zone')[0]['robot'] == 'R1'
+    at(env, b, SECOND)
+    at(env, c, TAIL)
+    env['coord'].tick_traffic()
+    assert b.traffic['waiting'] == '대기열 2번째 자리 대기' and c.traffic['waiting'] == '대기열 3번째 자리 대기'
+
+    # A 가 출구를 지나 존을 비우면 B 가 맨 앞으로 한 칸 당겨 (대기 node 1 m 앞) 바로 들어가고, C 는 B 가 비운 뒤 한 칸 당긴다.
+    at(env, a, EXIT, x=12.6)
+    env['coord'].tick_traffic()
+    assert released(b)[EXIT] and leases(env, 'zone')[0]['robot'] == 'R3'
+    assert released(c) == [True, False, False, False, False]   # B 가 아직 2번째 자리에 있다
+    at(env, b, WAIT)
+    env['coord'].tick_traffic()
+    assert released(c) == [True, True, False, False, False]
+    assert c.traffic['waiting'] == '대기열 2번째 자리 대기'
 
 
 def test_robot_ahead_still_on_next_slot_keeps_follower_back(env):
     queue_zone(env)
     a, _ = dispatch(env, 'R1', 'east')
-    at(env, a, TAIL)
+    at(env, a, TAIL, x=4.0)                              # A 가 맨 앞으로 가는 길에 2번째 자리(x=4) 위를 지나는 중
     env['coord'].tick_traffic()
     b, _ = dispatch(env, 'R3', 'east')
-    assert not any(released(b))                          # A 가 줄 끝을 아직 벗어나지 않았다
-    at(env, a, SECOND, x=4.0)
+    assert not any(released(b))                          # 2번째 자리에 A 가 서 있으니 잡지 않는다
+    assert b.traffic['waiting'] == '대기 node 주변 확인 대기'
+    at(env, a, WAIT)
     env['coord'].tick_traffic()
-    assert released(b) == [True, False, False, False, False]
+    assert released(b)[:2] == [True, True]
 
 
 def test_other_gate_cannot_take_head_while_opposite_head_holds_it(env):
@@ -167,7 +162,10 @@ def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
         env['coord'].tick_traffic()
         if all(reached[rid] == len(latest(jobs[rid]).nodes) - 1 for rid in starts):
             break
-    assert entered == [first, *rest]
+    # 존 진입 순서는 줄에 선 순서(선입선출)다. 자리가 비어 있으면 배정 순서대로 곧장 자리에 서고,
+    # 줄이 찬 뒤에는 줄 끝에 가까운 로봇부터 선다.
+    tickets = sorted(jobs, key=lambda rid: (jobs[rid].traffic['crossings'][0]['ticket'], jobs[rid].job_id))
+    assert entered == tickets and entered[0] == first
 
 
 def test_autodoor_queue_point_theta_is_stored_and_overrides_default_heading(env):
@@ -195,13 +193,10 @@ def test_autodoor_queue_lines_up_behind_entry_node(env):
     for rid, x, y in [('R1', 3, 4), ('R2', 13, 9), ('R3', 2.5, 6)]:
         env['report'](rid, x, y)
     a, oa = dispatch(env, 'R1', 'door-east')
-    assert [n.position.x for n in oa.nodes[:4]] == [4.2, 5.2, 6.2, 9.8]
+    assert [n.position.x for n in oa.nodes[:4]] == [6.2, 6.2, 6.2, 9.8]   # 줄이 비어 진입점으로 곧장
     assert released(a) == [True, True, True, False, False]      # 자동문은 진입점에서 서서 문을 연다
     b, _ = dispatch(env, 'R3', 'door-east')
-    assert not any(released(b))
-    at(env, a, TAIL)
-    at(env, a, WAIT)
-    env['coord'].tick_traffic()
+    assert [n.position.x for n in latest(b).nodes[:3]] == [5.2, 5.2, 6.2]   # 진입점 바로 뒤 자리로 곧장
     assert released(b) == [True, True, False, False, False]
     assert b.traffic['waiting'] == '대기열 2번째 자리 대기'
 
@@ -236,10 +231,10 @@ def test_goal_inside_gate_zone_queues_behind_entry_node_and_next_job_leaves_thro
     queue_zone(env)
     env['registry'].location_store('hq').create('inside', 'f1', 8, 3, 0)
     a, oa = dispatch(env, 'R1', 'inside')
-    # 노드 순서: [줄 끝 (3,3), 2번째 (4,3), 입구 (5,3), 목적지 (8,3)] — 방향과 상관없이 입구 node 를 거친다
-    assert [(n.position.x, n.position.y) for n in oa.nodes[:4]] == [(3, 3), (4, 3), (5, 3), (8, 3)]
+    # 노드 순서: [줄 끝, 2번째, 입구 (5,3), 목적지 (8,3)] — 방향과 상관없이 입구 node 를 거친다. 줄이 비어 입구로 곧장 간다
+    assert [(n.position.x, n.position.y) for n in oa.nodes[:4]] == [(5, 3), (5, 3), (5, 3), (8, 3)]
     b, _ = dispatch(env, 'R3', 'inside')
-    assert not any(released(b)) and b.traffic['waiting'] == '대기열 가득 참'     # A 가 아직 줄 끝을 지나는 중
+    assert b.traffic['waiting'] == '대기열 2번째 자리 대기'                      # 입구 바로 뒤 자리로 곧장 간다
     at(env, a, SECOND, x=4.2)
     assert released(a)[3] and leases(env, 'zone')[0]['robot'] == 'R1'
     at(env, a, WAIT)
@@ -274,7 +269,7 @@ def test_opposite_direction_waits_in_queue_instead_of_taking_the_head_node(env):
     for rid, x, y in [('R1', 2, 2), ('R2', 14, 8), ('R3', 0.5, 5)]:
         env['report'](rid, x, y)
     a, oa = dispatch(env, 'R1', 'east')          # 서쪽 gate: 대기 (5,3) -> 출구 (11,3)
-    assert kinds(env, 'R1') == [('queue', 0), ('queue', 1), ('wait', WAIT)]
+    assert kinds(env, 'R1') == [('wait', WAIT)]
     b, ob = dispatch(env, 'R2', 'west')          # 동쪽 gate: 대기 (11,7) -> 출구 (5,7)
     # B 의 대기 node(11,7)는 A 의 출구 쪽이다: 맨 앞을 잡지 않고 대기열 2번째 자리에서 기다린다
     assert ('wait', WAIT) not in kinds(env, 'R2')

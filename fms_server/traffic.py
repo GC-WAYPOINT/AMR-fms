@@ -1558,9 +1558,11 @@ class TrafficController:
                 job.traffic["blocked_by"] = rival
                 return before, "대기열 진입 순서 대기", "before_wait"
         if pos is None or target < pos:
-            upto = len(slots) - 1 if pos is None else pos - 1
-            # 잡을 자리(지나갈 자리 포함)에 예약 없이 서 있는 로봇이 있으면 기다린다 (재경로·취소로 예약이 풀린 로봇 등).
-            squatter = next((r for i in range(target, upto + 1)
+            # 줄에 처음 설 때는 비어 있는 맨 앞 자리(target)로 곧장 간다: 그 뒤 자리들을 거쳐 가지 않는다.
+            # 이미 줄에 선 로봇이 앞으로 당길 때는 지금처럼 한 칸씩 지나가는 자리를 함께 잡는다.
+            span = range(target, target + 1) if pos is None else range(target, pos)
+            # 잡을 자리(당길 때 지나갈 자리 포함)에 예약 없이 서 있는 로봇이 있으면 기다린다 (재경로·취소로 예약이 풀린 로봇 등).
+            squatter = next((r for i in span
                              if (r := self._standing_on(job, order.nodes[slots[i]].position, radius(s))) is not None), None)
             if squatter is not None:
                 job.traffic["blocked_by"] = squatter
@@ -1568,7 +1570,13 @@ class TrafficController:
                     return before, "대기 node 주변 확인 대기", "before_wait"
                 return slots[pos], f"대기열 {pos + 1}번째 자리 대기", "queue"
             now = time.time()
-            for i in range(target, upto + 1):
+            if pos is None:
+                # 줄 끝 쪽(target 뒤) 자리 node 를 target 자리로 옮긴다: 로봇은 오더 순서대로 node 를 지나므로
+                # 같은 자리에 겹친 node 들은 곧바로 지나가고 target 자리에서 선다. 오더 갱신으로 함께 나간다.
+                head_pos = order.nodes[slots[target]].position
+                for i in range(target + 1, len(slots)):
+                    order.nodes[slots[i]].position = head_pos.model_copy()
+            for i in span:
                 if held[i] is not None:
                     continue
                 node = order.nodes[slots[i]]
