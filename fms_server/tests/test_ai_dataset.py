@@ -307,3 +307,30 @@ def test_extracts_anomaly_windows_and_fault_labels(tmp_path):
     assert all(sample.v_mean == pytest.approx(0.1) for sample in samples)
     assert all(sample.gap_s == 1 for sample in samples)
     assert all(sample.released_ahead == 1 for sample in samples)
+
+
+def test_congestion_label_sums_waits_of_the_same_job_and_zone(tmp_path):
+    """대기열에서 자리를 옮길 때마다 wait_end 가 따로 남는다: 라벨은 그 작업이 그 존에서 기다린 시간 합이다."""
+    zone = {
+        "map_id": "floor-1", "zone_id": "z1", "gate_id": "west", "dir": "east",
+        "entries_1m": 0, "entries_3m": 0, "queue_len": 2, "queue_len_dir": 2,
+        "reserved_ahead": 1, "avg_pass_s": 6.0, "occupied": True, "occ_elapsed_s": 3.0,
+        "eta_to_wait_s": 4.0, "order_density": 0.5, "moving_robots": 3, "floor_cap": 5,
+    }
+    run = _write_run(
+        tmp_path,
+        events=(
+            {"ts": 170, "kind": "job.assigned", "job_id": "J1", "robot_id": "R1",
+             "data": {"snapshot": {"zones": [zone]}}},
+            {"ts": 180, "kind": "traffic.wait_end", "job_id": "J1", "robot_id": "R1",
+             "data": {"zone_id": "z1", "seconds": 7.5}},
+            {"ts": 185, "kind": "traffic.wait_end", "job_id": "J1", "robot_id": "R1",
+             "data": {"zone_id": "z1", "seconds": 4.0}},
+            {"ts": 186, "kind": "traffic.wait_end", "job_id": "J1", "robot_id": "R1",
+             "data": {"zone_id": "z2", "seconds": 9.0}},
+            {"ts": 190, "kind": "job.success", "job_id": "J1", "robot_id": "R1"},
+        ),
+    )
+
+    sample = extract_congestion_features(preprocess_run(run)).samples[0]
+    assert sample.wait_s == 11.5

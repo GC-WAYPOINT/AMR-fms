@@ -42,7 +42,7 @@ manifest에서 제외한다. 검증 seed를 지정하지 않으면 seed가 둘 �
 ## 혼잡·이상 특징
 
 - `extract_congestion_features()`는 `job.assigned.data.snapshot.zones`에 기록된 배정 순간 값만 읽고,
-  같은 작업·존의 `traffic.wait_end.seconds`를 라벨로 붙인다. 실패·취소 작업과 필수 스냅샷 결측은 분리한다.
+  같은 작업·존의 `traffic.wait_end.seconds` 합을 라벨로 붙인다 (대기열에서 자리를 옮길 때마다 대기 구간이 따로 기록되므로 모두 더한다). 실패·취소 작업과 필수 스냅샷 결측은 분리한다.
 - `extract_anomaly_features()`는 State를 로봇별 10초 창(기본 1초 이동)으로 묶어 속도·이동량·허가·대기·
   배터리 기울기·위치 튐·위치 점수·수신 공백을 계산한다. 전달된 `faults.jsonl` 행과 창이 겹치면
   `is_fault`와 `fault_type`을 붙인다. 배터리 기울기는 같은 시각·상태 로봇 평균을 뺀 값이다.

@@ -541,7 +541,9 @@ def extract_congestion_features(run: PreprocessedRun) -> CongestionFeatureResult
         zone_id = data.get("zone_id")
         seconds = _finite_number(data.get("seconds"))
         if zone_id is not None and seconds is not None:
-            wait_labels[(str(event["job_id"]), str(zone_id))] = seconds
+            # 대기열에서 한 칸씩 당길 때마다 wait_end 가 따로 남는다: 같은 작업·존의 대기는 모두 더한다
+            key = (str(event["job_id"]), str(zone_id))
+            wait_labels[key] = wait_labels.get(key, 0.0) + seconds
 
     samples: list[CongestionSample] = []
     rejected: list[FeatureRejection] = []
