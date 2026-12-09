@@ -129,9 +129,14 @@ def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
     for rid, (x, y) in starts.items():
         env['registry'].register_robot('hq', rid, 'f1')
         env['report'](rid, x, y)
+    # 실제 로봇은 대기 중에도 상태 heartbeat 를 계속 보낸다. 이 테스트는 10대의
+    # 동기식 교통 계산만 반복하므로, 느린 coverage 환경에서 3초 liveness 만료가
+    # FIFO 검증을 중단하지 않게 한다. 통신 stale 동작은 fleet 전용 테스트가 맡는다.
+    env['fleet'].stale_after = float('inf')
     for rid, x, y in [('R1', 14, 9), ('R2', 14, 1), ('R3', 15, 5)]:
         env['report'](rid, x, y)
     jobs = {rid: dispatch(env, rid, 'east')[0] for rid in starts}
+    node_counts = {rid: len(latest(job).nodes) for rid, job in jobs.items()}
     tail = queue[-1]
     first = 'Q0'
     rest = sorted((rid for rid in starts if rid != first),
@@ -157,10 +162,10 @@ def test_ten_robots_pass_one_at_a_time_in_arrival_order(env):
                 inside = [q for q in starts if 7 <= env['fleet'].get(q).state.pose.x <= 9]
                 assert len(inside) <= 1                 # 존 안에는 한 대만
                 spots = [(env['fleet'].get(q).state.pose.x, env['fleet'].get(q).state.pose.y) for q in starts
-                         if reached[q] < len(latest(jobs[q]).nodes) - 1]
+                         if reached[q] < node_counts[q] - 1]
                 assert len(spots) == len(set(spots))    # 같은 자리에 두 대가 서지 않는다
         env['coord'].tick_traffic()
-        if all(reached[rid] == len(latest(jobs[rid]).nodes) - 1 for rid in starts):
+        if all(reached[rid] == node_counts[rid] - 1 for rid in starts):
             break
     # 존 진입 순서는 줄에 선 순서(선입선출)다. 자리가 비어 있으면 배정 순서대로 곧장 자리에 서고,
     # 줄이 찬 뒤에는 줄 끝에 가까운 로봇부터 선다.

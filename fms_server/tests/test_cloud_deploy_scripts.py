@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -59,15 +60,25 @@ def test_spot_vm_creation_uses_restartable_ubuntu_runtime(tmp_path):
     assert "--service-account=trainer@demo-project.iam.gserviceaccount.com" in command
 
 
-def test_accepted_torchscript_model_uploads_to_versioned_gcs_path(tmp_path):
+def _onnx_artifacts(model: Path, *, kind: str = "anomaly", content: bytes = b"onnx") -> None:
+    (model / "model.onnx").write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    (model / "model.onnx.sha256").write_text(digest + "\n", encoding="utf-8")
+    (model / "onnx.json").write_text(
+        json.dumps({"kind": kind, "sha256": digest}), encoding="utf-8",
+    )
+
+
+def test_accepted_onnx_model_uploads_to_versioned_gcs_path(tmp_path):
     env, fake_bin, calls = _environment(tmp_path)
     _command(fake_bin, "gcloud", "printf '%s\\n' \"$*\" >> \"$CALL_LOG\"")
     model = tmp_path / "models" / "anomaly" / "v2"
     model.mkdir(parents=True)
     (model / "model.pt").write_bytes(b"torchscript")
     (model / "model_card.json").write_text(
-        json.dumps({"accepted": True}), encoding="utf-8",
+        json.dumps({"accepted": True, "kind": "anomaly"}), encoding="utf-8",
     )
+    _onnx_artifacts(model)
     env.update({"BUCKET": "amr-models", "MODEL_DIR": str(model)})
 
     result = _run(ROOT / "deploy" / "ai" / "upload_model.sh", env)
@@ -85,14 +96,34 @@ def test_unaccepted_model_is_rejected_before_cloud_call(tmp_path):
     model.mkdir(parents=True)
     (model / "model.joblib").write_bytes(b"model")
     (model / "model_card.json").write_text(
-        json.dumps({"accepted": False}), encoding="utf-8",
+        json.dumps({"accepted": False, "kind": "battery"}), encoding="utf-8",
     )
+    _onnx_artifacts(model, kind="battery")
     env.update({"BUCKET": "amr-models", "MODEL_DIR": str(model)})
 
     result = _run(ROOT / "deploy" / "ai" / "upload_model.sh", env)
 
     assert result.returncode != 0
     assert "accepted=true" in result.stderr
+    assert not calls.exists()
+
+
+def test_tampered_onnx_model_is_rejected_before_cloud_call(tmp_path):
+    env, fake_bin, calls = _environment(tmp_path)
+    _command(fake_bin, "gcloud", "printf '%s\\n' \"$*\" >> \"$CALL_LOG\"")
+    model = tmp_path / "models" / "congestion" / "v2"
+    model.mkdir(parents=True)
+    (model / "model_card.json").write_text(
+        json.dumps({"accepted": True, "kind": "congestion"}), encoding="utf-8",
+    )
+    _onnx_artifacts(model, kind="congestion")
+    (model / "model.onnx").write_bytes(b"tampered")
+    env.update({"BUCKET": "amr-models", "MODEL_DIR": str(model)})
+
+    result = _run(ROOT / "deploy" / "ai" / "upload_model.sh", env)
+
+    assert result.returncode != 0
+    assert "SHA-256" in result.stderr
     assert not calls.exists()
 
 
