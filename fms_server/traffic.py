@@ -43,7 +43,7 @@ STATION_MATCH_M = 0.05      # 오더 node 와 location 좌표가 이만큼 가�
 STATION_CLEAR_M = 0.9       # location 중심에서 이 거리 안에 다른 로봇이 멈춰 서 있으면 사용 중으로 본다
 STATION_MOVING_V = 0.05     # 이 속도(m/s) 이상이면 지나가는 로봇으로 본다
 WRONG_WAY_PENALTY_M = 1e6   # 일방통행 존을 반대 방향으로 지나는 경로에 붙이는 비용(m) — 다른 길이 있으면 그리로
-STOP_CLEARANCE = 0.12  # 도착 허용 오차를 포함해 임시 정차 위치가 경계 밖에 있도록 한다.
+STOP_CLEARANCE = 1.0  # 도착 허용 오차를 포함해 임시 정차 위치가 경계 밖에 있도록 한다.
 
 
 def find_cycles(edges):
@@ -852,7 +852,7 @@ class TrafficController:
                 continue
             lease = self.data['leases'].get(f'zone:{key}:{z.zone_id}')
             nearby = [r for r in records if r.state and r.state.map_id == uid]
-            occupants = [r.robot_id for r in nearby if intersects(bounds(z),r.state.pose,radius(r.state))]
+            occupants = [r.robot_id for r in nearby if intersects(bounds(z), r.state.pose, 0)]
             unknown = any(not self.fresh(r) for r in nearby)
             unknown |= any(a.map_id == map_id and not any(r.robot_id==a.robot_id and r.state and r.state.map_id for r in records)
                            for a in self.registry.get_site(site).robots.values())
@@ -1502,7 +1502,7 @@ class TrafficController:
 
     def _zone_clear(self, job, crossing):
         for r in self._peers(job):
-            if not self.fresh(r) or intersects(crossing["bounds"], r.state.pose, radius(r.state)):
+            if not self.fresh(r) or intersects(crossing["bounds"], r.state.pose, 0):
                 return False
         return True
 
@@ -1531,13 +1531,18 @@ class TrafficController:
             if s.map_id != uid:
                 continue  # 맵 변경만으로 안전한 퇴장을 증명할 수 없다
             stopped = abs(s.velocity) < 0.01 and s.order_id is None and s.state in (RobotState.IDLE, RobotState.CHARGING)
+            # 새 오더 ID 와 이전 오더의 마지막 node 가 같은 State 에 남을 수 있다.
+            # 현재 오더의 node 로 확인된 진행만 예약 해제 근거로 쓴다.
+            def passed_sequence(seq):
+                nodes = (j.order_snapshot or {}).get("nodes", [])
+                index = s.last_node_sequence_id
+                return (seq < index < len(nodes) and nodes[index]["node_id"] == s.last_node_id)
+
             exit_seq = lease.get("exit")
             passed = (exit_seq is not None and s.order_id == lease.get("order")
                       and s.order_update_id >= lease.get("update", 0)
                       and (s.last_node_id == lease.get("exit_id")
-                           or (s.last_node_sequence_id > exit_seq and
-                               (not lease.get("automatic") or s.last_node_id in
-                                {n["node_id"] for n in (j.order_snapshot or {}).get("nodes", [])}))))
+                           or passed_sequence(exit_seq)))
             if lease.get("automatic") and s.map_version != lease.get("version"):
                 continue
             # 작업이 끝났고 로봇이 이미 다른 오더를 받았다 — 멈춘 상태(stopped)를 볼 틈이 없었던 허가다.
@@ -1558,7 +1563,8 @@ class TrafficController:
             elif lease["kind"] == "queue":
                 # 대기열 자리: 그 node 를 지나(다음 node 도달) 차체가 자리에서 벗어났거나, 작업이 끝나 멈췄다.
                 p = lease["pose"]
-                moved_on = (s.order_id == lease["order"] and s.last_node_sequence_id > lease["seq"]
+                moved_on = (s.order_id == lease["order"] and s.order_update_id >= lease.get("update", 0)
+                            and passed_sequence(lease["seq"])
                             and math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > lease["radius"])
                 clear = moved_on or replaced or (stopped and j.status.terminal)
             else:
@@ -2176,7 +2182,7 @@ class TrafficController:
                         add(job, t.get("blocked_by"), zone_key)   # 노드 없는 존의 퇴장 공간·다른 방향 줄의 선착 로봇
                         for r in self.fleet.all():
                             if (r.state and r.state.map_id == t.get("uid")
-                                    and intersects(current["bounds"], r.state.pose, radius(r.state))):
+                                    and intersects(current["bounds"], r.state.pose, 0)):
                                 add(job, r.robot_id, zone_key)
                     elif waiting.startswith("대기열"):
                         add(job, t.get("blocked_by"), wait_key)   # 바로 앞 자리 로봇 / 줄에 먼저 설 로봇

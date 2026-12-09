@@ -326,7 +326,7 @@ def test_automatic_zone_reserves_before_entry_and_waits_until_entire_body_exits(
     b, ob = dispatch(env, "R2", "west")
     assert [n.released for n in oa.nodes] == [True, False, False]
     assert [n.released for n in ob.nodes] == [True, False, False]
-    assert 6 < oa.nodes[0].position.x < 7
+    assert 5 < oa.nodes[0].position.x < 5.5
     arrive(env, a, 0)
     arrive(env, b, 0)
     assert latest(a).nodes[1].allowed_zone_ids == [z["zone_id"]]
@@ -394,6 +394,8 @@ def test_automatic_zone_unknown_peer_and_restart_before_entry(env):
 
 def test_automatic_zone_detects_robot_parked_inside_before_any_order(env):
     add_automatic_zone(env)
+    env["report"]("R1", 6.8, 3)
+    assert env["client"].get(BASE + "/traffic").json()["zones"][0]["status"] == "free"
     env["report"]("R1", 8, 3)
     state = env["client"].get(BASE + "/traffic").json()["zones"][0]
     assert state["status"] == "occupied" and state["owner"] == "R1"
@@ -432,7 +434,7 @@ def test_automatic_wait_stays_back_if_it_would_block_a_narrow_exit(env):
     env["report"]("R3", 3, 5)
     add_automatic_zone(env)
     locations = env["registry"].location_store("hq")
-    locations.create("corridor-east", "f1", 11.6, 5, 0)
+    locations.create("corridor-east", "f1", 12.4, 5, 0)
     locations.create("corridor-west", "f1", 4.5, 5, 0)
     waiting, ob = dispatch(env, "R2", "corridor-west")
     assert not any(n.released for n in ob.nodes)
@@ -440,7 +442,7 @@ def test_automatic_wait_stays_back_if_it_would_block_a_narrow_exit(env):
     leaving, oa = dispatch(env, "R1", "corridor-east")
     assert oa.nodes[0].released
     arrive(env, leaving, 0)
-    env["report"]("R1", 11.6, 5, latest(leaving), node=1)
+    env["report"]("R1", 12.4, 5, latest(leaving), node=1)
     assert latest(waiting).nodes[0].released
 
 
@@ -534,14 +536,14 @@ def test_straight_route_through_two_automatic_zones_waits_between_them(env):
     from common.map_annotations import Zone, ZoneType, rectangle_polygon
     from fms_server.traffic import ZonePlanner
     zones = [Zone(zone_id=f"z{i}", name=f"z{i}", type=ZoneType.OCCUPANCY, polygon=rectangle_polygon(x, 0, 1, 10))
-             for i, x in enumerate((5, 8))]
+             for i, x in enumerate((5, 10))]
     store = env["registry"].map_store("hq")
     planner = ZonePlanner(store.load_map_model("f1"), zones, env["fleet"].get("R1").state)
     route = planner.route(Pose(x=3, y=3, theta=0), Pose(x=13, y=3, theta=0))
     assert [z.zone_id for z, _ in route] == ["z0", "z1"]
     first, second = route[0][1], route[1][1]
-    assert 6 < first.exit.x < 8 and 6 < second.wait.x < 8   # 두 존 사이에서 서고 다시 허가를 받는다
-    assert first.wait.x < 5 and second.exit.x > 9
+    assert 6 < first.exit.x < 10 and 6 < second.wait.x < 10   # 두 존 사이에서 서고 다시 허가를 받는다
+    assert first.wait.x < 5 and second.exit.x > 11
 
 
 def test_expected_wait_penalty_can_route_around_busy_zone(env):

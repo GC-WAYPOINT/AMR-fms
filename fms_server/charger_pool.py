@@ -52,7 +52,7 @@ def chargers(registry, site_id: str) -> list[dict]:
             continue
         if loc.map_id not in physical:
             try:
-                physical[loc.map_id] = read_chargers(json.loads(maps.file_path(loc.map_id, "chargers.json").read_text()))
+                physical[loc.map_id] = read_chargers(json.loads(maps.file_path(loc.map_id, "chargers.json").read_text(encoding="utf-8")))
             except Exception:
                 physical[loc.map_id] = []
         for c in physical[loc.map_id]:

@@ -82,6 +82,25 @@ def test_robots_queue_in_arrival_order_and_move_up_when_zone_frees(env):
     assert c.traffic['waiting'] == '대기열 2번째 자리 대기'
 
 
+def test_previous_order_progress_does_not_release_new_queue_leases(env):
+    queue_zone(env)
+    a, order_a = dispatch(env, 'R1', 'east')
+    b, order_b = dispatch(env, 'R3', 'east')
+    def queue_leases():
+        return {key: lease['at'] for key, lease in env['coord'].traffic.data['leases'].items()
+                if lease['kind'] in ('wait', 'queue')}
+
+    before = queue_leases()
+    for job, order, x, y in ((a, order_a, 2, 2), (b, order_b, 0.5, 5)):
+        env['report'](job.robot_id, x, y, order,
+                      last_node_id='previous-order-n30', last_node_sequence_id=30)
+    assert queue_leases() == before
+    assert kinds(env, 'R1') == [('wait', WAIT)]
+    assert kinds(env, 'R3') == [('queue', SECOND)]
+    assert latest(a).nodes[TAIL].position.x == 5
+    assert latest(b).nodes[TAIL].position.x == 4
+
+
 def test_robot_ahead_still_on_next_slot_keeps_follower_back(env):
     queue_zone(env)
     a, _ = dispatch(env, 'R1', 'east')

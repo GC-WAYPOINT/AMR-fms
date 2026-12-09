@@ -66,7 +66,7 @@ def require_charger(store, map_id, pose, entry):
     from fms_server.task import JobError
     from fms_server.mapkit.store import MapStoreError
     try:
-        chargers = read_chargers(json.loads(store.file_path(map_id, 'chargers.json').read_text()))
+        chargers = read_chargers(json.loads(store.file_path(map_id, 'chargers.json').read_text(encoding="utf-8")))
     except (MapStoreError, ValueError, OSError) as exc:
         raise JobError('맵에 충전 도킹 스테이션을 먼저 등록하세요') from exc
     for c in chargers:

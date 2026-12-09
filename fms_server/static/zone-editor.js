@@ -12,19 +12,25 @@ window.zoneEditor = (() => {
   // step: zone | node(픽업) | return(반납). 두 node 는 같은 방식(클릭=위치, 드래그=방향)으로 편집한다.
   let pickup = false, node = null, ret = null, step = 'zone', nodeGesture = null;
   let gates = [];
-  // 자동문: 진입점 A·B. 사용자가 고치기 전(doorTouched=false)에는 구역 모양에서 기본 위치를 계산해 보여 준다.
+  // 자동문·양방향 통로: 진입점 A·B. 사용자가 고치기 전에는 구역 모양에서 기본 위치를 계산한다.
   let gateGesture = null;   // 노드 있는 점유구역에서 끌고 있는 표식 {gate, key: 'wait'|'exit'|'queue', index, off, old}
   let doorNodes = null, doorTouched = false, doorGesture = null;   // doorGesture: 끌고 있는 표식 {side, index(null=진입점, 숫자=대기열 자리), off}
   // 구역 복사: 원본 구역 기준 node 의 상대 위치. 복사본을 옮기거나 돌리면 node 가 따라간다 (null 이면 고정).
   let anchors = null;
   // 맵 클릭으로 node 찍기: {gate: 번호, key: 'wait'|'exit'|'queue'} 또는 {door: 'a'|'b'} (자동문 대기열). null 이면 꺼짐.
   let placing = null;
-  let doorQueues = {a: [], b: []};   // 자동문 A·B 쪽 대기열 (진입점 바로 뒤부터 줄 끝까지)
+  let doorQueues = {a: [], b: []};   // A·B 쪽 대기열 (진입점 바로 뒤부터 줄 끝까지)
   const DOOR_OFFSET = 0.8;   // 서버 api/zones.py DOOR_NODE_OFFSET 과 같다
   const doorKeys = ['doorAx', 'doorAy', 'doorBx', 'doorBy'];
   const field = name => form.elements.namedItem(name);
   // 자동문 대기열 자리: theta 가 있으면 직접 돌린 방향(없으면 앞 자리를 바라본다)
   const queueCopy = p => ({x: p.x, y: p.y, ...(typeof p.theta === 'number' ? {theta: p.theta} : {})});
+  const samePoint = (a, b) => a && b && Math.hypot(a.x - b.x, a.y - b.y) < 1e-6;
+  // 저장 형식은 일반 점유 존이다. 서로 반대인 a2b/b2a gate 쌍으로 편집 모드를 복원한다.
+  const isPassage = zone => zone?.type === 'occupancy' && !zone.door && zone.gates?.length === 2
+    && zone.gates[0].gate_id === 'a2b' && zone.gates[1].gate_id === 'b2a'
+    && samePoint(zone.gates[0].wait, zone.gates[1].exit)
+    && samePoint(zone.gates[0].exit, zone.gates[1].wait);
   const dimensionKeys = ['x', 'y', 'width', 'height', 'rotation'];
   const nodeKeys = ['nodeX', 'nodeY', 'nodeHeading'];
   const returnKeys = ['returnX', 'returnY', 'returnHeading'];
@@ -89,12 +95,14 @@ window.zoneEditor = (() => {
   const occupancy = () => ['occupancy', 'oneway'].includes(field('type').value);
   const automatic = () => field('type').value === 'occupancy_auto';
   const autodoor = () => !pickup && field('type').value === 'autodoor';
+  const passage = () => !pickup && field('type').value === 'passage';
+  const twoPoint = () => autodoor() || passage();
   function defaultDoorNodes() {
     if (!rect) return null;
-    const c = geometry.center(rect), short = rect.width <= rect.height;
-    const d = (short ? rect.width : rect.height) / 2 + DOOR_OFFSET;
-    const a = geometry.world(short ? {x: -d, y: 0} : {x: 0, y: -d}, rect);
-    const b = geometry.world(short ? {x: d, y: 0} : {x: 0, y: d}, rect);
+    const alongWidth = passage() ? rect.width >= rect.height : rect.width <= rect.height;
+    const d = (alongWidth ? rect.width : rect.height) / 2 + DOOR_OFFSET;
+    const a = geometry.world(alongWidth ? {x: -d, y: 0} : {x: 0, y: -d}, rect);
+    const b = geometry.world(alongWidth ? {x: d, y: 0} : {x: 0, y: d}, rect);
     return {a: {x: a.x, y: a.y}, b: {x: b.x, y: b.y}};
   }
   const currentDoorNodes = () => doorTouched ? doorNodes : defaultDoorNodes();
@@ -103,8 +111,13 @@ window.zoneEditor = (() => {
     $('#zoneSpeedLabel').hidden = pickup || field('type').value !== 'slow';
     field('speedLimit').disabled = busy;
     $('#trafficGateFields').hidden = pickup || !occupancy();   // 점유 존·일방통행 통로 모두 입구·출구 node 를 편집한다
-    $('#doorFields').hidden = !autodoor();
-    if (autodoor()) {
+    $('#doorFields').hidden = !twoPoint();
+    $('#doorIdLabel').hidden = !autodoor();
+    $('#twoPointLegend').textContent = passage() ? '통로 양쪽 진입점' : '자동문 진입점';
+    $('#twoPointDescription').textContent = passage()
+      ? '통로 양쪽 진입점 A·B 입니다. 한쪽 로봇이 통과해 차체가 구역을 벗어날 때까지 반대쪽 로봇은 기다립니다. 기본값은 긴 축 양쪽 경계 밖 0.8 m 지점입니다. 두 점은 구역 밖의 빈 공간에 두세요.'
+      : '문 양쪽 진입점 A·B 입니다. 로봇은 진입점에서 문 열림을 신호하고, 열리면 통과해 반대쪽 진입점까지 갑니다. 기본값은 짧은 축 양쪽 경계 밖 0.8 m 지점입니다. 두 점은 구역 밖의 빈 공간에 두세요.';
+    if (twoPoint()) {
       const n = currentDoorNodes();
       field('doorId').disabled = busy;
       doorKeys.forEach((k, i) => {
@@ -112,7 +125,9 @@ window.zoneEditor = (() => {
         if (!doorTouched) field(k).value = n ? Number([n.a.x, n.a.y, n.b.x, n.b.y][i].toFixed(3)) : '';
       });
     }
-    if (!pickup) $('#zoneDescription').textContent = autodoor()
+    if (!pickup) $('#zoneDescription').textContent = passage()
+      ? '좁은 통로를 양방향으로 한 대씩 통과시킵니다. 진입점에서 순서를 기다리고, 반대쪽 진입점을 지나 차체가 구역을 벗어나면 다음 로봇을 보냅니다. 자동문 신호는 보내지 않습니다.'
+      : autodoor()
       ? '문 구역을 지나는 경로에 자동문 통과 단계가 들어갑니다. 한 대씩 통과하고, 진입점에서 문 열림 신호를 보냅니다. 저장하면 새 맵 버전을 로봇에 전달합니다.'
       : automatic()
       ? '구역에 로봇이 있으면 다음 로봇은 경계 밖에서 기다립니다. 대기 위치는 작업마다 자동으로 정합니다.'
@@ -180,9 +195,11 @@ window.zoneEditor = (() => {
     // 반납 node 도입 전 스테이션은 반납 지점 지정부터 시작한다.
     step = station && node && !ret ? 'return' : 'zone';
     form.reset();
-    gates = structuredClone(zone?.door ? [] : zone?.gates || []);
-    doorNodes = zone?.door ? {a: {...zone.door.node_a}, b: {...zone.door.node_b}} : null;
-    doorTouched = !!zone?.door;
+    const savedPassage = isPassage(zone);
+    gates = structuredClone(zone?.door || savedPassage ? [] : zone?.gates || []);
+    doorNodes = zone?.door ? {a: {...zone.door.node_a}, b: {...zone.door.node_b}}
+      : savedPassage ? {a: {...zone.gates[0].wait}, b: {...zone.gates[1].wait}} : null;
+    doorTouched = !!zone?.door || savedPassage;
     gates.forEach(g => {
       g.queue = g.queue || [];
       if (!g.wait) return;
@@ -192,19 +209,19 @@ window.zoneEditor = (() => {
         ahead = q;
       });
     });
-    doorQueues = {a: (zone?.door?.queue_a || []).map(queueCopy),
-                  b: (zone?.door?.queue_b || []).map(queueCopy)};
+    doorQueues = {a: (zone?.door?.queue_a || (savedPassage ? zone.gates[0].queue : []) || []).map(queueCopy),
+                  b: (zone?.door?.queue_b || (savedPassage ? zone.gates[1].queue : []) || []).map(queueCopy)};
     renderGates();
     renderDoorQueues();
     field('name').value = station?.name || zone?.name || '';
     if (zone?.speed_limit) field('speedLimit').value = zone.speed_limit;
-    field('type').value = pickup ? 'prohibit' : zone?.door ? 'autodoor'
+    field('type').value = pickup ? 'prohibit' : zone?.door ? 'autodoor' : savedPassage ? 'passage'
       : zone?.type === 'occupancy' && !gates.length ? 'occupancy_auto'
       : (zone?.type || 'prohibit');   // 일방통행(oneway)은 저장 형식이 방향 하나짜리 점유 존과 같아 불러올 때 구별하지 않는다
     field('doorId').value = zone?.door?.door_id || '';
-    if (zone?.door) {
-      field('doorAx').value = Number(zone.door.node_a.x.toFixed(3)); field('doorAy').value = Number(zone.door.node_a.y.toFixed(3));
-      field('doorBx').value = Number(zone.door.node_b.x.toFixed(3)); field('doorBy').value = Number(zone.door.node_b.y.toFixed(3));
+    if (doorNodes) {
+      field('doorAx').value = Number(doorNodes.a.x.toFixed(3)); field('doorAy').value = Number(doorNodes.a.y.toFixed(3));
+      field('doorBx').value = Number(doorNodes.b.x.toFixed(3)); field('doorBy').value = Number(doorNodes.b.y.toFixed(3));
     }
     $('#zoneTypeLabel').hidden = pickup;
     $('#pickupNodeFields').hidden = !pickup;
@@ -430,7 +447,7 @@ window.zoneEditor = (() => {
     if (busy) return true;
     const p = mouse(e);
     if (placing) { place(world(p)); return true; }
-    if (autodoor()) {
+    if (twoPoint()) {
       const hit = doorAt(p);
       if (hit) {
         const w = world(p);
@@ -576,7 +593,7 @@ window.zoneEditor = (() => {
   }
   function drawEditor() {
     if (!active || !view.image) return;
-    const color = pickup ? PICKUP_COLOR : occupancy() || automatic() || autodoor() ? '#59c8be' : field('type').value==='elevator' ? '#ab9aee' : field('type').value==='work' ? '#c9d65a' : '#f2848c';
+    const color = pickup ? PICKUP_COLOR : occupancy() || automatic() || twoPoint() ? '#59c8be' : field('type').value==='elevator' ? '#ab9aee' : field('type').value==='work' ? '#c9d65a' : '#f2848c';
     if (rect) {
       const pts=geometry.corners(rect).map(point), a=pts[0];
       ctx.save(); ctx.fillStyle=color+'45'; ctx.strokeStyle=color; ctx.lineWidth=2;
@@ -596,12 +613,12 @@ window.zoneEditor = (() => {
     if (pickup) {
       drawNode(node, color, '⇲ 픽업', step === 'node');
       drawNode(ret, RETURN_COLOR, '⇱ 반납', step === 'return');
-    } else if (autodoor()) {
+    } else if (twoPoint()) {
       const n = currentDoorNodes();
       if (n) {
         // 진입점·대기열 자리는 삼각형 표식(뾰족한 끝 = 좌표)이고 마우스로 끌어 옮긴다. A 쪽 청록, B 쪽 주황.
         const pa = point(n.a), pb = point(n.b), toB = Math.atan2(pb.y - pa.y, pb.x - pa.x);
-        for (const [side, label, ang] of [['a', '문 A', toB], ['b', '문 B', toB + Math.PI]]) {
+        for (const [side, label, ang] of [['a', passage() ? '통로 A' : '문 A', toB], ['b', passage() ? '통로 B' : '문 B', toB + Math.PI]]) {
           const q = point(n[side]), c = DOOR_COLORS[side];
           drawDoorMarker(q, ang, c, doorGesture?.side === side && doorGesture.index === null);
           text(label, q.x + 13, q.y - 13, c);
@@ -842,20 +859,37 @@ window.zoneEditor = (() => {
             data.speed_limit = Number(field('speedLimit').value);
             if (!(data.speed_limit > 0)) throw new Error('감속 구역의 최고 속도를 입력하세요.');
         }
-        if (autodoor()) {
-          data.type = 'autodoor';
-          const id = field('doorId').value.trim();
-          if (id) data.door_id = id;
-          if (doorTouched) {
-            const v = doorKeys.map(k => Number(field(k).value));
-            if (doorKeys.some(k => field(k).value === '') || v.some(n => !Number.isFinite(n)))
-              throw new Error('진입점 A·B 의 좌표를 모두 입력하세요.');
-            data.door_nodes = [{x: v[0], y: v[1]}, {x: v[2], y: v[3]}];
+        if (twoPoint()) {
+          const v = doorKeys.map(k => Number(field(k).value));
+          if (doorKeys.some(k => field(k).value === '') || v.some(n => !Number.isFinite(n)))
+            throw new Error('진입점 A·B 의 좌표를 모두 입력하세요.');
+          const [a, b] = [{x: v[0], y: v[1]}, {x: v[2], y: v[3]}];
+          if (samePoint(a, b)) throw new Error('진입점 A·B 는 서로 다른 위치여야 합니다.');
+          if (autodoor()) {
+            data.type = 'autodoor';
+            const id = field('doorId').value.trim();
+            if (id) data.door_id = id;
+            if (doorTouched) data.door_nodes = [a, b];
+            if (doorQueues.a.length || doorQueues.b.length)
+              data.door_queues = [doorQueues.a.map(queueCopy), doorQueues.b.map(queueCopy)];
+          } else {
+            // 자동문과 같은 양방향 gate 를 저장하되 door 필드는 넣지 않는다.
+            data.type = 'occupancy';
+            const queue = (side, head) => {
+              let ahead = head;
+              return doorQueues[side].map(q => {
+                const theta = typeof q.theta === 'number' ? q.theta : Math.atan2(ahead.y - q.y, ahead.x - q.x);
+                ahead = q;
+                return {x: q.x, y: q.y, theta: wrap(theta)};
+              });
+            };
+            const ab = Math.atan2(b.y - a.y, b.x - a.x), ba = Math.atan2(a.y - b.y, a.x - b.x);
+            data.gates = [
+              {gate_id: 'a2b', wait: {...a, theta: ab}, exit: {...b, theta: ab}, queue: queue('a', a)},
+              {gate_id: 'b2a', wait: {...b, theta: ba}, exit: {...a, theta: ba}, queue: queue('b', b)},
+            ];
           }
-          if (doorQueues.a.length || doorQueues.b.length)
-            data.door_queues = [doorQueues.a.map(queueCopy), doorQueues.b.map(queueCopy)];
-        }
-        if (data.type === 'occupancy') {
+        } else if (occupancy()) {
           if (!gates.length || gates.some(g => !g.wait || !g.exit)) throw new Error('입구 node와 출구 node를 지정하세요.');
           data.gates = gates.map(g => ({gate_id: g.gate_id, wait: plain(g.wait), exit: plain(g.exit),
                                         queue: queuePoses(g.queue, g.wait)}));

@@ -598,7 +598,7 @@ class MapStore:
         path = self._version_dir(map_id, v) / SOURCE_DIR / "chargers.json"
         if not path.is_file():
             return None
-        return next((c for c in read_chargers(json.loads(path.read_text())) if c.id == charger_id), None)
+        return next((c for c in read_chargers(json.loads(path.read_text(encoding="utf-8"))) if c.id == charger_id), None)
 
     def update_charger(self, map_id: str, base_version: str, charger_id: str, *, x: float, y: float,
                        theta: float, entry: Optional[str] = None, approach: Optional[tuple] = None,
@@ -649,7 +649,7 @@ class MapStore:
         path = self._version_dir(map_id, v) / SOURCE_DIR / "chargers.json"
         if not path.is_file():
             return []
-        return read_chargers(json.loads(path.read_text()))
+        return read_chargers(json.loads(path.read_text(encoding="utf-8")))
 
     def remove_chargers(self, map_id: str, base_version: str, charger_ids) -> IngestResult:
         """충전기들을 원본에서 지워 새 버전을 준비한다. 목적지 삭제 후 호출자가 활성화한다."""

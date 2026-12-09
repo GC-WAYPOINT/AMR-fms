@@ -115,6 +115,40 @@ def test_robot_waits_until_door_opens_then_passes_and_door_is_released(env):
     assert doors.released == [(DOOR, a.job_id)]
 
 
+def test_bidirectional_passage_uses_occupancy_without_door_signal(env):
+    """자동문과 같은 A↔B 노드라도 문 설정이 없으면 점유 허가만으로 통과한다."""
+    a = dict(x=6.8, y=3, theta=0)
+    b = dict(x=9.2, y=3, theta=math.pi)
+    body = dict(base_version=env['version'], name='좁은 통로', type='occupancy',
+                x=7.6, y=1, width=0.8, height=4,
+                gates=[dict(gate_id='a2b', wait=a, exit=dict(b, theta=0), queue=[]),
+                       dict(gate_id='b2a', wait=b, exit=dict(a, theta=math.pi), queue=[])])
+    result = env['client'].post(BASE + '/zones', json=body)
+    assert result.status_code == 200, result.text
+    zone = env['registry'].map_store('hq').load_annotations('f1').zones[-1]
+    assert zone.door is None and [g.gate_id for g in zone.gates] == ['a2b', 'b2a']
+    env['report']('R1', 3, 3)
+    env['report']('R2', 13, 3)
+    env['registry'].location_store('hq').create('west-passage', 'f1', 3, 3, 0)
+    env['coord'].traffic.doors = doors = FakeDoors()
+
+    first, order = dispatch(env, 'R1', 'east')
+    second, reverse = dispatch(env, 'R2', 'west-passage')
+    assert [c['gate'] for c in (first.traffic['crossings'][0], second.traffic['crossings'][0])] == ['a2b', 'b2a']
+    assert all(c['door'] is None for job in (first, second) for c in job.traffic['crossings'])
+    env['report']('R1', 6.8, 3, order, node=0)
+    assert latest(first).nodes[1].released and not latest(second).nodes[1].released
+    assert len(leases(env, 'zone')) == 1 and doors.requests == []
+    env['report']('R1', 9.2, 3, latest(first), node=1)
+    env['report']('R1', 13, 3, latest(first), node=2)
+    waiting = latest(second)
+    assert waiting.nodes[0].released
+    env['report']('R2', 9.2, 3, waiting, node=0)
+    assert latest(second).nodes[1].released
+    assert leases(env, 'zone')[0]['robot'] == 'R2'
+    assert doors.requests == [] and doors.released == []
+
+
 def test_canceled_while_waiting_releases_door_hold(env):
     add_door(env)
     doors = env['doors']

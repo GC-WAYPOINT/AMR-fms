@@ -1139,7 +1139,9 @@ function showObject(hit) {
     box.append(el('h3',station?.name||d.name||'이름 없는 구역'),el('p',({
       prohibit:'주행금지구역 (Forbidden zone)',elevator:'엘리베이터 구역 · 위치 표시용',slow:'감속 구역 · 구역 안 속도 제한',work:'작업 전용 구역 · 목적지가 안일 때만 진입',oneway:'일방통행 구역 · 표시 전용',
       occupancy:d.door?`자동문 · 문 ID ${d.door.door_id} · 한 대씩 통과`
-        :d.gates?.length?'점유 존 · 한 대씩 통과':'노드 없는 점유구역 · 한 대씩 진입',
+        :d.gates?.length===2 && d.gates[0].gate_id==='a2b' && d.gates[1].gate_id==='b2a'
+          ? '양방향 점유 통로 · 한 대씩 통과'
+          :d.gates?.length?'점유 존 · 한 대씩 통과':'노드 없는 점유구역 · 한 대씩 진입',
       pickup:'픽업스테이션 구역 · 적재 장치 위치 표시용 (주행을 막지 않음)'
     })[d.type]||d.type));
     if(station)pickupStationInfo(box,station,true);
