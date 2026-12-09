@@ -48,6 +48,7 @@ FMS 가 로봇과 작업을 고르는 규칙과, 작업이 없는 로봇을 다�
 | `min_job_charge` | 20 | 이 미만인 로봇에는 일반 작업을 배정하지 않는다 (`enabled` 일 때만) |
 | `opportunity` | false | 유휴 시간에 미리 충전 |
 | `idle_after` | 60 | 미리 충전을 시작할 유휴 시간 (초) |
+| `return_to_charger` | false | 작업을 마친 로봇은 배터리와 상관없이 충전소로 돌아가고, 충전소에 서 있을 때만 일반 작업을 받는다 (`enabled` 일 때). 충전소가 먼 로봇도 `min_job_charge` 때문에 작업을 못 받는 일이 없다 |
 | `staging` | `{enabled:false, idle_after:60}` | 유휴 로봇을 주차 지점으로 복귀 |
 
 `critical <= low < release`, `min_job_charge < release` 여야 한다.

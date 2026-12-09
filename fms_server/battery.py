@@ -34,6 +34,7 @@ DEFAULT_POLICY = {
     "critical": 10,            # 이 미만이면 알림 (%). 충전 순서도 낮은 로봇 먼저
     "release": 60,             # 도킹 min_charge: 이만큼 차야 다음 작업을 받는다 (%)
     "opportunity": False,      # 유휴 시간에 미리 충전 (빈 충전소가 있을 때)
+    "return_to_charger": False,  # 작업이 끝난 로봇은 충전소로 돌아가고, 충전소에 서 있을 때만 일반 작업을 받는다 (enabled 일 때만)
     "min_job_charge": 20,      # 이 미만인 로봇에는 일반 작업을 배정하지 않는다 (%). enabled 일 때만 적용
     "idle_after": 60,          # 기회 충전을 시작할 유휴 시간 (초)
     "staging": {"enabled": False, "idle_after": 60},   # 유휴 로봇을 parking 위치로 돌려보낸다
@@ -58,7 +59,7 @@ def _validate(policy: dict) -> dict:
             out["staging"].update(value)
         else:
             out[key] = value
-    for key in ("enabled", "opportunity"):
+    for key in ("enabled", "opportunity", "return_to_charger"):
         if not isinstance(out[key], bool):
             raise PolicyError(f"{key} 는 true/false 여야 한다")
     if not isinstance(out["staging"]["enabled"], bool):
@@ -268,11 +269,13 @@ class BatteryManager:
             charge = state.battery.charge
             prediction = self._prediction(site.site_id, robot_id, now)
             predictive = bool(prediction and prediction["predicted_soc"] < policy["min_job_charge"])
+            on_charger = charger_pool.at_spot(chargers, assignment.map_id, state.pose.x, state.pose.y) is not None
             want_charge = policy["enabled"] and not charging and (
                 charge < policy["low"]
                 or predictive
+                or (policy["return_to_charger"] and not on_charger)
                 or (policy["opportunity"] and idle >= policy["idle_after"] and charge < policy["release"]
-                    and not charger_pool.at_spot(chargers, assignment.map_id, state.pose.x, state.pose.y)))
+                    and not on_charger))
             if want_charge:
                 low = charge < policy["low"]
                 urgent = low or predictive

@@ -120,6 +120,38 @@ def test_predicted_post_job_soc_sends_robot_to_charge(env, battery):
     assert event["data"]["requested_by_job"] == task.job_id
 
 
+def test_return_to_charger_sends_idle_robot_back_even_when_full(env, battery):
+    c, registry, jobs, coord, mqtt, online = env
+    manager, now = battery
+    manager.set_policy("hq", {"enabled": True, "return_to_charger": True, "low": 25, "min_job_charge": 20})
+    online("AMR-002", battery=100.0, x=5.0, y=5.0)          # 충전소에 서 있는 로봇은 보내지 않는다
+    manager.tick()
+    assert not system_jobs(jobs, "charge")
+    online("AMR-002", battery=100.0, x=9.0, y=9.0)          # 충전소를 떠나 일을 마치고 서 있다 (배터리는 가득)
+    now[0] += 1
+    manager.tick()
+    charge = system_jobs(jobs, "charge")
+    assert [j.robot_id for j in charge] == ["AMR-002"]
+    assert charge[0].commands[0].kind == "docking" and charge[0].commands[0].target == "charger"
+    assert manager.set_policy("hq", {"enabled": True})["return_to_charger"] is False
+
+
+def test_return_to_charger_only_robots_on_charger_take_normal_jobs(env, battery):
+    from fms_server.assign import rank_candidates
+    c, registry, jobs, coord, mqtt, online = env
+    manager, _ = battery
+    policy = manager.set_policy("hq", {"enabled": True, "return_to_charger": True, "low": 25, "min_job_charge": 20})
+    online("AMR-001", battery=100.0, x=1.0, y=2.0)
+    online("AMR-002", battery=100.0, x=5.0, y=5.0)
+    task = jobs.create("hq", [{"type": "move", "target": "a1"}])
+    records = [app.state.fleet.get("AMR-001"), app.state.fleet.get("AMR-002")]
+    order, why = rank_candidates(task, records, registry, None, policy)
+    assert order == ["AMR-002"]
+    off = dict(policy, return_to_charger=False)
+    order, _ = rank_candidates(task, records, registry, None, off)
+    assert sorted(order) == ["AMR-001", "AMR-002"]
+
+
 def test_charger_group_restriction(env, battery):
     c, registry, jobs, coord, mqtt, online = env
     manager, _ = battery

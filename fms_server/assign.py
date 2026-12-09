@@ -70,9 +70,16 @@ def rank_candidates(
     goal = _goal(job)
     reason = None
     candidates = []
+    chargers = None
+    if policy and policy.get("enabled") and policy.get("return_to_charger") and job.system != "charge":
+        from fms_server import charger_pool
+        chargers = charger_pool.chargers(registry, job.site_id)
     for record in records:
         assignment = registry.assignment_for(record.robot_id)
         problem = eligible(job, record, assignment, policy)
+        if not problem and chargers is not None and record.state is not None and not charger_pool.at_spot(
+                chargers, assignment.map_id, record.state.pose.x, record.state.pose.y):
+            problem = "충전소로 복귀 중 (충전소에 서 있을 때만 일반 작업을 받는다)"
         if problem:
             reason = problem
             continue
