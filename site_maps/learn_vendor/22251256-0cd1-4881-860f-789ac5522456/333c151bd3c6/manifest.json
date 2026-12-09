@@ -1,0 +1,33 @@
+{
+  "map_uid": "22251256-0cd1-4881-860f-789ac5522456",
+  "map_id": "22251256-0cd1-4881-860f-789ac5522456",
+  "site_id": "learn_vendor",
+  "name": "textile",
+  "version": "333c151bd3c6",
+  "created_at": "2026-12-09T11:12:15.846717+00:00",
+  "source_name": "factory_textile",
+  "despeckle_iterations": 0,
+  "resolution": 0.05,
+  "origin": [
+    -10.0,
+    -10.0
+  ],
+  "size_px": [
+    4383,
+    4245
+  ],
+  "files": {
+    "fms_map.json": "0c82beeec915ee97caddd5205413f1f86c57011c7baeec40822bd0c6f07bc282",
+    "navi_gridmap.baked.png": "7c75d349fadb4efdbe4df69e4b9219b035b801d05bb679ea79b527ba23d83573",
+    "annotations.json": "b6bd5120a4e530b100d1f35e80df985e7c97586230137ab2df9e6b2c0a2f636f"
+  },
+  "stats": {
+    "total_px": 18605835,
+    "occupied_before": 320479,
+    "occupied_after": 320479,
+    "despeckled_px": 0,
+    "zone_baked_px": 0,
+    "free_px": 6801259
+  },
+  "warnings": []
+}

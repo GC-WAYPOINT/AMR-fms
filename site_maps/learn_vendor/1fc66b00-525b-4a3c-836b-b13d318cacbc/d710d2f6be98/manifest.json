@@ -1,0 +1,36 @@
+{
+  "map_uid": "1fc66b00-525b-4a3c-836b-b13d318cacbc",
+  "map_id": "1fc66b00-525b-4a3c-836b-b13d318cacbc",
+  "site_id": "learn_vendor",
+  "name": "cleanroom2",
+  "version": "d710d2f6be98",
+  "created_at": "2026-12-08T15:57:33.151414+00:00",
+  "source_name": "1fc66b00-525b-4a3c-836b-b13d318cacbc",
+  "despeckle_iterations": 0,
+  "resolution": 0.05,
+  "origin": [
+    -10.0,
+    -10.0
+  ],
+  "size_px": [
+    3919,
+    2484
+  ],
+  "files": {
+    "fms_map.json": "de0683b86f0b3249243c4fbd0561af36ae333dd7873b7e09eb70dccc3c010128",
+    "navi_gridmap.baked.png": "ecb97a414f1e84815cb80fa28ffd32928d09fb6562497f791851c5d42a1a5c52",
+    "annotations.json": "38f9c7ebd3548d3dd676d0b229aae8521a4ead783e245244430206a3d7ed263a",
+    "chargers.json": "cbdb2018ef64b73ee2975020a24a6430f33dd1576dba737d8344668dfa46f665"
+  },
+  "stats": {
+    "total_px": 9734796,
+    "occupied_before": 205542,
+    "occupied_after": 1783855,
+    "despeckled_px": 0,
+    "zone_baked_px": 1370960,
+    "free_px": 3993731
+  },
+  "warnings": [
+    "prohibit zone 47개 구움 (FREE→OCCUPIED 픽셀 1370960개)"
+  ]
+}

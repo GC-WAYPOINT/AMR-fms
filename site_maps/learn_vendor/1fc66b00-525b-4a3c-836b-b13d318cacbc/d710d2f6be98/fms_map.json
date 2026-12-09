@@ -1,0 +1,11 @@
+{
+  "name": "1fc66b00-525b-4a3c-836b-b13d318cacbc",
+  "image": "navi_gridmap.baked.png",
+  "resolution": 0.05,
+  "origin_x": -10.0,
+  "origin_y": -10.0,
+  "width_px": 3919,
+  "height_px": 2484,
+  "occupied_thresh": 64,
+  "free_thresh": 192
+}

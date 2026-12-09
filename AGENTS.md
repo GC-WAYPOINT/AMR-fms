@@ -76,7 +76,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `experiments.py`·`api/experiments.py`: 실험 시나리오 YAML 검증(줄 번호)·저장 (FR-A-18, `experiment_scenario`, [docs/experiments.md](docs/experiments.md)). `/api/v1/experiments` 는 admin 권한.
 - `assign.py`(로봇 비용 순위), `battery.py`·`charger_pool.py`(자동 충전·대기 복귀, 기본 꺼짐), `scheduler.py`(예약 실행), `api/ops.py`(현장 정지·대피). 사용법은 [docs/operations.md](docs/operations.md)·[docs/charging.md](docs/charging.md).
 - 기존 관제 UI 는 `static/` 의 순수 HTML/JS 이며 `/`에서 계속 제공한다. 신규 React 화면은 `frontend/`에서 빌드해 `/react/`로 제공한다. `tests/zone-geometry.test.js` 는 node 로 돈다.
-- 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고.
+- 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고. 맵 버전은 맵마다 최근 5개만 남는다(`FMS_MAP_KEEP_VERSIONS`, 활성 버전 항상 유지). 학습용벤더 현장 맵 3종(cleanroom2·angled·textile, 활성 버전만)은 `site_maps/` 에 있고 다른 PC 에서는 `tools/restore_site_maps.py` 로 데이터 폴더에 복사한다.
 
 ### 스레드와 락
 

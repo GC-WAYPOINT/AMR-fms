@@ -222,3 +222,31 @@ def test_vendor_cfg_still_takes_priority(store):
     files['fms_map.json'] = b'not valid JSON'
     result = store.ingest_upload('vendor', files)
     assert result.version == original.version
+
+
+# =============================================================================
+# 오래된 버전 정리
+# =============================================================================
+
+def test_old_versions_are_pruned_but_active_is_kept(store):
+    first = store.ingest_upload(MAP_ID, _vendor_files(), activate=True, name="1층").version
+    versions = [first]
+    for n in range(1, 8):
+        r = store.ingest_upload(MAP_ID, _vendor_files(), despeckle_iterations=n)
+        if r.version not in versions:
+            versions.append(r.version)
+    assert len(versions) >= 7, "despeckle 설정마다 다른 버전이 나와야 시험이 된다"
+    left = [v.version for v in store.get_map(MAP_ID).versions]
+    assert len(left) == 6                                   # 최근 5개 + 활성(가장 오래된 첫 버전)
+    assert first in left and store.active_version(MAP_ID) == first
+    assert left[-5:] == versions[-5:]
+    assert not set(versions[1:-5]) & set(left)              # 중간의 오래된 버전은 삭제
+
+
+def test_prune_keeps_everything_when_disabled(store):
+    store.ingest_upload(MAP_ID, _vendor_files(), activate=True)
+    for n in range(1, 7):
+        store.ingest_upload(MAP_ID, _vendor_files(), despeckle_iterations=n)
+    before = len(store.get_map(MAP_ID).versions)
+    assert store.prune_versions(MAP_ID, keep=0) == []
+    assert len(store.get_map(MAP_ID).versions) == before

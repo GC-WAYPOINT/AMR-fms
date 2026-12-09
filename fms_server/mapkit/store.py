@@ -36,6 +36,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import shutil
 import tempfile
 import threading
@@ -62,6 +63,9 @@ MAP_INFO_NAME = "map.json"
 LOCATIONS_EXPORT_NAME = "fms_locations.json"
 BUNDLE_DIR = "bundle"          # export zip 안의 로봇용 번들 폴더 (재업로드 때 무시)
 MAX_ZIP_BYTES = 200 * 1024 * 1024
+# 맵마다 보관할 최근 버전 수 (활성 버전은 이 수와 별개로 항상 남긴다). 편집 때마다 버전이 하나씩 늘어
+# cleanroom2 는 400개·640MB 까지 쌓였다. 0 이하면 지우지 않는다.
+KEEP_VERSIONS = int(os.environ.get("FMS_MAP_KEEP_VERSIONS", "5") or 0)
 
 # SiteRegistry는 요청마다 MapStore를 만들므로 편집/활성화 락은 인스턴스 간 공유한다.
 _EDIT_LOCK = threading.RLock()
@@ -306,6 +310,8 @@ class MapStore:
 
             if activate:
                 self.activate(map_id, version)
+            if created:
+                self.prune_versions(map_id)
 
             return IngestResult(
                 map_id=map_id,
@@ -356,6 +362,34 @@ class MapStore:
             map_id=map_id, map_uid=self.map_uid(map_id), name=self.map_name(map_id),
             active_version=active, versions=versions,
         )
+
+    def prune_versions(self, map_id: str, keep: Optional[int] = None) -> list[str]:
+        """오래된 버전 폴더를 지우고 지운 버전 목록을 돌려준다. 생성 시각 기준 최근 `keep`(기본 5)개와
+        활성 버전은 남긴다. 편집은 항상 최신(활성) 버전 기준이라 지운 버전을 쓰는 곳은 없다."""
+        keep = KEEP_VERSIONS if keep is None else keep
+        if keep <= 0:
+            return []
+        with _EDIT_LOCK:
+            map_dir = self._map_dir(map_id)
+            if not map_dir.is_dir():
+                return []
+            active = self.active_version(map_id)
+            found = []
+            for vdir in (p for p in map_dir.iterdir() if p.is_dir()):
+                created = _read_manifest(vdir / MANIFEST_NAME).get("created_at", "")
+                found.append((created, vdir.name))
+            found.sort()
+            recent = {name for _, name in found[-keep:]}
+            removed = []
+            for _, name in found:
+                if name in recent or name == active:
+                    continue
+                shutil.rmtree(map_dir / name, ignore_errors=True)
+                _MANIFESTS.pop(str(map_dir / name / MANIFEST_NAME), None)
+                removed.append(name)
+        if removed:
+            log.info("맵 %s 오래된 버전 %d개 삭제 (최근 %d개 + 활성 유지)", map_id, len(removed), keep)
+        return removed
 
     def resolve_version(self, map_id: str, version: Optional[str]) -> str:
         if version:

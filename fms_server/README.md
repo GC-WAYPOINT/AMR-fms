@@ -75,6 +75,7 @@ npm run build
 | `FMS_MQTT_REQUIRED` | `0` | MQTT 시작 오류를 예외로 올릴지 여부 |
 | `FMS_ROBOT_STALE_AFTER` | `3.0` | 로봇 상태 수신 지연 기준, 초 |
 | `FMS_DATA_ROOT` | `fms_server/maps` | 현장·맵·작업 영속 데이터 경로 |
+| `FMS_MAP_KEEP_VERSIONS` | `5` | 맵마다 보관할 최근 버전 수 (활성 버전은 항상 유지, 새 버전을 만들 때 오래된 것을 삭제, 0 이면 삭제 안 함) |
 | `FMS_PUBLIC_URL` | `http://localhost:8000` | 로봇에 알리는 맵 다운로드 URL의 기준 |
 | `FMS_ELEVATOR_SIM` | `1` | 내장 가상 승강기 사용 여부 |
 | `FMS_DOOR_SIM` | `1` | 내장 가상 자동문 사용 여부 ([자동문](../docs/autodoor.md)) |
