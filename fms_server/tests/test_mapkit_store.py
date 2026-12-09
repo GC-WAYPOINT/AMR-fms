@@ -129,6 +129,23 @@ def test_integrity_detects_tamper(store):
     assert any("navi_gridmap.baked.png" in p for p in problems)
 
 
+def test_integrity_ignores_crlf_vs_lf_in_json(store):
+    """Windows 에서 만든 맵(manifest 해시가 CRLF 기준)을 git 이 LF 로 저장해 와도 정상으로 본다."""
+    r = store.ingest_upload(MAP_ID, _vendor_files())
+    vdir = store._version_dir(MAP_ID, r.version)
+    meta = vdir / "fms_map.json"
+    lf = meta.read_bytes().replace(b"\r\n", b"\n")
+    manifest_path = vdir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    import hashlib
+    manifest["files"]["fms_map.json"] = hashlib.sha256(lf.replace(b"\n", b"\r\n")).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    meta.write_bytes(lf)
+    assert store.verify_integrity(MAP_ID, r.version) == []
+    meta.write_bytes(lf + b" ")                    # 내용이 달라지면 여전히 잡는다
+    assert any("fms_map.json" in p for p in store.verify_integrity(MAP_ID, r.version))
+
+
 def test_activate_and_resolve(store):
     files = _vendor_files()
     r1 = store.ingest_upload(MAP_ID, files, despeckle_iterations=0)

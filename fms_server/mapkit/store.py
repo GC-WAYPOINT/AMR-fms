@@ -478,9 +478,11 @@ class MapStore:
                 continue
             if name == ANNOTATIONS_NAME:
                 continue  # annotations.json 해시는 map_version 필드를 뺀 값 기준이라 파일과 다름
-            actual = _sha256_file(path)
-            if actual != expected:
-                problems.append(f"{name}: 해시 불일치")
+            if _sha256_file(path) == expected:
+                continue
+            if name.endswith(".json") and _same_ignoring_newlines(path.read_bytes(), expected):
+                continue  # Windows 에서 만든 CRLF 해시를 git 이 LF 로 바꿔 저장한 경우 (내용은 같다)
+            problems.append(f"{name}: 해시 불일치")
         return problems
 
     # -- 활성 버전 ---------------------------------------------------
@@ -753,6 +755,12 @@ class MapStore:
 # =============================================================================
 # 헬퍼
 # =============================================================================
+
+def _same_ignoring_newlines(data: bytes, expected: str) -> bool:
+    """텍스트 파일의 해시가 줄바꿈(LF/CRLF)만 다르게 계산된 것과 같은지."""
+    lf = data.replace(b"\r\n", b"\n")
+    return expected in (_sha256_bytes(lf), _sha256_bytes(lf.replace(b"\n", b"\r\n")))
+
 
 def _compute_version(file_hashes: dict[str, str]) -> str:
     joined = "\n".join(f"{name}:{file_hashes[name]}" for name in sorted(file_hashes))
