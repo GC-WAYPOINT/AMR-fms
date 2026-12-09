@@ -45,9 +45,10 @@ def path(
 ) -> list[tuple[int, int]]:
     """free 격자의 최저 비용 경로.
 
-    ``penalty_masks`` 는 ``(영역, 추가 비용)`` 목록이다. 경로가 영역에 처음
-    들어갈 때만 비용을 한 번 더한다. 예상 존 대기를 거리로 환산해도 존
-    내부 길이에 따라 중복 부과되지 않게 하기 위한 상태 확장 Dijkstra다.
+    ``penalty_masks`` 는 ``(영역, 추가 비용)`` 목록이다. 영역 밖 칸에서 영역 안 칸으로 들어가는 한 걸음에 비용을
+    한 번 더한다 (영역 안에서 움직이는 동안은 더하지 않는다). 같은 영역에 나갔다 다시 들어가면 다시 더한다 — 존을
+    두 번 지나면 대기도 두 번이다. 예전에는 "들어간 적 있는 영역" 조합을 상태로 펼친 탐색이라 벌점 존이 많으면
+    (몰림 오더 때 대기·예약이 있는 문·하차칸 10~20곳) 경로 하나에 수 초가 걸려 배정 락을 잡았다.
     """
     h, w = free.shape
     def inside(p):
@@ -56,9 +57,7 @@ def path(
         return []
     # 테두리를 막힌 칸으로 둘러 인덱스 경계 검사를 없앤다.
     W = w + 2
-    flat = np.zeros((h + 2, W), dtype=bool)
-    flat[1:-1, 1:-1] = free
-    flat = flat.ravel().tolist()
+    flat = _flat(free)
     s, g = (start[1] + 1) * W + start[0] + 1, (goal[1] + 1) * W + goal[0] + 1
     gx, gy = g % W, g // W
 
@@ -66,8 +65,67 @@ def path(
         dx, dy = abs(i % W - gx), abs(i // W - gy)
         return max(dx, dy) + (_SQRT2 - 1) * min(dx, dy)
 
-    penalties = [(np.pad(mask.astype(bool), 1).ravel(), float(value))
+    penalties = [(mask, float(value)) for mask, value in (penalty_masks or []) if value > 0]
+    if not penalties:
+        return _plain_path(flat, W, s, g, heuristic)
+    # 칸마다 덮는 영역 비트. 들어가는 걸음의 추가 비용 = 새로 켜지는 비트들의 비용 합 (조합별로 한 번 계산)
+    bits = _bits([mask for mask, _ in penalties], h, W)
+    values = [value for _, value in penalties]
+    extra_of: dict = {0: 0.0}
+
+    def extra(newly):
+        cost = extra_of.get(newly)
+        if cost is None:
+            cost = extra_of[newly] = sum(v for b, v in enumerate(values) if newly >> b & 1)
+        return cost
+
+    cost, prev = {s: 0.0}, {}
+    heap = [(heuristic(s), 0.0, s, 0)]
+    straight = (1, -1, W, -W)
+    diagonal = ((1 + W, 1, W), (1 - W, 1, -W), (-1 + W, -1, W), (-1 - W, -1, -W))
+    pop, push, inf = heapq.heappop, heapq.heappush, math.inf
+    while heap:
+        _, d, i, _ = pop(heap)
+        if d > cost[i]:
+            continue
+        if i == g:
+            cells = [i]
+            while i != s:
+                i = prev[i]
+                cells.append(i)
+            return [(c % W - 1, c // W - 1) for c in reversed(cells)]
+        here = bits[i]
+        for o in straight:
+            n = i + o
+            if flat[n]:
+                newly = bits[n] & ~here
+                nd = d + 1.0 + (extra(newly) if newly else 0.0)
+                if nd < cost.get(n, inf):
+                    cost[n], prev[n] = nd, i
+                    push(heap, (nd + heuristic(n), nd, n, 0))
+        for o, a, b in diagonal:
+            n = i + o
+            if flat[n] and flat[i + a] and flat[i + b]:
+                newly = bits[n] & ~here
+                nd = d + _SQRT2 + (extra(newly) if newly else 0.0)
+                if nd < cost.get(n, inf):
+                    cost[n], prev[n] = nd, i
+                    push(heap, (nd + heuristic(n), nd, n, 0))
+    return []
+    # 테두리를 막힌 칸으로 둘러 인덱스 경계 검사를 없앤다.
+    W = w + 2
+    flat = _flat(free)
+    s, g = (start[1] + 1) * W + start[0] + 1, (goal[1] + 1) * W + goal[0] + 1
+    gx, gy = g % W, g // W
+
+    def heuristic(i):   # 8방향 격자의 정확한 하한 (octile)
+        dx, dy = abs(i % W - gx), abs(i // W - gy)
+        return max(dx, dy) + (_SQRT2 - 1) * min(dx, dy)
+
+    penalties = [(_flat(mask.astype(bool)), float(value))
                  for mask, value in (penalty_masks or []) if value > 0]
+    if not penalties:
+        return _plain_path(flat, W, s, g, heuristic)
 
     def bits_at(index):
         bits = 0
@@ -105,4 +163,79 @@ def path(
             if nd < cost.get(next_state, math.inf):
                 cost[next_state], prev[next_state] = nd, state
                 heapq.heappush(heap, (nd + heuristic(n), nd, n, next_state[1]))
+    return []
+
+
+_FLAT_CACHE: dict = {}
+
+
+def _flat(grid: np.ndarray) -> list:
+    """테두리 한 칸을 막고 1차원 list 로 편 격자. 같은 배열 객체면 다시 만들지 않는다.
+
+    planner 는 거친 격자·벌점 영역을 캐시해 같은 배열을 계속 넘기고, 넘긴 배열을 고치지 않는다 (고칠 때는 copy).
+    캐시가 배열을 붙잡고 있어 id 가 다른 배열에 재사용되지 않는다."""
+    hit = _FLAT_CACHE.get(id(grid))
+    if hit is not None and hit[0] is grid:
+        return hit[1]
+    padded = np.zeros((grid.shape[0] + 2, grid.shape[1] + 2), dtype=bool)
+    padded[1:-1, 1:-1] = grid
+    flat = padded.ravel().tolist()
+    if len(_FLAT_CACHE) >= 16:
+        _FLAT_CACHE.clear()
+    _FLAT_CACHE[id(grid)] = (grid, flat)
+    return flat
+
+
+_BITS_CACHE: dict = {}
+
+
+def _bits(masks, h, W) -> list:
+    """칸마다 덮는 영역 비트 (1차원, 테두리 포함). 같은 영역 배열 묶음이면 다시 만들지 않는다 (planner 가 존별로 캐시)."""
+    key = tuple(id(m) for m in masks)
+    hit = _BITS_CACHE.get(key)
+    if hit is not None and all(a is b for a, b in zip(hit[0], masks)):
+        return hit[1]
+    bits = np.zeros((h + 2, W), dtype=np.int64) if len(masks) <= 62 else np.zeros((h + 2, W), dtype=object)
+    for bit, mask in enumerate(masks):
+        padded = np.zeros((h + 2, W), dtype=bool)
+        padded[1:-1, 1:-1] = mask
+        bits[padded] |= 1 << bit
+    flat = bits.ravel().tolist()
+    if len(_BITS_CACHE) >= 32:
+        _BITS_CACHE.clear()
+    _BITS_CACHE[key] = (list(masks), flat)
+    return flat
+
+
+def _plain_path(flat, W, s, g, heuristic):
+    """벌점 영역이 없을 때의 A* (path 와 같은 힙 순서·비용이라 결과가 같다. 존 진입 비트 계산만 뺐다)."""
+    cost, prev = {s: 0.0}, {}
+    heap = [(heuristic(s), 0.0, s, 0)]
+    straight = (1, -1, W, -W)
+    diagonal = ((1 + W, 1, W), (1 - W, 1, -W), (-1 + W, -1, W), (-1 - W, -1, -W))
+    pop, push, inf = heapq.heappop, heapq.heappush, math.inf
+    while heap:
+        _, d, i, _ = pop(heap)
+        if d > cost[i]:
+            continue
+        if i == g:
+            cells = [i]
+            while i != s:
+                i = prev[i]
+                cells.append(i)
+            return [(c % W - 1, c // W - 1) for c in reversed(cells)]
+        for o in straight:
+            n = i + o
+            if flat[n]:
+                nd = d + 1.0
+                if nd < cost.get(n, inf):
+                    cost[n], prev[n] = nd, i
+                    push(heap, (nd + heuristic(n), nd, n, 0))
+        for o, a, b in diagonal:
+            n = i + o
+            if flat[n] and flat[i + a] and flat[i + b]:
+                nd = d + _SQRT2
+                if nd < cost.get(n, inf):
+                    cost[n], prev[n] = nd, i
+                    push(heap, (nd + heuristic(n), nd, n, 0))
     return []

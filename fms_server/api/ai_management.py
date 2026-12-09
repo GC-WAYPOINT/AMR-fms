@@ -132,7 +132,8 @@ def predict_battery(body: PredictIn, request: Request):
 def congestion_heatmap(site: str, map_id: str, request: Request):
     coord = request.app.state.job_coordinator
     try:
-        request.app.state.sites.map_store(site).get_map(map_id)
+        if not request.app.state.sites.map_store(site).has_map(map_id):
+            raise LookupError(f"맵 {map_id} 없음")
     except Exception as exc:
         raise HTTPException(404, str(exc)) from None
     with coord.lock:

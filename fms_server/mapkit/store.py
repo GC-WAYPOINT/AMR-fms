@@ -319,6 +319,15 @@ class MapStore:
 
     # -- 조회 --------------------------------------------------------
 
+    def map_ids(self) -> list[str]:
+        """맵 id 목록 (버전 파일을 읽지 않는다). 배정 루프처럼 자주 부르는 곳은 list_maps 대신 이것을 쓴다."""
+        if not self.root.is_dir():
+            return []
+        return sorted(p.name for p in self.root.iterdir() if p.is_dir())
+
+    def has_map(self, map_id: str) -> bool:
+        return self._map_dir(map_id).is_dir()
+
     def list_maps(self) -> list[MapSummary]:
         if not self.root.is_dir():
             return []
@@ -334,7 +343,7 @@ class MapStore:
         active = self.active_version(map_id)
         versions: list[VersionInfo] = []
         for vdir in sorted(p for p in map_dir.iterdir() if p.is_dir()):
-            manifest = _read_json(vdir / MANIFEST_NAME) or {}
+            manifest = _read_manifest(vdir / MANIFEST_NAME)
             versions.append(
                 VersionInfo(
                     version=vdir.name,
@@ -688,8 +697,23 @@ class MapStore:
         return MapAnnotations.model_validate_json(raw)
 
     def load_map_model(self, map_id: str, version: Optional[str] = None) -> MapModel:
+        """버전 폴더는 한 번 만들면 안 바뀌므로 같은 파일(수정 시각)이면 같은 객체를 돌려준다. 호출마다 새로 읽으면
+        MapModel 을 키로 캐시하는 쪽(route.path_distances 의 거친 격자)이 매번 다시 계산해 배정 루프가 느려졌다.
+        돌려받은 모델은 읽기 전용으로 쓴다."""
         v = self.resolve_version(map_id, version)
-        return MapModel.load(self._version_dir(map_id, v) / FMS_MAP_NAME)
+        path = self._version_dir(map_id, v) / FMS_MAP_NAME
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return MapModel.load(path)
+        hit = _MODELS.get(str(path))
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+        model = MapModel.load(path)
+        if len(_MODELS) >= 6:
+            _MODELS.clear()
+        _MODELS[str(path)] = (stamp, model)
+        return model
 
 
 # =============================================================================
@@ -738,6 +762,26 @@ def _rename_map_meta(data: bytes, name: str) -> bytes:
     except (ValueError, TypeError):
         return data  # grid_cfg.grid 가 우선인 벤더 맵에 섞인 파일은 그대로 둔다
     return (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+_MANIFESTS: dict[str, tuple[int, dict]] = {}
+_MODELS: dict[str, tuple[int, MapModel]] = {}
+
+
+def _read_manifest(path: Path) -> dict:
+    """버전 manifest (파일 수정 시각이 같으면 캐시). 맵을 편집할 때마다 버전이 하나씩 늘어 cleanroom2 는 400개 가까이
+    된다. get_map 이 매번 전부 읽느라 배정 루프(대기 작업마다 맵 목록 확인)와 교통 조회가 초 단위로 밀렸다."""
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    key = str(path)
+    hit = _MANIFESTS.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    data = _read_json(path) or {}
+    _MANIFESTS[key] = (stamp, data)
+    return data
 
 
 def _read_json(path: Path) -> Optional[dict]:

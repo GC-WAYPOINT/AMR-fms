@@ -284,6 +284,33 @@ def test_job_store_coalesces_writes_when_persist_delay_is_set(tmp_path, monkeypa
     assert job.job_id in _json.loads(path.read_text())["jobs"]
 
 
+def test_jobs_json_writer_reloads_and_refreshes_finished_jobs(tmp_path, monkeypatch):
+    """jobs.json 은 끝난 작업 조각을 캐시해 쓴다. 다시 읽으면 같고, 끝난 작업을 고쳐 저장하면 파일도 바뀐다."""
+    import json as _json
+    from fms_server.task import JobStatus, JobStore
+    monkeypatch.setenv("FMS_JOBS_PERSIST_DELAY", "30")
+    (tmp_path / "sites" / "hq").mkdir(parents=True)
+    store = JobStore(tmp_path)
+    done = store.create("hq", [dict(type="move", target="A")], None)
+    live = store.create("hq", [dict(type="move", target="B")], None)
+    done.status = JobStatus.SUCCESS
+    store.save(done)
+    store.flush()
+    path = tmp_path / "sites" / "hq" / "jobs.json"
+    data = _json.loads(path.read_text())
+    assert data["seq"] == 2 and set(data["jobs"]) == {done.job_id, live.job_id}
+    assert data["jobs"][done.job_id]["status"] == "success"
+    reloaded = JobStore(tmp_path)
+    assert reloaded.get(done.job_id).status == JobStatus.SUCCESS and reloaded.get(live.job_id).status == JobStatus.PENDING
+    done.error = "나중에 고친 값"             # 끝난 작업도 save 하면 다시 직렬화된다
+    store.save(done)
+    store.flush()
+    assert _json.loads(path.read_text())["jobs"][done.job_id]["error"] == "나중에 고친 값"
+    store.delete(done.job_id)
+    store.flush()
+    assert done.job_id not in _json.loads(path.read_text())["jobs"]
+
+
 def test_order_by_wait_defers_jobs_heading_into_predicted_congestion(env, monkeypatch):
     # 오더 분산 (FR-S-15): 예상 대기만큼 늦게 게시된 것으로 보고 줄을 다시 세운다. 우선순위가 먼저, 미루기는 상한까지
     import time

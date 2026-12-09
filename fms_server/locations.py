@@ -119,6 +119,9 @@ class NamedLocation:
         )
 
 
+_LOCATION_CACHE: dict = {}
+
+
 class LocationStore:
     """
     site 하나의 named location 을 `locations.json` 에 보관한다. 스레드 안전.
@@ -132,6 +135,22 @@ class LocationStore:
         self._lock = _LOCATIONS_LOCK
 
     # -- 영속화 --------------------------------------------------------
+
+    def _load_cached(self) -> dict[str, NamedLocation]:
+        """읽기 전용 조회용: 파일이 안 바뀌었으면(수정 시각·크기) 다시 파싱하지 않는다. 배정 루프가 묶음 칸마다 get 을
+        불러 호출마다 파일을 파싱하느라 시간을 썼다. 돌려받은 객체는 고치지 않는다 (쓰는 쪽은 _load 로 새로 읽는다)."""
+        try:
+            st = self._path.stat()
+        except OSError:
+            return {}
+        stamp = (st.st_mtime_ns, st.st_size)
+        key = str(self._path)
+        hit = _LOCATION_CACHE.get(key)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+        data = self._load()
+        _LOCATION_CACHE[key] = (stamp, data)
+        return data
 
     def _load(self) -> dict[str, NamedLocation]:
         if not self._path.is_file():
@@ -162,9 +181,11 @@ class LocationStore:
 
     def _require_map(self, map_id: str) -> None:
         try:
-            self._maps.get_map(map_id)
+            exists = self._maps.has_map(map_id)
         except MapStoreError:
-            raise LocationError(f"맵 {map_id!r} 가 이 site 에 없다 — 먼저 업로드해라") from None
+            exists = False
+        if not exists:
+            raise LocationError(f"맵 {map_id!r} 가 이 site 에 없다 — 먼저 업로드해라")
 
     def _pose_warnings(self, map_id: str, x: float, y: float) -> list[str]:
         """좌표가 맵 안이고 주행 가능 셀인지. 치명적이지 않으니 경고로만."""
@@ -190,11 +211,11 @@ class LocationStore:
 
     def list(self) -> list[NamedLocation]:
         with self._lock:
-            return sorted(self._load().values(), key=lambda loc: loc.name)
+            return sorted(self._load_cached().values(), key=lambda loc: loc.name)
 
     def get(self, name: str) -> NamedLocation:
         with self._lock:
-            loc = self._load().get(name)
+            loc = self._load_cached().get(name)
         if loc is None:
             raise LocationNotFound(f"location {name!r} 없음")
         return loc
@@ -202,7 +223,7 @@ class LocationStore:
     def by_zone(self, zone_id: str) -> list[NamedLocation]:
         """pickup zone 에 연결된 node 목록. 정상이면 픽업·반납 각 1개다 (이상 상태 확인용으로 목록 반환)."""
         with self._lock:
-            return [loc for loc in self._load().values() if loc.zone_id == zone_id]
+            return [loc for loc in self._load_cached().values() if loc.zone_id == zone_id]
 
     def resolve_pose(self, name: str) -> tuple[str, Pose]:
         """이름 -> (map_id, Pose). allocator 가 목적지 지정에 쓴다."""

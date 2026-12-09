@@ -48,7 +48,8 @@ class TrafficSettings(BaseModel):
 
 def coordinator(request, site_id, map_id):
     try:
-        request.app.state.sites.map_store(site_id).get_map(map_id)
+        if not request.app.state.sites.map_store(site_id).has_map(map_id):
+            raise MapStoreError(f'맵 {map_id} 없음')
     except (SiteError, MapStoreError) as exc:
         raise HTTPException(404, str(exc)) from None
     return request.app.state.job_coordinator
@@ -121,10 +122,10 @@ def get_reservations_by_map(request: Request, map_id: Optional[str] = None, map_
     if map_uid and not map_id:
         for site in sites.list_sites():
             store = sites.map_store(site.site_id)
-            for m in store.list_maps():
+            for candidate in store.map_ids():
                 try:
-                    if store.map_uid(m.map_id) == map_uid:
-                        map_id = m.map_id
+                    if store.map_uid(candidate) == map_uid:
+                        map_id = candidate
                         break
                 except Exception:
                     continue
@@ -133,7 +134,7 @@ def get_reservations_by_map(request: Request, map_id: Optional[str] = None, map_
         if not map_id:
             raise HTTPException(404, '맵을 찾을 수 없습니다.')
     candidates = [site.site_id for site in sites.list_sites()
-                  if any(m.map_id == map_id for m in sites.map_store(site.site_id).list_maps())]
+                  if sites.map_store(site.site_id).has_map(map_id)]
     if not candidates:
         raise HTTPException(404, '맵을 찾을 수 없습니다.')
     if len(candidates) != 1:

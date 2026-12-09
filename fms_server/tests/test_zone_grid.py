@@ -65,3 +65,14 @@ def test_no_corner_cutting():
     """대각선은 양 옆 칸이 모두 열려 있어야 한다."""
     free = np.array([[1, 0], [0, 1]], dtype=bool)
     assert zone_grid.path(free, (0, 0), (1, 1)) == []
+
+
+def test_plain_path_matches_penalty_search():
+    """벌점 영역이 없을 때의 빠른 A* 는 벌점 상태 탐색(벌점 0)과 같은 경로를 낸다 (같은 힙 순서)."""
+    rng = np.random.default_rng(7)
+    empty_penalty = [(np.zeros((30, 40), dtype=bool), 1.0)]   # 아무 칸도 안 덮는 벌점 = 상태 탐색 경로
+    for _ in range(40):
+        free = rng.random((30, 40)) > 0.3
+        free[0, 0] = free[29, 39] = True
+        assert zone_grid.path(free, (0, 0), (39, 29)) == \
+            zone_grid.path(free, (0, 0), (39, 29), penalty_masks=empty_penalty)

@@ -69,6 +69,7 @@ DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에
 DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
 DETOUR_CANDIDATES = 8             # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수 (cleanroom2: 가까운 4곳이 모두 문 너머 동쪽 방이라 서쪽 주차에 못 닿았다)
 ORDER_DEFER_MAX_S = 300.0     # 오더 분산: 혼잡 예측으로 작업을 미루는 최대 시간 (초)
+_PROFILE_ALLOC = bool(os.environ.get("FMS_PROFILE_ALLOC"))   # 진단: 느린 배정 주기의 cProfile 을 로그로
 SLOW_TICK_S = 2.0             # 배정 한 주기가 이보다 오래 걸리면 구간별 시간을 경고로 남긴다
 ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
@@ -394,6 +395,8 @@ class Job:
 class JobStore:
     def __init__(self, data_root: Path | str) -> None:
         self._lock = threading.RLock()
+        self._write_lock = threading.Lock()     # jobs.json 쓰기끼리만 직렬화 (저장소 락과 별개)
+        self._frozen: dict[str, str] = {}       # 끝난 작업의 직렬화 조각 (save 가 지운다)
         self._persist_delay = float(os.environ.get("FMS_JOBS_PERSIST_DELAY", "0") or 0)
         self._dirty: set[str] = set()
         self._flush_timer: threading.Timer | None = None
@@ -455,23 +458,38 @@ class JobStore:
                 self._flush_timer.cancel()
                 self._flush_timer = None
             sites, self._dirty = self._dirty, set()
-            for site_id in sorted(sites):
-                self._write_site(site_id)
+        for site_id in sorted(sites):
+            self._write_site(site_id)
 
     def _write_site(self, site_id: str) -> None:
+        """jobs.json 을 쓴다. 락 안에서는 바뀐 작업만 직렬화하고(끝난 작업은 조각을 캐시해 둔다), 파일 쓰기는 락 밖에서 한다.
+
+        예전에는 락을 쥔 채 작업 수천 건을 들여쓰기 JSON 으로 통째로 만들어 0.5 초마다 수백 ms 씩 저장소 락을 막았다
+        (배정 루프가 JobStore.get 에서 시간의 15% 를 기다렸다). 조각은 압축 JSON 이다 (읽는 쪽은 json.load)."""
         path = self._jobs_path(site_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        jobs = {j.job_id: j.to_dict() for j in self._jobs.values() if j.site_id == site_id}
-        payload = {"seq": self._seq.get(site_id, 0), "jobs": jobs}
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        temporary.replace(path)
+        with self._lock:
+            parts = []
+            for job in self._jobs.values():
+                if job.site_id != site_id:
+                    continue
+                fragment = self._frozen.get(job.job_id)
+                if fragment is None:
+                    fragment = json.dumps(job.to_dict(), ensure_ascii=False, separators=(",", ":"))
+                    if job.status.terminal:
+                        self._frozen[job.job_id] = fragment
+                parts.append(f"{json.dumps(job.job_id, ensure_ascii=False)}:{fragment}")
+            seq = self._seq.get(site_id, 0)
+        text = f'{{"seq":{seq},"jobs":{{{",".join(parts)}}}}}\n'
+        with self._write_lock:
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(text, encoding="utf-8")
+            temporary.replace(path)
 
     def save(self, job: Job) -> None:
         with self._lock:
             self._jobs[job.job_id] = job
+            self._frozen.pop(job.job_id, None)
             self._persist_site(job.site_id)
 
     # -- CRUD ----------------------------------------------------------
@@ -611,6 +629,12 @@ class JobStore:
             jobs = [j for j in jobs if j.site_id == site_id]
         return sorted(jobs, key=lambda j: j.job_id)
 
+    def in_progress(self, site_id: str) -> list[Job]:
+        """수행 중(배정·작업·취소 중)인 작업. 정렬하지 않는다 (list 는 작업 수천 건을 정렬한다)."""
+        busy = (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
+        with self._lock:
+            return [j for j in self._jobs.values() if j.site_id == site_id and j.status in busy]
+
     def jobs_for_robot(self, robot_id: str, *, status: Optional[JobStatus] = None) -> list[Job]:
         with self._lock:
             jobs = [j for j in self._jobs.values() if j.robot_id == robot_id]
@@ -629,6 +653,7 @@ class JobStore:
             if waiting:
                 raise JobError(f"job {job_id} 를 선행으로 기다리는 작업이 있다: {', '.join(waiting)}")
             del self._jobs[job_id]
+            self._frozen.pop(job_id, None)
             self._persist_site(job.site_id)
         log.info("job 삭제: %s", job_id)
 
@@ -970,6 +995,7 @@ class JobCoordinator:
         from fms_server.route_cost import V_AVG_MPS
         locations = self._registry.location_store(job.site_id)
         limit = int(self._allocation(job.site_id)[1].get("default_max_inbound") or 0)
+        inbound_counts = self._inbound_counts(job.site_id, job.job_id)
         changed = False
         for index, name in sorted(job.target_groups.items(), key=lambda item: int(item[0])):
             i = int(index)
@@ -989,7 +1015,7 @@ class JobCoordinator:
                     continue
                 work = (LocationType.STATION.value, LocationType.STORAGE.value, LocationType.BUFFER.value)
                 cap = loc.max_inbound or (limit if loc.type in work else 0)
-                inbound = self._inbound(job.site_id, member, job.job_id)
+                inbound = inbound_counts.get(member, 0)
                 if cap > 0 and inbound >= cap:
                     continue
                 try:
@@ -1870,6 +1896,41 @@ class JobCoordinator:
         return self.battery.policy(site_id) if self.battery is not None else None
 
     def allocate_pending(self, now: Optional[float] = None):
+        if _PROFILE_ALLOC:
+            # 진단: 이 스레드만 10 ms 마다 스택을 찍어 느린 주기에서 시간이 어디 쓰였는지 남긴다 (cProfile 은 다른 스레드도 센다)
+            import collections
+            import sys
+            import threading as _threading
+            target = _threading.get_ident()
+            samples: collections.Counter = collections.Counter()
+            done = _threading.Event()
+
+            def sample():
+                while not done.wait(0.01):
+                    frame = sys._current_frames().get(target)
+                    names = []
+                    while frame is not None:
+                        code = frame.f_code
+                        if "fms_server" in code.co_filename or "common" in code.co_filename:
+                            names.append(f"{code.co_filename.rsplit('/', 1)[-1]}:{code.co_name}")
+                        frame = frame.f_back
+                    samples[" < ".join(names[:7])] += 1
+
+            sampler = _threading.Thread(target=sample, daemon=True)
+            started = time.monotonic()
+            sampler.start()
+            try:
+                return self._allocate_pending(now)
+            finally:
+                done.set()
+                sampler.join()
+                if time.monotonic() - started > SLOW_TICK_S:
+                    total = sum(samples.values()) or 1
+                    log.warning("배정 주기 표본 %d개:\n%s", total, "\n".join(
+                        f"  {n * 100 // total:3d}% {stack}" for stack, n in samples.most_common(12)))
+        return self._allocate_pending(now)
+
+    def _allocate_pending(self, now: Optional[float] = None):
         """게시판 배정 한 주기. 배정·사전 배정은 락 안에서, OPT 풀이(CP-SAT, 최대 opt_limit_sec)는 락 밖에서 한다.
 
         풀이 동안 API·State 처리가 락을 기다리지 않게 하려는 것이다. 풀이 결과는 다시 락을 잡고 그때 상태로 반영한다
@@ -2503,9 +2564,19 @@ class JobCoordinator:
         """target 으로 가는(명령에 target 이 있는) 진행 중 작업 수."""
         if not target:
             return 0
-        return sum(1 for j in self._store.list(site_id)
-                   if j.job_id != exclude and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
-                   and any(getattr(c, "target", None) == target for c in j.commands))
+        return sum(1 for j in self._store.in_progress(site_id)
+                   if j.job_id != exclude and any(getattr(c, "target", None) == target for c in j.commands))
+
+    def _inbound_counts(self, site_id: str, exclude: str) -> dict:
+        """target -> 그 target 으로 가는 진행 중 작업 수 (한 번에). 묶음 칸 여럿을 비교할 때 칸마다 훑지 않으려는 것이다."""
+        counts: dict = {}
+        for j in self._store.in_progress(site_id):
+            if j.job_id == exclude:
+                continue
+            for target in {getattr(c, "target", None) for c in j.commands}:
+                if target:
+                    counts[target] = counts.get(target, 0) + 1
+        return counts
 
     def _inbound_full(self, job: Job, limit: int) -> Optional[str]:
         """작업이 가는 location 중 진행 중 작업이 상한 이상인 곳이 있으면 이유 (설계서 FR-S-04 후보 제외 · FR-S-24).
@@ -2548,7 +2619,7 @@ class JobCoordinator:
         """현장 맵들의 활성 버전. 바뀌면(구역 편집 등) 경로 실패 대기를 풀고 바로 다시 시도한다."""
         try:
             store = self._registry.map_store(site_id)
-            return tuple(sorted((m.map_id, store.active_version(m.map_id)) for m in store.list_maps()))
+            return tuple((map_id, store.active_version(map_id)) for map_id in store.map_ids())
         except Exception:
             return None
 
