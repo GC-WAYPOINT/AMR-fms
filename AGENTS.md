@@ -2,7 +2,7 @@
 
 This file provides guidance to Codex (claude.ai/code) when working with code in this repository.
 
-이 리포에서 일하는 AI 코딩 에이전트용 안내.
+이 리포에서 일하는 AI 코딩 에이전트용 안내. 기준일 2026-12-09 (`v0.9.1` 이후). 프로젝트 목적과 앞으로의 방향은 [docs/direction.md](docs/direction.md), 실험·시험 절차는 [test-guide](../AMR-simulator/docs/test-guide.md).
 
 ## 개요
 
@@ -15,6 +15,8 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - push, 태그, GitHub 리포 설정 변경은 사용자 확인 후에 한다.
 - 기능을 바꾸면 `fms_server/README.md`(사용법·API)와 `docs/` 해당 문서도 같이 고친다. 기능 설명은 한 문서에만 두고 나머지는 링크로 연결한다.
 - `CLAUDE.md` 와 `AGENTS.md` 는 머리말만 다른 사본이다. 한쪽을 고치면 다른 쪽도 같이 고친다.
+- 끝난 계획·임시 메모 md 는 리포에 두지 않고 지운다 (계획은 `docs/roadmap*.md`, 제약은 `docs/known-issues.md` 한 곳). 임시 파일은 스크래치 폴더에 둔다.
+- 팀장 로컬 작업은 `main` 에서 하고, 사용자가 지시하기 전에는 push·태그 하지 않는다. 시험 재시작·브라우저 시험은 사용자가 지시할 때만 한다.
 - 단일 프로세스·worker 1개 전제다 (파일 저장소 + 프로세스 내부 락).
 - FMS 는 로봇을 시뮬레이션하지 않는다. 로봇에 대해 아는 것은 MQTT 로 받은 State/Connection(`fleet.py`)뿐이고, 로봇별 경로계획은 로봇이 한다.
 
@@ -23,7 +25,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - `origin` = `GC-WAYPOINT/AMR-fms` (public). 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다.
 - 구성원별 브랜치 `dev/<이름>` (minjun·minseok·sihyun·taehyun·daehwan)에서 구현하고 push 만 한다 (PR 을 올리지 않는다). 팀장(DaeHwanZZang)이 각 브랜치를 리뷰해 `main` 에 직접 병합하고 태그를 붙인다.
 - 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
-- **매일 23시 병합 (PR 없음, 2026-12-04~)**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 `dev/<이름>` 에 push 하고 이슈에 작업 요약·상태·시험 결과를 댓글로 남긴다. PR 은 올리지 않는다. 23시에 팀장이 각 브랜치를 리뷰해 `main` 에 직접 병합한다. push 된 것은 병합 대상이므로 덜 된 작업은 push 하지 않는다. 충돌 나는 브랜치는 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
+- 매일 23시 병합 (PR 없음): 작업 시작 때 `git fetch origin && git merge origin/main`, 22시까지 `dev/<이름>` 에 push 하고 이슈에 요약·시험 결과를 댓글로 남긴다. 덜 된 작업은 push 하지 않는다. 충돌 나는 브랜치는 보류, 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고 점검일 전날 병합 뒤 팀장이 `main` 에 붙인다 (두 리포 같은 번호 `v0.x.y`).
 - 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`, task 를 끝낸 커밋은 `Closes #번호` (main 에 병합되면 이슈가 닫힌다). push 전에 pytest 전체 통과.
 - 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 신규 화면은 `frontend/` React, 기존 `static/` 화면 유지)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
@@ -32,7 +34,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11+
 .venv/bin/uvicorn fms_server.main:app --host 127.0.0.1 --port 8000   # UI: / , API 문서: /docs , 상태: /health
-.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (486개, 최근 약 23분)
+.venv/bin/python -m pytest fms_server/tests/ -q                      # 전체 (약 24분, 백그라운드로 돌리고 기다리지 않는다)
 .venv/bin/python -m pytest fms_server/tests/test_task.py -q          # 파일 하나
 .venv/bin/python -m pytest fms_server/tests/test_task.py::test_이름 -q   # 테스트 하나 (-k 패턴도 가능)
 node --test fms_server/tests/zone-geometry.test.js                   # JS 기하 테스트
@@ -96,17 +98,18 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `assigned` 는 로봇 수신 확인 전에도 예약을 유지한다. 수신 여부가 불명확한 작업은 자동 재게시하지 않는다 (중복 실행 방지). 예외: 연결 끊김(OFFLINE·LWT)·오류(ERROR·FATAL)로 실패한 작업은 복제해 재배정하고, 원래 로봇은 옛 오더 취소 확인 전까지 배정에서 뺀다 ([장애 재배정](docs/operations.md#장애-재배정)). STALE 은 복제하지 않는다. 교통 예약도 TTL 로 풀지 않고 새 State 의 증거(노드 통과·차체 이탈·정지)로만 푼다.
 - API 오류 규약: 도메인 예외 `*NotFound` -> 404, `*Error` -> 422, 버전·상태 충돌 -> 409.
 
-### 로드맵 (FR-A-07 / FR-A-08 일부 / FR-S-05)
+### 로드맵·시공간 예약 (FR-A-07/08, FR-S-05~07)
 
-- 생성/저장/경로 계산은 `api/roadmaps.py`, 골격화는 `mapkit/roadmap.py`, sqlite는 `roadmaps.py`, A*는 `planner.py`다.
-- #32는 생성 초안, 저장 API·저장 전 검사(`/validate`)·수동 편집 화면(React `/admin/roadmap`)은 #33이다. API와 작업 경로 탐색은 주입받은 공용 `AppDb`를 사용하고 스키마 원본은 `sql/Data.sql` 하나다.
-- API 계약과 실제 로봇 시험은 [docs/roadmap-planning.md](docs/roadmap-planning.md). 생성은 초안이며 명시적으로 저장한다.
-- 기본 점유 존은 유지한다. `/plan`은 조회만 하고, `use_for_jobs`를 명시적으로 켠 맵은 `roadmap_jobs.py`에서 기존 Order·점유 존 허가로 연결한다. 시간창 예약은 FR-S-06/07 범위다.
-- 작업 배정의 활성화 확인은 `RoadmapStore.is_enabled_for_jobs()`로 메타데이터만 조회한다. 비활성/메타데이터 없음이면 전체 그래프·격자를 읽지 않는다. 서버는 공유 AppDb를 주입하며 미주입/경로 불일치의 독립 연결은 시험·CLI용이다.
+- 로드맵: `api/roadmaps.py`(API), `mapkit/roadmap.py`(골격화), `roadmaps.py`(sqlite), `planner.py`(A*), `roadmap_jobs.py`(작업 경로 연결). 생성은 초안이고 명시 저장한다. 기본은 점유 존이며 `use_for_jobs` 를 켠 맵만 로드맵을 쓴다 (`RoadmapStore.is_enabled_for_jobs()` 는 메타데이터만 조회). 계약은 [docs/roadmap-planning.md](docs/roadmap-planning.md).
+- 예약: `reservations.py`(시간표), `reservation_strategy.py`(사용권·복원·스냅샷). 기본 ZONE 을 유지하고 RESERVATION 은 다음 N노드 연속 허가를 진행 보고로 확장한다. 허가는 줄이지 않고 시간 만료로 풀지 않는다. 미해제 사용권이 있으면 맵·로봇 배정 편집과 작업 삭제를 막는다. 설정·API 는 [docs/spatiotemporal-reservations.md](docs/spatiotemporal-reservations.md).
 
-### 시공간 예약·연속 통행권 (FR-S-06/07)
+### AI 경로·문 선택 (route_policy)
 
-- `reservations.py`는 메모리 시간표·원자적 예약 계산, `reservation_strategy.py`는 실제 사용권·복원·스냅샷을 담당한다. 설정과 API는 [docs/spatiotemporal-reservations.md](docs/spatiotemporal-reservations.md).
-- 기본 ZONE을 유지한다. RESERVATION은 기본 다음 3노드(lookahead_nodes 1~5)의 연속 허가를 진행 보고로 확장한다. 변경 때만 order_update_id를 1 증가시키고 발행하며 기존 허가는 축소하지 않는다. 시간 만료로 사용권을 해제하지 않는다. #59 지연 재계산은 늦은 로봇의 뒤 시간창만 미루고 통행권 경계는 바꾸지 않는다.
-- 자원별 진입·이탈 오더 순번과 허가·보유·해제 경계를 저장한다. 통로 전체와 양끝 연결선은 함께 확보하고, 유효한 새 State와 차체 이탈을 확인한 자원만 해제한다. 복원은 #57 전체 경로 스냅샷도 지원하며 새 보고 전에는 허가를 확장하지 않는다.
-- 예약 경계는 경유점 축소로 없애지 않는다. 미해제 사용권이 있으면 맵/로봇 배정 편집·작업 삭제를 차단한다. 새 State의 같은 맵·정지 증거와 기존 작업 스냅샷을 사용한다.
+- 정책 `distance` / `rule` / `ai`. `ai` 는 존 예측 대기(`ai/`, 모델 `models/congestion/*`, 활성 모델 `models/active.json`)를 경로 비용과 오더 순서에 쓰되, 존에 대기·예약·점유가 있을 때만 AI 값을 쓰고 나머지는 규칙값이다. 설명은 [docs/ai.md](docs/ai.md), 평가 절차는 [test-guide](../AMR-simulator/docs/test-guide.md).
+
+### 성능 규칙 (배정 루프)
+
+- 배정 루프(`allocator.py`)가 `JobCoordinator.lock` 을 오래 쥐면 MQTT State 처리·대시보드가 같이 밀려 존 허가가 늦어지고 처리량이 2~3배 떨어진다 (2026-12-09 원인). 락 안에서 A*·파일 읽기·큰 JSON 직렬화를 하지 않는다.
+- 구간 경로 예측은 `traffic.leg_forecast` 가 캐시 미스면 즉시 근사값을 돌려주고 `_leg_worker` 스레드가 락 밖에서 계산한다. 맵 manifest·모델·목적지 파일은 mtime 캐시(`mapkit/store.py`, `locations.py`)를 거친다. jobs.json 은 락 밖에서 쓴다 (`FMS_JOBS_PERSIST_DELAY`).
+- 2초 넘는 배정 주기·tick 구간은 경고 로그(`SLOW_STEP_S`, `SLOW_TICK_S`)로 남는다. 원인 추적은 `FMS_PROFILE_ALLOC=1` (배정 스레드 스택 표본). `faulthandler.dump_traceback_later` 는 쓰지 않는다 (프로세스가 멈춘다).
+- 성능을 건드리면 [test-guide](../AMR-simulator/docs/test-guide.md) 의 같은 조건 30분 시험으로 시간당 완료·느린 주기 수를 전후 비교한다.
