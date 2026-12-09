@@ -69,6 +69,7 @@ DEADLOCK_RESOLVE_COOLDOWN = 30.0  # 같은 순환을 다시 풀어 보기 전에
 DETOUR_WAIT_S = 8.0               # 회피 노드에서 머무는 시간(초). 순환의 다른 로봇이 지나갈 틈
 DETOUR_CANDIDATES = 8             # 회피 노드 후보로 경로(존 통과)를 확인해 볼 가까운 주차 위치 수 (cleanroom2: 가까운 4곳이 모두 문 너머 동쪽 방이라 서쪽 주차에 못 닿았다)
 ORDER_DEFER_MAX_S = 300.0     # 오더 분산: 혼잡 예측으로 작업을 미루는 최대 시간 (초)
+SLOW_TICK_S = 2.0             # 배정 한 주기가 이보다 오래 걸리면 구간별 시간을 경고로 남긴다
 ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
@@ -1885,7 +1886,9 @@ class JobCoordinator:
         """
         if not getattr(self._mqtt, "connected", True):
             return
+        t0 = time.monotonic()
         self.tick_traffic()
+        t1 = time.monotonic()
         self.tick_multifloor()
         now = time.time() if now is None else now
         from fms_server.assign import cost_rank, rank_candidates
@@ -1894,7 +1897,9 @@ class JobCoordinator:
         pending = sorted((j for j in self._store.list()
                           if j.status == JobStatus.PENDING and j.auto_assign),
                          key=lambda j: (-j.priority, j.created_at, j.job_id))
+        t2 = time.monotonic()
         pending = self._order_by_wait(pending, now)
+        t3 = time.monotonic()
         for job in pending:
             deadline = _epoch(job.deadline)
             if deadline is not None and now > deadline and not job.deadline_missed:
@@ -1995,7 +2000,12 @@ class JobCoordinator:
                 if job.error != reason:
                     job.error = reason
                     self._store.save(job)
+        t4 = time.monotonic()
         self._plan_ahead(now)
+        t5 = time.monotonic()
+        if t5 - t0 > SLOW_TICK_S:
+            log.warning("배정 주기 느림 %.1fs (교통 %.1f, 사전 %.1f, 오더 정렬 %.1f, 배정 %.1f, 사전 배정 %.1f, pending %d)",
+                        t5 - t0, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, len(pending))
 
     # -- 사전 배정·재배치 (FR-S-21, 설계서 UC-S13 · 그림 6.32) ------------------------
     # COST·OPT 이고 정책 preassign 일 때만. 배정 루프 뒤 남은 PENDING 작업을 작업 중인 로봇에 PLANNED 로 미리 정한다

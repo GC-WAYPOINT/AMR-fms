@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import heapq
 import json
+import logging
 import math
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -609,6 +611,11 @@ class TrafficController:
         self.data.setdefault("options", {})
         self.planners = {}
         self._job_zones = {}          # (현장, 맵, 버전, 첫·끝 지점) -> 지나는 존 (오더 순서 예측용)
+        # 구간 경로(leg_forecast)는 배정 락 밖 스레드가 자기 planner 로 구한다: 락 안에서 A* 를 돌리면 대기 작업 x 묶음 칸
+        # 수만큼 수십 초 락을 잡아 MQTT State 처리가 멈췄다 (12/9 묶음 시나리오 시간당 70 -> 24 건).
+        self._leg_pending = {}        # cache_key -> (store, site, map_id, version, start, goal, state)
+        self._leg_cv = threading.Condition()
+        self._leg_thread = None
         from fms_server.reservation_strategy import ReservationStrategy
         self.reservations = ReservationStrategy(self)
 
@@ -1156,11 +1163,12 @@ class TrafficController:
         _, wait, forecast = self.leg_forecast(job, map_id, steps[0]["pose"], steps[-1]["pose"], state)
         return wait, forecast
 
-    def leg_forecast(self, job, map_id, start, goal, state):
-        """start -> goal (pose dict 또는 Pose) 한 구간: (거리 최단 경로 길이 m, 지나는 존 예상 대기 합 초, 존별 예측).
+    def leg_forecast(self, job, map_id, start, goal, state, *, wait_path: bool = False):
+        """start -> goal (pose dict 또는 Pose) 한 구간: (경로 길이 m, 지나는 존 예상 대기 합 초, 존별 예측).
 
-        경로(지나는 존·길이)는 (지도 버전, 두 지점)마다 한 번 구해 캐시한다. 예상 대기는 경로 정책과 같은
-        RouteCostPolicy (distance 면 0, rule 은 규칙, ai 는 혼잡 모델·대기열 없는 존은 0)."""
+        경로(지나는 존·길이)는 (지도 버전, 두 지점)마다 한 번, 배정 락 밖 스레드(_leg_worker)가 구해 캐시한다. 아직 없으면
+        직선 거리·지나는 존 없음으로 답하고 계산을 맡겨 둔다 (wait_path=True 면 기다려서 구한다: 시험·도구용).
+        예상 대기는 경로 정책과 같은 RouteCostPolicy (distance 면 0, rule 은 규칙, ai 는 혼잡 모델·대기열 없는 존은 0)."""
         as_pose = lambda p: p if isinstance(p, Pose) else Pose(x=p["x"], y=p["y"], theta=p.get("theta", 0.0))
         start, goal = as_pose(start), as_pose(goal)
         store = self.registry.map_store(job.site_id)
@@ -1168,26 +1176,68 @@ class TrafficController:
         cache_key = (job.site_id, map_id, version, round(start.x, 1), round(start.y, 1), round(goal.x, 1), round(goal.y, 1))
         cached = self._job_zones.get(cache_key)
         if cached is None:
-            zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
-            length = math.hypot(goal.x - start.x, goal.y - start.y)
-            crossed = []
-            if zones:
-                planner = self._planner(store, job.site_id, map_id, version, zones, state)
-                planner.set_obstacles(())
-                try:
-                    crossed = list({id(z): z for z, _ in planner.route(start, goal)}.values())
-                    points = planner.path(start, goal)
-                    length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
-                except TrafficError:
-                    crossed = []
-            if len(self._job_zones) > 5000:
-                self._job_zones.clear()
-            cached = self._job_zones[cache_key] = (crossed, length)
+            item = (store, job.site_id, map_id, version, start, goal, state)
+            if wait_path:
+                cached = self._leg_compute(cache_key, *item)
+            else:
+                self._leg_request(cache_key, item)
+                return math.hypot(goal.x - start.x, goal.y - start.y), 0.0, []
         crossed, length = cached
         if not crossed or self.options(job.site_id, map_id)["route_policy"] == "distance":
             return length, 0.0, []
         _, forecast = self._route_penalties(job, map_id, start, goal, crossed)
         return length, sum(item["expected_wait_s"] for item in forecast), forecast
+
+    def _leg_request(self, cache_key, item):
+        with self._leg_cv:
+            if cache_key in self._leg_pending:
+                return
+            self._leg_pending[cache_key] = item
+            if self._leg_thread is None or not self._leg_thread.is_alive():
+                self._leg_thread = threading.Thread(target=self._leg_worker, name="leg-forecast", daemon=True)
+                self._leg_thread.start()
+            self._leg_cv.notify()
+
+    def _leg_worker(self):
+        planners: dict = {}           # 이 스레드 전용 planner (공유 planner 의 장애물·격자 캐시를 건드리지 않는다)
+        while True:
+            with self._leg_cv:
+                while not self._leg_pending:
+                    if not self._leg_cv.wait(timeout=600):
+                        self._leg_thread = None
+                        return
+                cache_key, item = next(iter(self._leg_pending.items()))
+            try:
+                self._leg_compute(cache_key, *item, planners=planners)
+            except Exception:
+                logging.getLogger("fms.traffic").debug("구간 경로 계산 실패 %s", cache_key, exc_info=True)
+                self._job_zones.setdefault(cache_key, ([], math.hypot(item[5].x - item[4].x, item[5].y - item[4].y)))
+            with self._leg_cv:
+                self._leg_pending.pop(cache_key, None)
+
+    def _leg_compute(self, cache_key, store, site, map_id, version, start, goal, state, planners=None):
+        zones = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.OCCUPANCY]
+        length = math.hypot(goal.x - start.x, goal.y - start.y)
+        crossed = []
+        if zones:
+            if planners is None:
+                planners = {}
+            pkey = (site, map_id, version, state.width, state.length)
+            planner = planners.get(pkey)
+            if planner is None:
+                planners.clear()
+                work = [z for z in store.load_annotations(map_id, version).zones if z.type == ZoneType.WORK]
+                planner = planners[pkey] = ZonePlanner(store.load_map_model(map_id, version), zones, state, work)
+            try:
+                crossed = list({id(z): z for z, _ in planner.route(start, goal)}.values())
+                points = planner.path(start, goal)
+                length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
+            except TrafficError:
+                crossed = []
+        if len(self._job_zones) > 5000:
+            self._job_zones.clear()
+        cached = self._job_zones[cache_key] = (crossed, length)
+        return cached
 
     def _route_penalties(self, job, map_id, start, goal, zones):
         """존별 예상 대기를 거리 비용으로 바꾸고 설명 가능한 예측값을 함께 돌려준다."""
