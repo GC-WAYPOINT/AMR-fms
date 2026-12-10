@@ -1,0 +1,34 @@
+{
+  "map_uid": "118fa336-e266-41bf-8347-cbe3f359be22",
+  "map_id": "118fa336-e266-41bf-8347-cbe3f359be22",
+  "site_id": "learn_vendor",
+  "name": "corridors",
+  "version": "e9d21b81f472",
+  "created_at": "2026-12-10T11:32:51.960123+00:00",
+  "source_name": "118fa336-e266-41bf-8347-cbe3f359be22",
+  "despeckle_iterations": 0,
+  "resolution": 0.05,
+  "origin": [
+    -2.0,
+    -2.0
+  ],
+  "size_px": [
+    1293,
+    1293
+  ],
+  "files": {
+    "fms_map.json": "e4d9a1348ccb053bca8de502c80595518380722f2ee20be6e97182f4122ca4f5",
+    "navi_gridmap.baked.png": "33a5a6eabea2ecb831ad6553c7f573966bc53e9fdb04b84837224736a76a7d48",
+    "annotations.json": "1f9ee5403eb3ca7ce86848eeb53fd48f5961f1053431e09761504765252bb4a5",
+    "chargers.json": "83458fa4ef6fde7238526a5f2b18427f78dd667689b1458ee33bb8300b57490a"
+  },
+  "stats": {
+    "total_px": 1671849,
+    "occupied_before": 208944,
+    "occupied_after": 208944,
+    "despeckled_px": 0,
+    "zone_baked_px": 0,
+    "free_px": 1260000
+  },
+  "warnings": []
+}
