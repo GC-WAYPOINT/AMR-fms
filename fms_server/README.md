@@ -74,6 +74,7 @@ npm run build
 | `FMS_MQTT_CLIENT_ID` | `fms-server` | MQTT 클라이언트 ID |
 | `FMS_MQTT_REQUIRED` | `0` | MQTT 시작 오류를 예외로 올릴지 여부 |
 | `FMS_ROBOT_STALE_AFTER` | `3.0` | 로봇 상태 수신 지연 기준, 초 |
+| `FMS_LOST_CONFIRM_S` | `1.5` | 연결 끊김(OFFLINE·LWT)을 장애로 확정하기 전 유예, 초. 그사이 State 가 오거나 FMS 브로커 연결이 끊기면 무시 ([장애 재배정](../docs/operations.md#장애-재배정)) |
 | `FMS_DATA_ROOT` | `fms_server/maps` | 현장·맵·작업 영속 데이터 경로 |
 | `FMS_MAP_KEEP_VERSIONS` | `5` | 맵마다 보관할 최근 버전 수 (활성 버전은 항상 유지, 새 버전을 만들 때 오래된 것을 삭제, 0 이면 삭제 안 함) |
 | `FMS_PUBLIC_URL` | `http://localhost:8000` | 로봇에 알리는 맵 다운로드 URL의 기준 |
@@ -91,6 +92,8 @@ npm run build
 | `FMS_AI_DIR` | `models` | 활성 모델과 모델 카드 경로 |
 | `FMS_AI_DATASET_DIR` | `datasets` | AI 데이터셋 manifest 경로 |
 | `FMS_AI_TIMEOUT_MS` | `100` | AI 추론 제한 시간(ms), 초과 시 규칙값 사용 |
+| `FMS_WEBHOOK_ALLOW_HOSTS` | (없음) | 내부 주소라도 webhook 을 보낼 호스트·IP (쉼표 목록, [외부 연동](../docs/operations.md#외부-연동)) |
+| `FMS_WEBHOOK_ALLOW_PRIVATE` | `0` | 1 이면 사설 대역(10/8·172.16/12·192.168/16) webhook 허용. 루프백·링크 로컬은 계속 막는다 |
 | `FMS_AI_ANOMALY` | `1` | 이상 탐지 주기 실행 여부 |
 
 기본 설정에서는 MQTT에 붙지 못해도 서버는 실행되며 재연결을 시도한다.
@@ -216,6 +219,7 @@ X/Y는 회전 전 좌상단 좌표다. 양의 각도는 지도에서 시계 방�
 | 생성 맵 | `fms_map.json` + image가 가리키는 PNG | JSON의 해상도·원점·크기·임계값 |
 
 둘 다 있으면 `grid_cfg.grid`를 우선한다. 생성 맵은 이미지 크기와 메타데이터의 일치를 검사한다.
+이미지를 열기 전에 해상도 0.001~1.0 m/px, 픽셀 수 1억 이하(0.05 m/px 로 500 m × 500 m)인지 보고 벗어나면 422 다 (압축 폭탄 PNG 방지).
 `location_meta.json`, `zone_meta.json`, `map_meta.json`, `chargers.json`은 선택 파일이다.
 위치·구역 파일이 없으면 빈 annotations를 만든다. 생성 맵의 image는 같은 폴더의 파일명이어야 한다.
 

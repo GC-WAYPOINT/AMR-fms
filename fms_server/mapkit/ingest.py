@@ -143,17 +143,22 @@ def build_metadata(
         metadata = MapMetadata.model_validate(data)
         if not all(math.isfinite(v) for v in (metadata.resolution, metadata.origin_x, metadata.origin_y)):
             raise ValueError("fms_map.json: 해상도와 원점은 유한한 숫자여야 한다")
+        check_bounds(metadata)
         # 업로드는 같은 폴더의 파일 묶음이다. 외부 경로는 읽지 않는다.
         if Path(metadata.image).name != metadata.image or metadata.image in ("", ".", "..") or "\\" in metadata.image:
             raise ValueError("fms_map.json: image는 같은 폴더의 파일명이어야 한다")
         from PIL import Image
 
-        with Image.open(vendor_dir / metadata.image) as img:
-            if img.size != (metadata.width_px, metadata.height_px):
-                raise ValueError(
-                    f"이미지 크기 {img.size} != 메타데이터 "
-                    f"({metadata.width_px}, {metadata.height_px})"
-                )
+        try:
+            with Image.open(vendor_dir / metadata.image) as img:
+                size = img.size
+        except Image.DecompressionBombError as exc:
+            raise ValueError(f"이미지가 너무 크다 (압축 폭탄 의심): {exc}") from None
+        if size != (metadata.width_px, metadata.height_px):
+            raise ValueError(
+                f"이미지 크기 {size} != 메타데이터 "
+                f"({metadata.width_px}, {metadata.height_px})"
+            )
         return metadata, warnings
     cfg = GridCfg.parse(cfg_path)
 
@@ -199,7 +204,24 @@ def build_metadata(
         occupied_thresh=64 if occupied_thresh is None else occupied_thresh,
         free_thresh=192 if free_thresh is None else free_thresh,
     )
+    check_bounds(metadata)
     return metadata, warnings
+
+
+# 맵 크기·해상도 상한 (QA D-07). 0.05 m/px 로 500 m × 500 m 가 1억 픽셀이다.
+MIN_RESOLUTION = 0.001     # m/px
+MAX_RESOLUTION = 1.0
+MAX_PIXELS = 100_000_000
+
+
+def check_bounds(metadata: MapMetadata) -> None:
+    """이미지를 열기 전에 메타데이터의 해상도·픽셀 수가 정상 범위인지 본다 (어긋나면 ValueError -> 422)."""
+    if not (MIN_RESOLUTION <= metadata.resolution <= MAX_RESOLUTION):
+        raise ValueError(f"해상도 {metadata.resolution} m/px 가 범위 [{MIN_RESOLUTION}, {MAX_RESOLUTION}] 밖이다")
+    if metadata.width_px <= 0 or metadata.height_px <= 0:
+        raise ValueError("이미지 크기는 양수여야 한다")
+    if metadata.width_px * metadata.height_px > MAX_PIXELS:
+        raise ValueError(f"이미지가 너무 크다: {metadata.width_px}×{metadata.height_px} px (상한 {MAX_PIXELS:,} px)")
 
 
 # =============================================================================
@@ -224,6 +246,8 @@ def verify(vendor_dir: Path, metadata: MapMetadata) -> list[str]:
                 )
     except FileNotFoundError:
         problems.append(f"이미지 {model.image_path} 가 없다")
+    except Image.DecompressionBombError:
+        problems.append(f"이미지 {model.image_path} 가 너무 크다 (압축 폭탄 의심)")
 
     x_min, x_max, y_min, y_max = model.world_extent
 

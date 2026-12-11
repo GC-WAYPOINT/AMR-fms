@@ -12,6 +12,8 @@ import tempfile
 
 os.environ.setdefault("FMS_MQTT_PORT", "18859")
 os.environ.setdefault("FMS_DATA_ROOT", tempfile.mkdtemp(prefix="fms_test_"))
+# 연결 끊김을 바로 장애로 확정한다 (운영 기본 1.5초 유예는 test_qa_hardening 이 따로 본다)
+os.environ.setdefault("FMS_LOST_CONFIRM_S", "0")
 
 # macOS: torch 와 lightgbm 이 각자 libomp 를 싣는다. torch 가 먼저 올라온 뒤 lightgbm 이 학습하면
 # OpenMP 충돌로 segfault 가 난다 (test_ai_anomaly_lstm → test_ai_training_pipeline 순서).

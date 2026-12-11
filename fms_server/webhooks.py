@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import hashlib
 import hmac
 import json
@@ -97,6 +98,9 @@ class WebhookManager:
         url = (data.get("url") or "").strip()
         if not url.startswith(("http://", "https://")) or len(url) > 2000:
             raise WebhookError("url 은 http:// 또는 https:// 로 시작해야 한다")
+        reason = blocked_destination(url, resolve=False)
+        if reason:
+            raise WebhookError(reason)
         kinds = data.get("kinds") or []
         if not isinstance(kinds, list) or any(not isinstance(k, str) or not k.strip() for k in kinds):
             raise WebhookError("kinds 는 이벤트 종류 문자열 목록이어야 한다")
@@ -201,6 +205,9 @@ class WebhookManager:
     @staticmethod
     def _post(url: str, body: bytes, headers: dict) -> Optional[str]:
         import httpx
+        reason = blocked_destination(url, resolve=True)   # 등록 뒤 DNS 가 내부 주소로 바뀐 경우
+        if reason:
+            return reason
         response = httpx.post(url, content=body, headers=headers, timeout=5.0)
         return None if 200 <= response.status_code < 300 else f"HTTP {response.status_code}"
 
@@ -223,3 +230,49 @@ class WebhookManager:
                 self.deliver_due()
             except Exception:
                 log.exception("webhook 전송 루프 오류")
+
+
+# -- 전송 대상 검사 (SSRF, QA D-15) ------------------------------------------------
+
+def _allowed_private_hosts() -> set[str]:
+    return {h.strip().lower() for h in os.environ.get("FMS_WEBHOOK_ALLOW_HOSTS", "").split(",") if h.strip()}
+
+
+def blocked_destination(url: str, *, resolve: bool) -> Optional[str]:
+    """내부망·루프백·링크 로컬(클라우드 메타데이터 169.254.169.254) 주소면 거절 사유, 아니면 None.
+
+    사내 시스템(MES 등)이 사설 주소에 있으면 FMS_WEBHOOK_ALLOW_HOSTS=호스트,10.0.0.5 로 허용하거나
+    FMS_WEBHOOK_ALLOW_PRIVATE=1 로 사설 대역(10/8·172.16/12·192.168/16)만 허용한다. 루프백·링크 로컬은 늘 막는다.
+    resolve=True 면 호스트 이름을 DNS 로 풀어 나온 모든 주소를 본다 (전송 직전)."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return "url 형식이 잘못됐다"
+    if not host:
+        return "url 에 호스트가 없다"
+    if host in _allowed_private_hosts():
+        return None
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        if host == "localhost" or host.endswith(".localhost"):
+            return f"내부 주소({host})로는 webhook 을 보낼 수 없다"
+        if not resolve:
+            return None
+        try:
+            addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in socket.getaddrinfo(host, None)]
+        except (OSError, ValueError):
+            return None   # 풀리지 않으면 전송 오류로 남는다
+    allow_private = os.environ.get("FMS_WEBHOOK_ALLOW_PRIVATE", "").lower() in ("1", "true", "yes")
+    for address in addresses:
+        if address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified \
+                or address.is_reserved:
+            return f"내부 주소({address})로는 webhook 을 보낼 수 없다"
+        if address.is_private and not allow_private and str(address) not in _allowed_private_hosts():
+            return (f"사설 주소({address})로는 webhook 을 보낼 수 없다 — 허용하려면 "
+                    "FMS_WEBHOOK_ALLOW_HOSTS 또는 FMS_WEBHOOK_ALLOW_PRIVATE=1")
+    return None

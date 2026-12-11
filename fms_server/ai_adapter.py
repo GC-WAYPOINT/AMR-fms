@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import math
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol
+
+log = logging.getLogger("fms.ai")
 
 from ai.modeling import (
     ANOMALY_FEATURES, ANOMALY_WINDOW_FEATURES, ANOMALY_WINDOWS,
@@ -87,6 +90,7 @@ class AIAdapter:
             "anomaly": ANOMALY_FEATURES,
         }
         staged: dict[str, tuple[_Model, Any]] = {}
+        failed: list[dict] = []
         for card in registry.list():
             if not card.get("active") or not card.get("accepted"):
                 continue
@@ -95,7 +99,12 @@ class AIAdapter:
                 raise ValueError(f"{card['id']} 특징 순서가 FMS 계약과 다릅니다")
             import joblib
 
-            model = joblib.load(f"{card['path']}/model.joblib")
+            try:
+                model = joblib.load(f"{card['path']}/model.joblib")
+            except Exception as exc:   # 손상·삭제된 모델 파일: 그 모델만 빼고 규칙값으로 (QA D-06, FR-S-15)
+                log.warning("AI 모델 %s 적재 실패 — 규칙값으로 대체: %r", card.get("id"), exc)
+                failed.append({"id": str(card.get("id")), "kind": kind, "error": repr(exc)[:200]})
+                continue
             if kind == "anomaly":
                 predictor = lambda features, value=model: value.score([features["__vector__"]])[0]
             else:
@@ -106,6 +115,7 @@ class AIAdapter:
             self._models = {kind: value[0] for kind, value in staged.items()}
             self._loaded = {kind: value[1] for kind, value in staged.items()}
             self._breaker_until.clear()
+            self._load_failures = failed
         return self.status()
 
     def clear_model(self, kind: str) -> None:
@@ -234,4 +244,5 @@ class AIAdapter:
                 "fallbacks": self._fallbacks,
                 "avg_ms": self._total_ms / self._calls if self._calls else 0.0,
                 "breaker_open": sorted(kind for kind, until in self._breaker_until.items() if until > now),
+                "load_failures": list(getattr(self, "_load_failures", [])),
             }

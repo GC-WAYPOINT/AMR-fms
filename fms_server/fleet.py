@@ -22,6 +22,7 @@ asyncio 객체를 직접 만지면 안 된다 — 이벤트를 큐에 넣고 빠
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -29,6 +30,13 @@ from enum import Enum
 from typing import Callable, Optional
 
 from common.schemas import ConnectionState, Factsheet, State
+
+REORDER_WINDOW_S = 2.0      # 이 시간 안에 온 더 작은 header_id 는 늦게 도착한 옛 state 로 본다
+STALE_CONNECTION_S = 1.0    # 마지막 state 보다 이만큼 이전 timestamp 의 OFFLINE 은 옛 메시지
+ID_CONFLICT_WINDOW_S = 20.0   # 이 창 안에서
+ID_CONFLICT_CONNECTIONS = 6   # connection 메시지가 이만큼 오거나 (정상 재접속은 2건: 끊김 + ONLINE)
+ID_CONFLICT_JUMP_M = 3.0      # 1초 안에 이보다 먼 위치 점프가 3번이면 같은 ID 두 로봇으로 본다
+ID_CONFLICT_HOLD_S = 60.0     # 마지막 신호 뒤 이 시간 동안 충돌로 표시·배정 제외
 
 
 class RobotLiveness(str, Enum):
@@ -54,22 +62,46 @@ class RobotRecord:
     factsheet: Optional[Factsheet] = None    # 로봇 사양 (보고하는 클라이언트만)
 
     first_seen: float = field(default_factory=time.time)
-    last_state_at: Optional[float] = None
+    last_state_at: Optional[float] = None        # 벽시계 (API·화면 표시용)
     last_connection_at: Optional[float] = None
+    # 경과 시간 판정용 단조 시계. 벽시계는 NTP 보정·수동 변경으로 뒤로 갈 수 있다 (QA D-13).
+    last_state_mono: Optional[float] = None
+    last_connection_mono: Optional[float] = None
+    header_reset: bool = False   # connection ONLINE 뒤 첫 state 는 header_id 가 작아도 받는다
+    # 같은 robot_id 로 두 프로세스가 붙으면 브로커가 서로를 끊어 connection 이 반복되고 위치가 튄다 (QA D-12)
+    id_conflict_at: Optional[float] = None       # 마지막으로 의심 신호를 본 단조 시각
+    _conn_times: list = field(default_factory=list, repr=False)
+    _jump_times: list = field(default_factory=list, repr=False)
+    _prev_pose: Optional[tuple] = field(default=None, repr=False)   # 직전 state 의 앞 state 위치
+
+    def id_conflict(self, now: Optional[float] = None) -> bool:
+        """최근 ID_CONFLICT_HOLD_S 안에 ID 충돌 신호가 있었나."""
+        if self.id_conflict_at is None:
+            return False
+        return (time.monotonic() if now is None else now) - self.id_conflict_at <= ID_CONFLICT_HOLD_S
 
     def liveness(self, stale_after: float, now: Optional[float] = None) -> RobotLiveness:
-        now = time.time() if now is None else now
+        """now 를 주면(시험용, 벽시계) last_state_at 기준, 아니면 단조 시계로 경과 시간을 잰다."""
+        if self.last_state_at is None:
+            age = None
+        elif now is not None or self.last_state_mono is None:
+            age = (time.time() if now is None else now) - self.last_state_at
+        else:
+            age = time.monotonic() - self.last_state_mono
+        fresh = age is not None and age <= stale_after
 
-        if self.connection == ConnectionState.CONNECTION_BROKEN:
-            return RobotLiveness.LOST
-        if self.connection == ConnectionState.OFFLINE:
-            return RobotLiveness.OFFLINE
+        if self.connection in (ConnectionState.CONNECTION_BROKEN, ConnectionState.OFFLINE):
+            # 끊김 소식 뒤에 state 가 또 왔으면 로봇은 살아 있다 (늦게 도착한 옛 connection, QA D-03)
+            revived = (fresh and self.last_state_mono is not None and self.last_connection_mono is not None
+                       and self.last_state_mono > self.last_connection_mono)
+            if not revived:
+                return (RobotLiveness.LOST if self.connection == ConnectionState.CONNECTION_BROKEN
+                        else RobotLiveness.OFFLINE)
+            return RobotLiveness.ONLINE
 
         if self.last_state_at is None:
             # connection ONLINE 은 봤지만 아직 state 가 없다.
             return RobotLiveness.UNKNOWN if self.connection is None else RobotLiveness.STALE
-
-        fresh = (now - self.last_state_at) <= stale_after
         if self.connection == ConnectionState.ONLINE:
             return RobotLiveness.ONLINE if fresh else RobotLiveness.STALE
         # connection 소식이 아예 없는데 state 는 들어오는 경우 (retain 유실 등).
@@ -97,6 +129,8 @@ class RobotRecord:
             return False
         if self.liveness(stale_after, now) != RobotLiveness.ONLINE:
             return False
+        if self.id_conflict():
+            return False   # 어느 프로세스가 오더를 받을지 모른다
         return self.state.is_available
 
 
@@ -118,26 +152,69 @@ class Fleet:
         self._robots: dict[str, RobotRecord] = {}
         self._listeners: list[ListenerCallback] = []
         self.stale_after = stale_after
+        self.dropped_states = 0          # header_id 역순으로 버린 state 수 (관측용)
+        self.dropped_connections = 0     # 오래된 timestamp 로 버린 OFFLINE 수
 
     # -- 갱신 (mqtt_client 가 호출) ---------------------------------------
 
-    def apply_state(self, state: State) -> None:
-        now = time.time()
+    def apply_state(self, state: State) -> bool:
+        """state 를 반영한다. header_id 가 마지막보다 작은(늦게 도착한 옛) state 는 버리고 False.
+
+        로봇이 재시작하면 header_id 가 처음부터 다시 시작하므로, connection ONLINE 을 받으면 기준을 지우고
+        (`apply_connection`), 마지막으로 받아들인 state 가 REORDER_WINDOW_S 보다 오래됐으면 작은 값도 받는다
+        (ONLINE 을 놓친 재시작에 영영 갇히지 않게). VDA 5050 headerId, QA D-14."""
+        now, mono = time.time(), time.monotonic()
         with self._lock:
             record = self._robots.setdefault(state.robot_id, RobotRecord(robot_id=state.robot_id))
+            prev = record.state
+            if (prev is not None and state.header_id < prev.header_id and not record.header_reset
+                    and record.last_state_mono is not None and mono - record.last_state_mono <= REORDER_WINDOW_S):
+                self.dropped_states += 1
+                return False
+            # 두 프로세스의 보고가 섞이면 위치가 A -> B -> A 로 오간다. 한 방향 순간이동(재배치)은 세지 않는다.
+            before = record._prev_pose
+            if (prev is not None and before is not None and record.last_state_mono is not None
+                    and mono - record.last_state_mono < 1.0 and prev.map_id == state.map_id
+                    and math.hypot(state.pose.x - prev.pose.x, state.pose.y - prev.pose.y) > ID_CONFLICT_JUMP_M
+                    and math.hypot(state.pose.x - before[0], state.pose.y - before[1]) < 1.0):
+                record._jump_times = [t for t in record._jump_times if mono - t <= ID_CONFLICT_WINDOW_S] + [mono]
+                if len(record._jump_times) >= 3:
+                    record.id_conflict_at = mono
+            record._prev_pose = (prev.pose.x, prev.pose.y) if prev is not None else None
             record.state = state
+            record.header_reset = False
             record.last_state_at = now
+            record.last_state_mono = mono
             snapshot = _copy_record(record)
         self._emit(FleetEvent(kind="state", robot_id=state.robot_id, record=snapshot))
+        return True
 
-    def apply_connection(self, robot_id: str, connection: ConnectionState) -> None:
-        now = time.time()
+    def apply_connection(self, robot_id: str, connection: ConnectionState,
+                         timestamp: Optional[float] = None) -> bool:
+        """connection 을 반영한다. 마지막 state 보다 오래된 timestamp 의 OFFLINE 은 버리고 False.
+
+        정상 종료 OFFLINE 은 로봇이 종료 순간에 발행하므로 마지막 state 보다 새롭다. 그보다 오래된 OFFLINE 은 늦게
+        도착한 옛 메시지다 (QA D-03). LWT(CONNECTION_BROKEN)는 접속 시각이 찍혀 있어 timestamp 로 거르지 않는다."""
+        now, mono = time.time(), time.monotonic()
         with self._lock:
             record = self._robots.setdefault(robot_id, RobotRecord(robot_id=robot_id))
+            last = record.state.timestamp if record.state is not None else None
+            if (connection == ConnectionState.OFFLINE and timestamp is not None and last is not None
+                    and timestamp < last - STALE_CONNECTION_S):
+                self.dropped_connections += 1
+                return False
+            if connection == ConnectionState.ONLINE:
+                record.header_reset = True   # 재시작한 로봇은 header_id 를 처음부터 센다
+            if connection != record.connection:   # 같은 값 반복(retain 재수신 등)은 세지 않는다
+                record._conn_times = [t for t in record._conn_times if mono - t <= ID_CONFLICT_WINDOW_S] + [mono]
+                if len(record._conn_times) >= ID_CONFLICT_CONNECTIONS:
+                    record.id_conflict_at = mono
             record.connection = connection
             record.last_connection_at = now
+            record.last_connection_mono = mono
             snapshot = _copy_record(record)
         self._emit(FleetEvent(kind="connection", robot_id=robot_id, record=snapshot))
+        return True
 
     def apply_factsheet(self, factsheet: Factsheet) -> None:
         with self._lock:
@@ -211,4 +288,7 @@ def _copy_record(record: RobotRecord) -> RobotRecord:
         first_seen=record.first_seen,
         last_state_at=record.last_state_at,
         last_connection_at=record.last_connection_at,
+        last_state_mono=record.last_state_mono,
+        last_connection_mono=record.last_connection_mono,
+        id_conflict_at=record.id_conflict_at,
     )

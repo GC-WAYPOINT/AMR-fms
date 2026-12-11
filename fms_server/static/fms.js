@@ -57,6 +57,11 @@ window.fmsAuth={
   set(key){try{key?localStorage.setItem('fmsApiKey',key):localStorage.removeItem('fmsApiKey');}catch{}},
   asked:false
 };
+// 마지막으로 고른 현장·맵 (새로고침해도 유지, FMS-MP-20). 없어진 맵이면 refreshSite 가 활성 맵으로 바꾼다.
+const lastSelection={
+  get(){try{return JSON.parse(localStorage.getItem('fmsLastSelection')||'null');}catch{return null;}},
+  save(){try{app.site?localStorage.setItem('fmsLastSelection',JSON.stringify({site:app.site,map:app.map})):localStorage.removeItem('fmsLastSelection');}catch{}}
+};
 async function request(url, method='GET', body) {
   const options={
     method,headers:{}
@@ -225,7 +230,7 @@ async function selectSite(id, map=null) {
   clearMap();
   renderAll();
   $('#siteSelect').value=id||'';
-  if(!id)return;
+  if(!id){lastSelection.save();return;}
   app.map=map;
   await refreshSite(token);
 }
@@ -249,6 +254,7 @@ async function refreshSite(token=app.siteToken) {
   const oldVersion=view.version;
   const found=detail.maps.find(m=>m.map_id===oldMap);
   app.map=found?oldMap:(detail.maps.find(m=>m.active_version)?.map_id||detail.maps[0]?.map_id||null);
+  lastSelection.save();
   options($('#mapSelect'),mapChoices(),'맵 선택');
   $('#mapSelect').value=app.map||'';
   for(const s of document.querySelectorAll('.map-options'))options(s,mapChoices());
@@ -283,7 +289,7 @@ $('#mapSelect').onchange=()=>run(async()=>{
     $('#mapSelect').value=app.map||'';
     return;
   }
-  app.map=$('#mapSelect').value||null;await refreshDockStations();await loadMap();await refreshAIPredictions();renderAnnotations();window.pixelEditor?.sync();
+  app.map=$('#mapSelect').value||null;lastSelection.save();await refreshDockStations();await loadMap();await refreshAIPredictions();renderAnnotations();window.pixelEditor?.sync();
 });
 $('#refresh').onclick=()=>run(async()=>{
   if(window.pointEditor && !window.pointEditor.canLeave())return;
@@ -1291,7 +1297,9 @@ showPage(location.hash.slice(1)||'map');
 renderAll();
 run(async()=>{
   await loadSites();
-  if(app.sites.length)await selectSite(app.sites[0].site_id);
+  const last=lastSelection.get();
+  if(last&&app.sites.some(s=>s.site_id===last.site))await selectSite(last.site,last.map||null);
+  else if(app.sites.length)await selectSite(app.sites[0].site_id);
   else clearMap();
   await pollFleet();
 });

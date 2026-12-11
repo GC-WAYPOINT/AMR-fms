@@ -90,8 +90,9 @@ def test_login_locks_after_five_failures_and_allows_retry_after_five_minutes(
 
     for _ in range(4):
         assert _login(client, admin["login_id"], "incorrect-password").status_code == 401
-    assert _login(client, admin["login_id"], "incorrect-password").status_code == 423
-    assert _login(client, admin["login_id"], "valid-password-123").status_code == 423
+    # 잠금도 같은 401 응답이다 (계정 열거 방지) — 잠긴 동안은 맞는 비밀번호도 거절
+    assert _login(client, admin["login_id"], "incorrect-password").status_code == 401
+    assert _login(client, admin["login_id"], "valid-password-123").status_code == 401
 
     stored = db.query(
         "SELECT fail_count, locked_until FROM user WHERE user_id = ?", (admin["user_id"],)

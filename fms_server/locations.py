@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -51,6 +52,11 @@ class LocationNotFound(LocationError):
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _nfc(name):
+    """location 이름은 NFC 로 저장·비교한다 (NFC·NFD 「하차A1」이 둘 생기지 않게, QA D-21)."""
+    return unicodedata.normalize("NFC", name) if isinstance(name, str) else name
 
 
 def _check_name(name: str) -> None:
@@ -214,6 +220,7 @@ class LocationStore:
             return sorted(self._load_cached().values(), key=lambda loc: loc.name)
 
     def get(self, name: str) -> NamedLocation:
+        name = _nfc(name)
         with self._lock:
             loc = self._load_cached().get(name)
         if loc is None:
@@ -227,6 +234,7 @@ class LocationStore:
 
     def resolve_pose(self, name: str) -> tuple[str, Pose]:
         """이름 -> (map_id, Pose). allocator 가 목적지 지정에 쓴다."""
+        name = _nfc(name)
         loc = self.get(name)
         return loc.map_id, loc.pose
 
@@ -243,6 +251,7 @@ class LocationStore:
         *,
         zone_id: Optional[str] = None,
     ) -> tuple[NamedLocation, list[str]]:
+        name = _nfc(name)
         _check_name(name)
         theta = normalize_theta(theta)
         loc_type = self._coerce_type(type)
@@ -282,6 +291,7 @@ class LocationStore:
         max_inbound: Optional[int] = None,
     ) -> tuple[NamedLocation, list[str]]:
         """wait_point 는 "" 이면 지우고, max_inbound 는 0 이면 지운다 (FR-S-24). None 은 그대로 둔다."""
+        name, new_name = _nfc(name), _nfc(new_name)
         if max_inbound is not None and (isinstance(max_inbound, bool) or not 0 <= int(max_inbound) <= 50):
             raise LocationError("동시 접근 상한은 0(현장 기본)~50 이어야 한다")
         if groups is not None:
@@ -332,6 +342,7 @@ class LocationStore:
         return loc, self._pose_warnings(loc.map_id, loc.x, loc.y)
 
     def delete(self, name: str, *, allow_pickup: bool = False) -> None:
+        name = _nfc(name)
         with self._lock:
             locs = self._load()
             if name not in locs:

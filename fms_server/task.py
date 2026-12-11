@@ -12,6 +12,7 @@ JobStore는 sites/{site_id}/jobs.json에 스냅샷·상태를 저장한다.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import copy
@@ -71,6 +72,10 @@ DETOUR_CANDIDATES = 8             # 회피 노드 후보로 경로(존 통과)�
 ORDER_DEFER_MAX_S = 300.0     # 오더 분산: 혼잡 예측으로 작업을 미루는 최대 시간 (초)
 _PROFILE_ALLOC = bool(os.environ.get("FMS_PROFILE_ALLOC"))   # 진단: 느린 배정 주기의 cProfile 을 로그로
 SLOW_TICK_S = 2.0             # 배정 한 주기가 이보다 오래 걸리면 구간별 시간을 경고로 남긴다
+# 연결 끊김(OFFLINE·LWT)을 장애로 확정하기 전 유예 (초). 브로커가 종료될 때 접속 중인 모든 로봇의 LWT 를 내보내고 FMS 자신도
+# 곧 끊긴다 — 그 사이에 받은 끊김을 바로 장애로 보면 멀쩡한 로봇의 작업이 전부 실패·복제된다 (QA D-09).
+# 유예 동안 FMS 의 브로커 연결이 끊겼거나 로봇 State 가 다시 오면 장애로 보지 않는다. 0 이면 바로 확정 (단위 시험).
+LOST_CONFIRM_S = float(os.environ.get("FMS_LOST_CONFIRM_S", "1.5") or 0)
 ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
@@ -317,6 +322,7 @@ class Job:
     retry_of: Optional[str] = None       # 재시도 원본 job_id
     depends_on: list[str] = field(default_factory=list)   # 선행 job_id (FR-S-20). 재시도하면 새 job_id 로 옮긴다
     external_id: Optional[str] = None    # 외부 주문 멱등 키
+    external_hash: Optional[str] = None  # 그 키로 처음 받은 요청 본문의 해시 (같은 키·다른 본문 = 409, QA D-22)
     reroutes: int = 0                    # 막힌 통로 때문에 오더를 다시 만든 횟수 (order_id 접미사 -rN)
     resume_from: int = 0                 # 재경로 뒤 오더가 이어받는 첫 명령 번호 (앞 명령은 이미 끝났다)
     planned_robot: Optional[str] = None  # 사전 배정 로봇 (PLANNED 일 때, FR-S-21). robot_id(지정 로봇)와 따로 둔다
@@ -348,7 +354,7 @@ class Job:
             "dispatched_at": self.dispatched_at,
             "priority": self.priority, "not_before": self.not_before, "deadline": self.deadline,
             "deadline_missed": self.deadline_missed, "robot_group": self.robot_group,
-            "system": self.system, "retry_of": self.retry_of, "external_id": self.external_id,
+            "system": self.system, "retry_of": self.retry_of, "external_id": self.external_id, "external_hash": self.external_hash,
             "depends_on": self.depends_on,
             "reroutes": self.reroutes, "resume_from": self.resume_from,
             "planned_robot": self.planned_robot, "planned_at": self.planned_at,
@@ -379,7 +385,7 @@ class Job:
             priority=int(data.get("priority", 0)), not_before=data.get("not_before"),
             deadline=data.get("deadline"), deadline_missed=bool(data.get("deadline_missed", False)),
             robot_group=data.get("robot_group"), system=data.get("system"),
-            retry_of=data.get("retry_of"), external_id=data.get("external_id"),
+            retry_of=data.get("retry_of"), external_id=data.get("external_id"), external_hash=data.get("external_hash"),
             depends_on=list(data.get("depends_on", [])),
             reroutes=int(data.get("reroutes", 0)), resume_from=int(data.get("resume_from", 0)),
             planned_robot=data.get("planned_robot"), planned_at=data.get("planned_at"),
@@ -399,6 +405,8 @@ class JobStore:
         self._frozen: dict[str, str] = {}       # 끝난 작업의 직렬화 조각 (save 가 지운다)
         self._persist_delay = float(os.environ.get("FMS_JOBS_PERSIST_DELAY", "0") or 0)
         self._dirty: set[str] = set()
+        self._batch_depth = 0                   # batch() 블록 깊이
+        self._batched: set[str] = set()         # batch() 동안 미룬 사이트
         self._flush_timer: threading.Timer | None = None
         if self._persist_delay > 0:
             atexit.register(self.flush)
@@ -437,11 +445,33 @@ class JobStore:
         if self._jobs:
             log.info("job %d개 로드", len(self._jobs))
 
+    @contextlib.contextmanager
+    def batch(self):
+        """이 블록 안의 저장(durable 제외)은 모아 두었다가 블록이 끝날 때 사이트마다 한 번 쓴다.
+
+        대기 작업 500건이 한 배정 주기에 처음 대기 사유를 받으면 저장마다 jobs.json 을 통째로 다시 써서 주기가
+        3~5 초가 됐다 (QA RS-44). 블록은 겹쳐 쓸 수 있고 바깥 블록이 끝날 때 쓴다."""
+        with self._lock:
+            self._batch_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._batch_depth -= 1
+                sites = set()
+                if self._batch_depth == 0:
+                    sites, self._batched = self._batched, set()
+            for site_id in sorted(sites):
+                self._persist_site(site_id)
+
     def _persist_site(self, site_id: str) -> None:
         """jobs.json 을 쓴다. FMS_JOBS_PERSIST_DELAY(초)가 있으면 그동안 바뀐 것을 모아 한 번에 쓴다.
 
         작업 기록이 쌓이면 jobs.json 이 수 MB 가 되는데, 작업 상태가 바뀔 때마다(교통 대기 사유 포함) 통째로 다시 쓰면
         FMS 가 CPU 를 다 써서 로봇 상태 처리가 수십 초 밀린다 (cleanroom2 10대 시험, 3.6 MB 에서 45 초 지연)."""
+        if self._batch_depth > 0:
+            self._batched.add(site_id)
+            return
         if self._persist_delay <= 0:
             self._write_site(site_id)
             return
@@ -486,11 +516,19 @@ class JobStore:
             temporary.write_text(text, encoding="utf-8")
             temporary.replace(path)
 
-    def save(self, job: Job) -> None:
+    def save(self, job: Job, durable: bool = False) -> None:
+        """작업을 저장한다. durable=True 면 FMS_JOBS_PERSIST_DELAY 가 있어도 jobs.json 을 지금 쓴다.
+
+        오더를 발행하기 직전(배정)에는 durable 로 쓴다: 지연 쓰기 창 안에서 FMS 가 죽으면 재시작 후 그 작업이
+        PENDING 으로 돌아가 다른 로봇에 또 배정되고, 오더를 받은 로봇도 계속 실행해 같은 작업을 두 로봇이 한다 (QA D-01)."""
+        now = durable and self._persist_delay > 0
         with self._lock:
             self._jobs[job.job_id] = job
             self._frozen.pop(job.job_id, None)
-            self._persist_site(job.site_id)
+            if not now:
+                self._persist_site(job.site_id)
+        if now:
+            self._write_site(job.site_id)   # 파일 쓰기는 저장소 락 밖에서
 
     # -- CRUD ----------------------------------------------------------
 
@@ -792,6 +830,7 @@ class JobCoordinator:
         self._opt_warned: set[str] = set()          # ortools 없음 경고를 한 번만 남긴 현장 (FR-S-23)
         self._quarantine: dict[str, dict] = {}    # robot_id -> {order_id, job_id, last_cancel}: 옛 오더 취소 확인 전 배정 제외
         self._pending_drop: dict[str, dict] = {}  # robot_id -> {job_id, container, target}: 적재 후 장애, 복귀하면 DROP_ONLY
+        self._lost_pending: dict[str, dict] = {}  # robot_id -> {at(단조), connection}: 끊김 확정 유예 중 (LOST_CONFIRM_S)
         # 재고 추적·미션 상태 (FR-S-19). 코디네이터 락 안(paho 스레드)에서 부르므로 짧게 끝내야 한다.
         self.command_listeners: list = []   # fn(job, index, command): pickup·drop 명령이 끝났다
         self.finish_listeners: list = []    # fn(job): 작업이 success·failed·canceled 가 됐다
@@ -1253,8 +1292,8 @@ class JobCoordinator:
         if target_robot in self._quarantine:
             raise JobError(f"{target_robot} 는 장애 뒤 옛 오더 취소 확인을 기다리는 중이다")
 
-        if any(j.robot_id == target_robot and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
-               for j in self._store.list()):
+        if any(j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
+               for j in self._store.jobs_for_robot(target_robot)):   # list() 는 전체를 정렬한다 (배정 시도마다 불린다)
             raise JobError(f"로봇 {target_robot}는 이미 다른 작업에 배정되어 있다")
 
         record = self._fleet.get(target_robot)
@@ -1342,7 +1381,7 @@ class JobCoordinator:
         job.status = JobStatus.ASSIGNED
         job.dispatched_at = _now_iso()
         job.touch()
-        self._store.save(job)
+        self._store.save(job, durable=True)   # 발행 전에 배정을 디스크에 남긴다 (QA D-01)
         try:
             self._mqtt.publish_order(order)
         except Exception as exc:
@@ -1489,7 +1528,7 @@ class JobCoordinator:
                     job.order_snapshot = order.model_dump(mode="json")
                 sd["sent_at"] = now
                 job.touch()
-                self._store.save(job)
+                self._store.save(job, durable=True)
                 try:
                     self._mqtt.publish_order(order)
                 except Exception as exc:
@@ -1936,7 +1975,8 @@ class JobCoordinator:
         풀이 동안 API·State 처리가 락을 기다리지 않게 하려는 것이다. 풀이 결과는 다시 락을 잡고 그때 상태로 반영한다
         (`_apply_opt_plan` 이 작업 상태를, `dispatch` 가 로봇 가용성을 다시 확인한다).
         """
-        self._allocate_locked(now)
+        with self._store.batch():   # 한 주기의 대기 사유 갱신을 jobs.json 한 번 쓰기로 묶는다 (QA D-17)
+            self._allocate_locked(now)
         self._solve_opt_requests()
 
     @_serialized
@@ -2653,6 +2693,7 @@ class JobCoordinator:
     def tick_safety(self, now: Optional[float] = None) -> dict:
         """교착·정체 감지, 안전한 예약 회수, 유휴 로봇 비켜주기, 경로 교차 예고. 배정 루프가 1초마다 부른다."""
         now = time.time() if now is None else now
+        self._confirm_lost()
         traffic = self.traffic
         analysis = traffic.analyze(now, self._ctl)
         traffic.obstacles.update(now)
@@ -2721,10 +2762,19 @@ class JobCoordinator:
     def _on_fleet_event(self, event: FleetEvent) -> None:
         if event.kind == "connection":
             if event.record.connection in (ConnectionState.OFFLINE, ConnectionState.CONNECTION_BROKEN):
-                self._on_robot_lost(event.robot_id, event.record.connection.value)
+                if LOST_CONFIRM_S <= 0:
+                    self._on_robot_lost(event.robot_id, event.record.connection.value)
+                else:
+                    self._lost_pending.setdefault(event.robot_id, {"at": time.monotonic(),
+                                                                   "connection": event.record.connection.value})
+            else:
+                self._lost_pending.pop(event.robot_id, None)
             return
         if event.kind != "state":
             return
+        if event.robot_id in self._lost_pending and event.record.liveness(self._fleet.stale_after) == RobotLiveness.ONLINE:
+            self._lost_pending.pop(event.robot_id, None)   # 끊김 소식 뒤에도 보고가 온다: 늦게 온 옛 소식
+        self._detect_orphan_order(event.robot_id, event.record.state)
         self._check_quarantine(event.robot_id, event.record)
         working = [j for j in self._store.jobs_for_robot(event.robot_id)
                    if j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)]
@@ -3067,6 +3117,28 @@ class JobCoordinator:
     # 12/5 팀장 결정: 연결 끊김(OFFLINE·LWT)·오류(ERROR·FATAL)만 복제해 재배정한다. STALE(보고 지연)·수신 불명확·
     # 운영자 취소는 복제하지 않는다. 복제 뒤 원래 로봇은 옛 오더를 CANCEL 하고 취소 확인(orderId 비움) 전까지 배정 제외.
 
+    def _confirm_lost(self) -> None:
+        """유예가 지난 끊김을 장애로 확정한다 (tick_safety, 1초). FMS 의 브로커 연결이 그사이 끊겼으면 버린다."""
+        if not self._lost_pending:
+            return
+        now = time.monotonic()
+        dropped_at = getattr(self._mqtt, "last_disconnect_mono", None)
+        for robot_id, pending in list(self._lost_pending.items()):
+            if not getattr(self._mqtt, "connected", True) or (dropped_at is not None and dropped_at >= pending["at"] - 0.5):
+                # 브로커 재시작·FMS 쪽 단절: 로봇이 정말 죽었는지 알 수 없다. 재접속 뒤 State·connection 으로 다시 판단하고,
+                # 보고가 끝내 없으면 STALE(복제 없음, robot_offline 알림)로 남는다
+                del self._lost_pending[robot_id]
+                log.warning("%s 끊김(%s)은 FMS 브로커 연결이 끊긴 때라 장애로 보지 않는다", robot_id, pending["connection"])
+                self._event("robot.disconnect_ignored", None, "warning", site_id=self._site_of(robot_id),
+                            robot_id=robot_id, connection=pending["connection"], reason="broker")
+                continue
+            if now - pending["at"] < LOST_CONFIRM_S:
+                continue
+            del self._lost_pending[robot_id]
+            record = self._fleet.get(robot_id)
+            if record is not None and record.liveness(self._fleet.stale_after) in (RobotLiveness.LOST, RobotLiveness.OFFLINE):
+                self._on_robot_lost(robot_id, pending["connection"])
+
     def _on_robot_lost(self, robot_id: str, connection: str) -> None:
         for job in self._store.jobs_for_robot(robot_id):
             if job.status in (JobStatus.ASSIGNED, JobStatus.WORKING):
@@ -3117,6 +3189,39 @@ class JobCoordinator:
             return None
         target = next((c.target for c in job.commands[job.done_commands:] if c.kind == "drop"), None)
         return (held, target) if target else None
+
+    def _job_of_order(self, order_id: str) -> Optional[Job]:
+        """오더 id 의 작업 (job_id, job_id-r1 재경로, 다층 stage 접미사)."""
+        candidate = order_id
+        for _ in range(3):
+            try:
+                return self._store.get(candidate)
+            except (JobNotFound, JobError):
+                pass
+            if "-" not in candidate:
+                return None
+            candidate = candidate.rsplit("-", 1)[0]
+        return None
+
+    def _detect_orphan_order(self, robot_id: str, state) -> None:
+        """로봇이 이 FMS 가 그 로봇에 맡긴 적 없는(이미 실패·재배정된) 작업의 오더를 실행 중이면 취소하고 배정에서 뺀다.
+
+        장애 재배정 뒤 배정 제외(_quarantine)는 메모리에만 있어 FMS 가 재시작하면 사라진다. 그 뒤 통신이 돌아온 원래 로봇은
+        옛 오더를 계속 실행해 복제 작업과 같은 일을 두 로봇이 한다 (QA D-02). jobs.json 의 작업 상태로 다시 판단한다.
+        작업을 찾지 못하는 오더(수동 send_order 등)와 성공·취소로 끝난 작업의 오더는 건드리지 않는다."""
+        if state is None or not state.order_id or robot_id in self._quarantine or state.order_id.endswith("-ai-probe"):
+            return
+        job = self._job_of_order(state.order_id)
+        if job is None:
+            return
+        mine = job.robot_id == robot_id and job.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)
+        if mine or job.status in (JobStatus.SUCCESS, JobStatus.CANCELED):
+            return
+        log.warning("로봇 %s 가 맡지 않은 작업 %s(%s, 담당 %s)의 오더 %s 를 실행 중 — 취소하고 배정 제외",
+                    robot_id, job.job_id, job.status.value, job.robot_id, state.order_id)
+        self._quarantine[robot_id] = {"order_id": state.order_id, "job_id": job.job_id, "last_cancel": 0.0}
+        self._event("robot.orphan_order", None, "warning", site_id=self._site_of(robot_id), robot_id=robot_id,
+                    job_id=job.job_id, order_id=state.order_id, job_status=job.status.value, owner=job.robot_id)
 
     def _check_quarantine(self, robot_id: str, record) -> None:
         q = self._quarantine.get(robot_id)

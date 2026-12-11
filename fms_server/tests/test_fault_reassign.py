@@ -85,6 +85,7 @@ def test_stale_does_not_clone(env):
     app.state.fleet.get('AMR-001')   # 보고만 끊긴다 (connection 은 ONLINE)
     with app.state.fleet._lock:
         app.state.fleet._robots['AMR-001'].last_state_at = time.time() - 60
+        app.state.fleet._robots['AMR-001'].last_state_mono = time.monotonic() - 60
     coord.allocate_pending()
     coord.tick_safety()
     assert job.status == JobStatus.ASSIGNED and clones(jobs, job) == []

@@ -31,6 +31,9 @@ class KeyIn(BaseModel):
     role: str = "viewer"
 
 
+LOGIN_FAILED = "아이디 또는 비밀번호가 올바르지 않거나, 실패가 반복돼 잠시 잠겼습니다 (5회 실패 시 5분)"
+
+
 @router.post("/login")
 def login(body: LoginIn, request: Request):
     if not getattr(request.app.state.settings, "auth", False):
@@ -39,12 +42,12 @@ def login(body: LoginIn, request: Request):
         user = UserStore(request.app.state.db).authenticate(
             body.login_id, body.password.get_secret_value()
         )
-    except AccountLocked as exc:
-        raise HTTPException(status.HTTP_423_LOCKED, str(exc)) from None
-    except InvalidCredentials as exc:
+    except (AccountLocked, InvalidCredentials):
+        # 잠긴 계정·없는 계정·틀린 비밀번호를 같은 응답으로 돌려준다: 응답으로 계정 존재가 드러나지 않게
+        # (OWASP ASVS 계정 열거 방지, QA D-19). 잠금 여부는 서버 로그·DB 에만 남는다.
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
-            str(exc),
+            LOGIN_FAILED,
             headers={"WWW-Authenticate": "Bearer"},
         ) from None
 

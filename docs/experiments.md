@@ -20,7 +20,7 @@
 
 - 항목: `scenario_id, name, map_id, cond, robot_count, duration_sec, seeds, yaml, sha256, created_by, created_at, updated_at, run_command`.
 - `run_command` 는 화면의 [실행 명령 복사] 용 `.venv/bin/python experiments/runner.py run --scenario <name> --seed <첫 seed> --fms <FMS_PUBLIC_URL>` 이다 (AMR-simulator 리포 루트에서 실행).
-- 오류: YAML 422 `{code: "ERR-2008", detail: "3번째 줄: robots 는 1~50 이어야 한다 …", errors: [{line, field, reason}]}` (MSG-111, 모든 오류를 한 번에), 없음 404 `ERR-3008`, 이름 중복 409 `ERR-3007`. 요청에 `name` 을 주면 YAML 의 `name` 과 같아야 한다.
+- 오류: YAML 422 `{code: "ERR-2008", detail: "3번째 줄: robots 는 1~50 이어야 한다 …", errors: [{line, field, reason}]}` (MSG-111, 모든 오류를 한 번에), 없음 404 `ERR-3008`, 이름 중복 409 `ERR-3007`. 요청에 `name` 을 주면 YAML 의 `name` 과 같아야 한다. YAML 별칭(`&이름`·`*이름`)은 쓸 수 없고(별칭 폭탄 방지) 크기는 256 KB 까지다.
 - 저장·삭제는 이벤트 `experiment.scenario_saved` / `experiment.scenario_deleted` 로 남는다.
 
 ## YAML 스키마

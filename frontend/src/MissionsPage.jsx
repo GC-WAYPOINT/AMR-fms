@@ -146,6 +146,8 @@ function MissionRequestModal({ site, onClose, onDone }) {
   const [previewError, setPreviewError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)                    // 같은 렌더에서 두 번 눌러도 한 번만 보낸다
+  const idempotencyKey = useRef(crypto.randomUUID())  // 이 폼의 요청 키: 재시도·중복 제출은 같은 미션 (QA D-22)
   const needsItem = form.mission_type === 'SUPPLY' || form.mission_type === 'EXCHANGE'
   const backdropDown = useRef(false)
 
@@ -190,14 +192,19 @@ function MissionRequestModal({ site, onClose, onDone }) {
     event.preventDefault()
     if (!form.station) return setError('대상 스테이션을 고르세요.')                     // MSG-020
     if (needsItem && !form.item_code) return setError('공급·교체는 자재를 골라야 합니다.')   // MSG-020
+    if (submitting.current) return
+    submitting.current = true
     setBusy(true)
     setError('')
     try {
-      const created = await request(`/sites/${encodeURIComponent(site)}/missions`, { method: 'POST', body: JSON.stringify(body()) })
+      const created = await request(`/sites/${encodeURIComponent(site)}/missions`, {
+        method: 'POST', body: JSON.stringify(body()), headers: { 'Idempotency-Key': idempotencyKey.current },
+      })
       onDone(created)
     } catch (err) {
       setError(err.message)
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }

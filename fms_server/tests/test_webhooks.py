@@ -94,7 +94,8 @@ def test_queue_survives_restart_and_config_persists(setup, tmp_path):
     assert again.pending() == 0 and again.list() == []
 
 
-def test_real_http_post_to_local_receiver(tmp_path):
+def test_real_http_post_to_local_receiver(tmp_path, monkeypatch):
+    monkeypatch.setenv("FMS_WEBHOOK_ALLOW_HOSTS", "127.0.0.1")   # 루프백은 허용 목록에 있을 때만
     received = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -134,3 +135,25 @@ def test_webhook_api():
         assert any(h["id"] == hook_id for h in c.get("/api/v1/webhooks").json()["webhooks"])
         assert c.delete(f"/api/v1/webhooks/{hook_id}").status_code == 200
         assert c.delete(f"/api/v1/webhooks/{hook_id}").status_code == 404
+
+
+def test_internal_destinations_are_rejected(tmp_path, monkeypatch):
+    """SSRF: 메타데이터·루프백·사설 주소 등록 거절, 허용 목록·사설 허용 스위치 (QA D-15)."""
+    from fms_server.webhooks import WebhookError, blocked_destination
+    monkeypatch.delenv("FMS_WEBHOOK_ALLOW_HOSTS", raising=False)
+    monkeypatch.delenv("FMS_WEBHOOK_ALLOW_PRIVATE", raising=False)
+    events = EventLog(tmp_path)
+    try:
+        manager = WebhookManager(events, tmp_path)
+        for url in ("http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:1883/", "http://10.0.0.5/hook",
+                    "http://[::1]/h", "http://localhost/h", "http://0.0.0.0/h"):
+            with pytest.raises(WebhookError):
+                manager.save({"url": url})
+        assert blocked_destination("http://example.com/h", resolve=False) is None
+        monkeypatch.setenv("FMS_WEBHOOK_ALLOW_PRIVATE", "1")
+        assert blocked_destination("http://10.0.0.5/hook", resolve=False) is None
+        assert blocked_destination("http://169.254.169.254/", resolve=False)      # 링크 로컬은 늘 막는다
+        monkeypatch.setenv("FMS_WEBHOOK_ALLOW_HOSTS", "mes.internal,127.0.0.1")
+        assert blocked_destination("http://127.0.0.1:9000/h", resolve=False) is None
+    finally:
+        events.stop()

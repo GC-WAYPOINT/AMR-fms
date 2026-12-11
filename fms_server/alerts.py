@@ -211,6 +211,7 @@ class AlertManager:
             log.exception("알림 규칙 평가 실패")
             return
         state_rules = ("robot_error", "robot_offline", "battery_critical", "job_pending", "deadlock",
+                       "robot_id_conflict", "map_sync_failed", "robot_blocked",
                        "elevator_stale", "elevator_fault", "elevator_attention", "anomaly")
         for key, alert in wanted.items():
             self.open(alert.pop("rule"), key, alert.pop("message"), **alert)
@@ -232,6 +233,10 @@ class AlertManager:
                     if record is None:
                         continue
                     common = dict(site_id=site.site_id, robot_id=robot_id)
+                    if record.id_conflict():
+                        wanted[f"robot_id_conflict:{robot_id}"] = dict(
+                            common, rule="robot_id_conflict", severity="error",
+                            message=f"로봇 ID {robot_id} 충돌 의심: 접속이 반복되거나 위치가 튄다 — 같은 ID 로봇이 두 대인지 확인, 배정 중지")
                     liveness = record.liveness(fleet.stale_after)
                     if liveness in (RobotLiveness.LOST, RobotLiveness.STALE):
                         since = self._offline_since.setdefault(robot_id, now)
@@ -245,6 +250,16 @@ class AlertManager:
                     if state is None or liveness != RobotLiveness.ONLINE:
                         continue
                     fatal = [e.error_type for e in state.errors if e.level == ErrorLevel.FATAL]
+                    sync = next((e for e in state.errors if e.error_type == "MAP_SYNC_FAILED"), None)
+                    blocked = next((e for e in state.errors if e.error_type == "BLOCKED"), None)
+                    if blocked is not None:   # 로봇이 장애물·다른 로봇에 60초 넘게 막혀 서 있다 (시뮬레이터 BLOCKED 경고)
+                        wanted[f"robot_blocked:{robot_id}"] = dict(
+                            common, rule="robot_blocked", severity="warning",
+                            message=f"로봇 {robot_id} 막혀 정지: {blocked.description or ''}"[:300])
+                    if sync is not None:   # 로봇은 WARNING 으로 보고한다 (FR-U-15)
+                        wanted[f"map_sync_failed:{robot_id}"] = dict(
+                            common, rule="map_sync_failed", severity="warning",
+                            message=f"로봇 {robot_id} 맵 동기화 실패: {sync.description or ''}"[:300])
                     if state.state in (RobotState.ERROR, RobotState.EMERGENCY) or fatal:
                         label = "비상정지" if state.state == RobotState.EMERGENCY else "오류"
                         wanted[f"robot_error:{robot_id}"] = dict(

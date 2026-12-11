@@ -14,6 +14,9 @@ job = 이동/대기/도킹/주차 명령의 순서 묶음. site 스코프.
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
@@ -158,9 +161,16 @@ def create_job(site_id: str, body: CreateJobRequest, request: Request) -> JobOut
     store = _store(request)
     try:
         with _coordinator(request).lock:
+            fingerprint = None
             if body.external_id:
+                fingerprint = hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude={"external_id"}),
+                                                        sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 existing = store.by_external_id(site_id, body.external_id)
                 if existing is not None:
+                    if existing.external_hash and existing.external_hash != fingerprint:
+                        # 같은 키로 다른 주문이 왔다: 조용히 옛 작업을 돌려주면 새 주문이 사라진다 (QA D-22)
+                        raise HTTPException(status_code=409, detail=(
+                            f"external_id {body.external_id!r} 는 다른 내용의 작업 {existing.job_id} 에 이미 쓰였다"))
                     return JobOut.of(existing)   # 멱등: 같은 외부 주문은 한 번만 만든다
             commands = [c.model_dump(exclude_none=True) for c in body.commands]
             commands, groups = store.expand_group_commands(site_id, commands)   # target 'group:<이름>' (FR-S-15)
@@ -175,6 +185,9 @@ def create_job(site_id: str, body: CreateJobRequest, request: Request) -> JobOut
                 robot_group=body.robot_group, external_id=body.external_id, depends_on=body.depends_on,
                 target_groups=groups,
             )
+            if fingerprint is not None:
+                job.external_hash = fingerprint
+                store.save(job)
     except JobDependencyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None   # 설계서 ERR-4012
     except JobError as exc:

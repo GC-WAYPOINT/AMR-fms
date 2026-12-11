@@ -237,6 +237,11 @@ class SiteRegistry:
                     f"site {site_id} 에 로봇 {len(site.robots)}대가 등록돼 있다 "
                     "(force=true 로 강제 삭제)"
                 )
+            maps = self.map_store(site_id).list_maps() if not force else []
+            if maps:   # 설계서 FR-A-02: 로봇·맵이 남은 사이트는 삭제할 수 없다 (QA D-20)
+                raise SiteError(
+                    f"site {site_id} 에 맵 {len(maps)}개가 있다 — 맵을 먼저 지우거나 force=true 로 강제 삭제"
+                )
             del self._sites[site_id]
             shutil.rmtree(self._site_dir(site_id), ignore_errors=True)
             log.info("site 삭제: %s", site_id)

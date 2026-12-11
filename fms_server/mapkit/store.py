@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import unicodedata
 import logging
 import os
 import shutil
@@ -165,7 +166,7 @@ class MapStore:
         if not name.strip() or len(name) > 128:
             raise MapStoreError("맵 이름은 1~128자여야 한다")
         for m in self.list_maps():
-            if m.map_id != map_id and m.name == name:
+            if m.map_id != map_id and unicodedata.normalize("NFC", m.name) == unicodedata.normalize("NFC", name):
                 raise MapNameConflict(f"같은 이름의 맵이 이미 있다: {name!r} ({m.map_id})")
 
     # -- 경로 헬퍼 ------------------------------------------------------
@@ -197,6 +198,9 @@ class MapStore:
         새 맵이면 `default_name`(없으면 맵 메타의 이름)을 쓰되 겹치면 번호를 붙인다.
         """
         _check_id(map_id)
+        # 한글 이름은 NFC 로 저장·비교한다. macOS 파일명 등에서 온 NFD 「1층」이 다른 이름으로 들어가지 않게 (QA D-21)
+        name = unicodedata.normalize("NFC", name) if name is not None else None
+        default_name = unicodedata.normalize("NFC", default_name) if default_name is not None else None
         if not {"grid_cfg.grid", FMS_MAP_NAME}.intersection(files):
             raise MapStoreError("grid_cfg.grid 또는 fms_map.json이 필요하다")
 

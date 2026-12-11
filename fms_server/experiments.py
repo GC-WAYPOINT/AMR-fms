@@ -194,11 +194,21 @@ def _infer_cond(name: str) -> Optional[str]:
     return None
 
 
+MAX_YAML_CHARS = 256 * 1024
+
+
 def validate_yaml(text: str, registry=None) -> Validated:
     """FL-05 YAML 을 검증한다. 오류가 하나라도 있으면 ScenarioError (모든 오류를 줄 번호와 함께)."""
     if not isinstance(text, str) or not text.strip():
         raise ScenarioError([{"line": None, "field": None, "reason": "YAML 이 비어 있다"}])
+    if len(text) > MAX_YAML_CHARS:
+        raise ScenarioError([{"line": None, "field": None, "reason": f"YAML 이 너무 크다 ({len(text):,}자, 상한 {MAX_YAML_CHARS:,}자)"}])
     try:
+        # 별칭(*a)은 시나리오에 필요 없고, 별칭 폭탄(billion laughs)은 펼치는 데 끝이 없다 (QA D-08): 펼치기 전에 거절
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            if isinstance(event, yaml.AliasEvent):
+                raise ScenarioError([{"line": event.start_mark.line + 1, "field": None,
+                                      "reason": "YAML 별칭(*이름)은 쓸 수 없다. 값을 직접 적는다"}])
         root = yaml.compose(text, Loader=yaml.SafeLoader)
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:

@@ -110,6 +110,10 @@ FR-S-10 (설계서 UC-S05, 2026-12-05 팀장 결정: 조건부 자동 재배정)
 - 복제: 로봇 연결 끊김(connection `OFFLINE`·LWT `CONNECTION_BROKEN`) 또는 오류(`ERROR` 상태·`FATAL` 오류)로 진행 중 작업이 끝나면 원래 작업은 `failed`(사유), 같은 명령의 새 `pending` 작업(`retry_of` = 원래 작업, `job.reassigned` 이벤트)을 만든다. 배정 루프가 다음 tick(1초)에 다른 로봇에 배정한다.
 - 복제 안 함: STALE(보고만 늦음, `robot_offline` 알림만)·다른 오더로 전환(수신 불명확)·운영자 취소·시스템 작업(충전·대기 위치).
 - 돌아온 로봇: 장애 뒤 그 로봇은 배정에서 빠진다. 옛 오더를 이어 가려고 하면 `CANCEL_ORDER` 를 보내고(2초 간격), State 의 `order_id` 가 비면 다시 배정 대상이 된다 (`robot.fault_cleared`). 수동 배정도 막는다.
+- FMS 를 재시작해 배정 제외 목록을 잊었어도 같다: 로봇이 보고한 `order_id` 의 작업이 `failed`·`pending` 이거나 다른 로봇 담당이면 그 로봇을 배정에서 빼고 오더를 취소한다 (`robot.orphan_order` 이벤트). 작업을 찾을 수 없는 오더(수동 `send_order` 등)와 성공·취소로 끝난 작업의 오더는 건드리지 않는다.
+- 끊김은 `FMS_LOST_CONFIRM_S`(기본 1.5초) 뒤에 장애로 확정한다. 그사이 로봇 State 가 다시 오거나 FMS 자신의 브로커 연결이 끊기면 장애로 보지 않는다 (`robot.disconnect_ignored`): 브로커가 종료될 때 접속 중인 로봇 전부의 LWT 를 내보내므로, 바로 확정하면 브로커 재시작만으로 모든 작업이 실패·복제된다. 이때 정말 죽은 로봇은 STALE 로 남아 `robot_offline` 알림이 열린다.
+- 끊김 소식이 늦게 와도 작업을 복제하지 않는다: 마지막 State 보다 1초 넘게 오래된 timestamp 의 `OFFLINE` 은 버린다. LWT(`CONNECTION_BROKEN`)는 접속 시각이 찍혀 있어 거르지 않지만, 그 뒤에 State 가 또 오면 로봇을 다시 ONLINE 으로 본다.
+- 배정은 오더를 보내기 전에 `jobs.json` 에 바로 쓴다 (`FMS_JOBS_PERSIST_DELAY` 를 켜도). 쓰기 창 안에서 FMS 가 죽어도 재시작 후 같은 작업을 다른 로봇에 또 배정하지 않는다.
 - 적재 후 장애: PICK 을 마치고 DROP 전에 장애가 나면 복제하지 않는다 (다른 로봇은 그 컨테이너를 들 수 없다). `fault_loaded` 알림을 내고, 로봇이 돌아와 오류 없이 오더를 비우면 원래 목적지로 내려놓는 DROP_ONLY 작업(drop 하나, 같은 로봇, `retry_of` = 원래 작업)을 만든다. 움직일 수 없으면 운영자가 처리한다.
 - 미션 작업이면 복제·DROP_ONLY 가 `retry_of` 로 원래 미션 자리를 이어 받아 미션이 보류되지 않는다.
 
@@ -175,6 +179,9 @@ FR-S-10 (설계서 UC-S05, 2026-12-05 팀장 결정: 조건부 자동 재배정)
 | `mission_on_hold` | 미션 작업 실패·취소로 미션 보류 (선행 실패 정책 HOLD) | 운영자 확인(ack) |
 | `mission_cleanup_needed` | 미션 취소 뒤 로봇에 실린 컨테이너를 내려놓을 빈 버퍼가 없음 | 운영자 확인(ack) |
 | `estop_timeout` | 비상정지 명령(API-065) 뒤 2초 안에 EMERGENCY 보고 없음 | 운영자 확인(ack), 또는 늦게라도 EMERGENCY 보고 |
+| `map_sync_failed` | 로봇이 `MAP_SYNC_FAILED` 경고 보고 (맵 번들 내려받기·풀기 실패, FR-U-15) | 경고가 사라지면 자동 |
+| `robot_blocked` | 로봇이 장애물·다른 로봇에 60초 넘게 막혀 `BLOCKED` 경고 보고 | 자동 |
+| `robot_id_conflict` | 같은 robot_id 두 대 의심: 20초 안에 connection 이 6번 바뀌거나 위치가 A→B→A 로 3번 튐. 60초 동안 배정에서 뺀다 | 자동 (신호가 60초 없으면) |
 
 실시간은 WebSocket `GET /api/v1/events/stream?site=` — 기록된 이벤트를 그대로 흘린다 (`robot.usage` 제외). 알림은 `alert.opened` / `alert.resolved` / `alert.acked` 이벤트로 온다.
 
@@ -189,7 +196,9 @@ FR-S-10 (설계서 UC-S05, 2026-12-05 팀장 결정: 조건부 자동 재배정)
 
 ## 외부 연동
 
-**외부 주문**: `POST /api/v1/sites/{site}/jobs` `{commands, auto_assign: true, external_id, priority, not_before, deadline, robot_group}`. 같은 `external_id` 로 다시 요청하면 새로 만들지 않고 기존 작업을 돌려준다 (멱등).
+**외부 주문**: `POST /api/v1/sites/{site}/jobs` `{commands, auto_assign: true, external_id, priority, not_before, deadline, robot_group}`. 같은 `external_id` 로 다시 요청하면 새로 만들지 않고 기존 작업을 돌려준다 (멱등). 같은 키로 본문이 다르면 409 다 (새 주문이 조용히 사라지지 않게).
+
+**미션 중복 제출**: `POST /api/v1/sites/{site}/missions` 에 `Idempotency-Key` 헤더를 붙이면 같은 키·같은 본문의 재요청은 처음 만든 미션을 돌려준다(10분, 서버 메모리). 같은 키·다른 본문은 409. 미션 요청 화면은 폼마다 키를 붙인다.
 
 **Webhook**: 현장 설정 화면 또는 `/api/v1/webhooks` (GET·POST, `/{id}` PUT·DELETE). 이벤트를 JSON 그대로 POST 한다.
 
@@ -197,6 +206,7 @@ FR-S-10 (설계서 UC-S05, 2026-12-05 팀장 결정: 조건부 자동 재배정)
 - `secret` 을 주면 `X-FMS-Signature: sha256=<본문의 HMAC-SHA256 hex>` 헤더를 붙인다. 수신 쪽에서 같은 방법으로 계산해 비교한다.
 - 2xx 가 아니면 2, 4, 8 … 초(최대 300초) 간격으로 8번까지 다시 보내고 버린다 (`webhook.dropped` 이벤트). 대기열은 `events.db` 에 있어 재시작해도 남는다.
 - 같은 이벤트가 두 번 갈 수 있다. 수신 쪽은 이벤트 `id` 로 중복을 거른다.
+- 내부 주소로는 보내지 않는다 (SSRF 방지): 루프백·링크 로컬(169.254.169.254 클라우드 메타데이터 포함)·사설 대역 주소를 등록하면 422, 등록 뒤 DNS 가 그런 주소로 풀려도 보내지 않는다. 사내 시스템이 사설 주소에 있으면 `FMS_WEBHOOK_ALLOW_HOSTS`(호스트·주소 쉼표 목록) 또는 `FMS_WEBHOOK_ALLOW_PRIVATE=1`(사설 대역만, 루프백·링크 로컬은 계속 막음).
 
 ## 인증
 
@@ -212,7 +222,7 @@ FR-S-10 (설계서 UC-S05, 2026-12-05 팀장 결정: 조건부 자동 재배정)
 - 켰는데 키가 없으면 시작할 때 admin 키를 만든다. `FMS_ADMIN_KEY` 가 있으면 그 값을 쓰고, 없으면 무작위 키를 서버 로그에 한 번 찍는다.
 - 키 관리: 현장 설정 화면 또는 `/api/v1/auth/keys` (GET·POST, `/{name}` DELETE). 마지막 admin 키는 지울 수 없다. `GET /api/v1/auth/me` 는 키 없이도 열려 있다.
 - `POST /api/v1/auth/login`은 `FMS_AUTH=1`일 때 아이디·비밀번호를 확인하고, 해시만 저장하는 bearer 액세스 토큰을 발급한다. 토큰은 8시간 유효하며 요청마다 계정의 활성 여부와 현재 역할을 확인한다. `ADMIN`은 admin, `OPERATOR`는 operator, `TRAINER`는 viewer 권한으로 매핑한다.
-- 비밀번호를 5회 연속 틀리면 계정을 5분간 잠그며, 잠금 만료 후 다시 로그인할 수 있다. 정상 로그인이나 관리자의 비밀번호 초기화는 실패 횟수와 잠금을 초기화한다.
+- 비밀번호를 5회 연속 틀리면 계정을 5분간 잠그며, 잠금 만료 후 다시 로그인할 수 있다. 잠긴 계정·없는 계정·틀린 비밀번호는 같은 401 응답이다 (응답으로 계정 존재가 드러나지 않게). 정상 로그인이나 관리자의 비밀번호 초기화는 실패 횟수와 잠금을 초기화한다.
 - 계정 관리는 `FMS_AUTH=1`일 때 admin API 키로 `/api/v1/users` (GET·POST), `/{user_id}` (GET·PATCH·DELETE), `/{user_id}/password` (POST)를 사용한다. 첫 활성 ADMIN도 이 API로 만든다. `Data.sql`에 기본 계정이나 기본 비밀번호는 넣지 않는다.
 - 사용자 역할은 스키마에 맞춰 `ADMIN`, `OPERATOR`, `TRAINER`를 쓴다. 비밀번호는 bcrypt cost 12로 저장하며 8자 이상, UTF-8 기준 72바이트 이하여야 한다. 초기화하면 로그인 실패 횟수와 잠금을 지운다.
 - 첫 계정은 활성 ADMIN이어야 하며, 계정이 만들어진 뒤에는 활성 ADMIN을 최소 한 명 유지한다. 다른 업무 기록이 외래키로 참조 중인 계정은 삭제할 수 없으며 409를 돌려준다. 이런 계정은 `is_active=false`로 비활성화한다.

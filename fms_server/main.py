@@ -108,7 +108,10 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     models = ModelRegistry(settings.ai_dir, events=events)
     datasets = DatasetCatalog(settings.ai_dataset_dir)
     ai = AIAdapter(timeout_ms=settings.ai_timeout_ms, breaker_after=settings.ai_breaker_after, events=events)
-    ai.reload(models)
+    try:
+        ai.reload(models)
+    except Exception:   # 모델 계약 오류가 있어도 FMS 는 규칙값으로 뜬다 (QA D-06)
+        log.exception("AI 모델 적재 실패 — 규칙값으로 시작")
     fleet = Fleet(stale_after=settings.robot_stale_after)
     mqtt = FmsMqttClient(fleet, settings)
     coordinator = SiteCoordinator(fleet, registry, mqtt, settings.public_url, robot_token=settings.robot_token)

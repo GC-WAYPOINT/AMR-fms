@@ -15,6 +15,10 @@ location 은 현장마다 이름으로 가리키므로 설계서의 `/missions` 
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -218,10 +222,38 @@ def get_mission(request: Request, site_id: str, mission_id: int):
     return out
 
 
+# Idempotency-Key 헤더 -> (만료 시각, 본문 해시, mission_id). 더블 클릭·재시도로 같은 미션이 여러 번 생기지 않게 (QA D-22).
+# 프로세스 메모리에만 둔다 (재시작하면 잊는다). 같은 키의 동시 요청은 _IDEMPOTENCY_LOCK 으로 줄 세운다.
+_IDEMPOTENCY: dict[tuple, tuple[float, str, int]] = {}
+_IDEMPOTENCY_LOCK = threading.Lock()
+IDEMPOTENCY_TTL_S = 600.0
+
+
 @router.post("/sites/{site_id}/missions", status_code=201)
 def create_mission(request: Request, site_id: str, body: CreateMissionRequest):
     _check_site(request, site_id)
     identity = resolve_identity(request) or {}
+    key = (request.headers.get("Idempotency-Key") or "").strip()[:128]
+    if not key:
+        return _create_mission(request, site_id, body, identity)
+    digest = hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    slot = (id(request.app), site_id, identity.get("user_id"), key)
+    with _IDEMPOTENCY_LOCK:
+        now = time.monotonic()
+        for k in [k for k, v in _IDEMPOTENCY.items() if v[0] < now]:
+            del _IDEMPOTENCY[k]
+        hit = _IDEMPOTENCY.get(slot)
+        if hit is not None:
+            if hit[1] != digest:
+                raise HTTPException(status_code=409, detail="같은 Idempotency-Key 로 다른 내용의 미션을 요청했다")
+            mission = _planner(request).get(hit[2])
+            return _mission_out(request, mission, detail=True)
+        out = _create_mission(request, site_id, body, identity)
+        _IDEMPOTENCY[slot] = (now + IDEMPOTENCY_TTL_S, digest, out["mission_id"])
+        return out
+
+
+def _create_mission(request: Request, site_id: str, body: CreateMissionRequest, identity: dict):
     try:
         result = _planner(request).create(
             site_id, body.mission_type, body.station, item_code=body.item_code, priority=body.priority,

@@ -1,6 +1,13 @@
 .admin-layout {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
+}
+
+/* 그리드 칸은 기본 min-width: auto 라 넓은 표·도구줄이 칸을 밀어 화면 전체가 가로로 넘친다 (1280px 에서 1451px, QA D-23).
+   칸을 화면 폭에 묶고 넓은 내용은 .table-scroll 안에서만 가로로 스크롤한다. */
+.admin-layout > * {
+  min-width: 0;
 }
 
 .admin-layout .page-heading h1 {
