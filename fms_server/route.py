@@ -24,6 +24,8 @@ stage 종류 (`t`):
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import math
 from collections import deque
 from typing import Optional
@@ -76,6 +78,54 @@ _DISTANCES: dict[tuple, list] = {}
 _DISTANCE_CACHE_MAX = 512
 
 
+_FIELDS: "OrderedDict[tuple, tuple]" = OrderedDict()   # (id(model), 출발 칸) -> (weakref, 칸별 거리 float32)
+_FIELD_CACHE_MAX = 48            # 거리장 하나가 0.25 m 격자 칸 수 × 4 바이트 (cleanroom2 약 1.4 MB)
+_GRAPHS: dict[int, tuple] = {}   # id(model) -> (weakref, scipy CSR 격자 그래프)
+
+
+def _distance_field(model, blocks, src):
+    """src 칸에서 모든 칸까지 8방향 격자 거리 (칸 단위). scipy 가 없으면 None (호출자가 순수 파이썬 탐색).
+
+    배정 루프의 후보 순위(assign.rank_candidates)가 목적지에서 로봇들까지 거리를 구하는데, 로봇 위치가 계속 바뀌어
+    결과 메모가 맞지 않고 큰 맵(cleanroom2)에서 파이썬 다익스트라가 한 번에 1~2 초 걸려 배정 주기가 2~3 초가 됐다
+    (2026-12-12 에이징). 목적지는 몇십 곳뿐이라 목적지별 거리장을 기억한다."""
+    import weakref
+
+    import numpy as np
+    try:
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import dijkstra
+    except ImportError:
+        return None
+    key = (id(model), src)
+    hit = _FIELDS.get(key)
+    if hit is not None and hit[0]() is model:
+        _FIELDS.move_to_end(key)
+        return hit[1]
+    rows, cols = blocks.shape
+    graph = _GRAPHS.get(id(model))
+    if graph is None or graph[0]() is not model:
+        idx = np.arange(rows * cols).reshape(rows, cols)
+        src_i, dst_i, wts = [], [], []
+        for dr, dc, cost in ((-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+                             (-1, -1, 1.4142), (-1, 1, 1.4142), (1, -1, 1.4142), (1, 1, 1.4142)):
+            r0, r1 = max(0, -dr), rows - max(0, dr)
+            c0, c1 = max(0, -dc), cols - max(0, dc)
+            ok = blocks[r0:r1, c0:c1] & blocks[r0 + dr:r1 + dr, c0 + dc:c1 + dc]
+            src_i.append(idx[r0:r1, c0:c1][ok])
+            dst_i.append(idx[r0 + dr:r1 + dr, c0 + dc:c1 + dc][ok])
+            wts.append(np.full(int(ok.sum()), cost))
+        csr = csr_matrix((np.concatenate(wts), (np.concatenate(src_i), np.concatenate(dst_i))), shape=(rows * cols,) * 2)
+        for k in [k for k, (ref, _) in _GRAPHS.items() if ref() is None]:
+            del _GRAPHS[k]
+        _GRAPHS[id(model)] = graph = (weakref.ref(model), csr)
+    field = dijkstra(graph[1], directed=True, indices=src[0] * cols + src[1]).astype(np.float32)
+    _FIELDS[key] = (weakref.ref(model), field)
+    while len(_FIELDS) > _FIELD_CACHE_MAX:
+        _FIELDS.popitem(last=False)
+    return field
+
+
 def path_distances(model, start_xy, goals) -> list[float]:
     """start_xy 에서 goals[i] 까지 맵 FREE 칸 위 최단 주행 거리 (8방향, 0.25 m 격자). 못 가면 inf.
 
@@ -126,6 +176,13 @@ def path_distances(model, start_xy, goals) -> list[float]:
     hit = _DISTANCES.get(memo)
     if hit is not None and hit[0]() is model:
         return list(hit[1])
+    field = _distance_field(model, blocks, src)
+    if field is not None:
+        # 출발점(배정에서는 목적지) 하나의 거리장 전체를 기억해 두면, 로봇 위치가 바뀌어도 탐색 없이 읽는다
+        for i, t in enumerate(targets):
+            if t is not None and math.isfinite(field[t[0] * cols + t[1]]):
+                out[i] = float(field[t[0] * cols + t[1]]) * cell
+        return out
     want = {t: [] for t in targets if t is not None}
     for i, t in enumerate(targets):
         if t is not None:

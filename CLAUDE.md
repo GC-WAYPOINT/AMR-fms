@@ -110,6 +110,6 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 ### 성능 규칙 (배정 루프)
 
 - 배정 루프(`allocator.py`)가 `JobCoordinator.lock` 을 오래 쥐면 MQTT State 처리·대시보드가 같이 밀려 존 허가가 늦어지고 처리량이 2~3배 떨어진다 (2026-12-09 원인). 락 안에서 A*·파일 읽기·큰 JSON 직렬화를 하지 않는다.
-- 구간 경로 예측은 `traffic.leg_forecast` 가 캐시 미스면 즉시 근사값을 돌려주고 `_leg_worker` 스레드가 락 밖에서 계산한다. 맵 manifest·모델·목적지 파일은 mtime 캐시(`mapkit/store.py`, `locations.py`)를 거친다. jobs.json 은 락 밖에서 쓴다 (`FMS_JOBS_PERSIST_DELAY`).
+- 구간 경로 예측은 `traffic.leg_forecast` 가 캐시 미스면 즉시 근사값을 돌려주고 `_leg_worker` 스레드가 락 밖에서 계산한다. 같은 구간 예측과 경로 벌점의 현장 공통 값(진행 작업·최근 생성 수)은 1초 기억한다(`PENALTY_MEMO_S`): 대기 작업 × 묶음 칸마다 다시 구하면 배정 주기가 3~8초가 된다. 후보 로봇 거리(`route.path_distances`)는 목적지별 거리장을 scipy 로 구해 기억한다 (2026-12-12 cleanroom2 에이징). 맵 manifest·모델·목적지 파일은 mtime 캐시(`mapkit/store.py`, `locations.py`)를 거친다. jobs.json 은 락 밖에서 쓴다 (`FMS_JOBS_PERSIST_DELAY`).
 - 2초 넘는 배정 주기·tick 구간은 경고 로그(`SLOW_STEP_S`, `SLOW_TICK_S`)로 남는다. 원인 추적은 `FMS_PROFILE_ALLOC=1` (배정 스레드 스택 표본). `faulthandler.dump_traceback_later` 는 쓰지 않는다 (프로세스가 멈춘다).
 - 성능을 건드리면 [test-guide](../AMR-simulator/docs/test-guide.md) 의 같은 조건 30분 시험으로 시간당 완료·느린 주기 수를 전후 비교한다.

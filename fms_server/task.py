@@ -21,6 +21,7 @@ from functools import wraps
 import logging
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -76,6 +77,10 @@ SLOW_TICK_S = 2.0             # 배정 한 주기가 이보다 오래 걸리면 
 # 곧 끊긴다 — 그 사이에 받은 끊김을 바로 장애로 보면 멀쩡한 로봇의 작업이 전부 실패·복제된다 (QA D-09).
 # 유예 동안 FMS 의 브로커 연결이 끊겼거나 로봇 State 가 다시 오면 장애로 보지 않는다. 0 이면 바로 확정 (단위 시험).
 LOST_CONFIRM_S = float(os.environ.get("FMS_LOST_CONFIRM_S", "1.5") or 0)
+# 로봇 보고(fleet 이벤트)를 paho 스레드에서 바로 처리하지 않고 전용 스레드로 넘긴다. paho 스레드가 코디네이터 락을 기다리면
+# MQTT keepalive 를 못 보내 브로커가 FMS 를 끊는다 (2026-12-12 cleanroom2 에이징: 약 1분마다 "exceeded timeout").
+# 0 이면 예전처럼 리스너에서 바로 처리한다 (단위 시험은 보고 직후 결과를 본다).
+FLEET_EVENT_THREAD = os.environ.get("FMS_FLEET_EVENT_THREAD", "1") not in ("0", "false", "")
 ROBOT_SPEED_M_S = 0.5       # 사전 배정 잠금(reassign_lock_sec)을 거리로 바꿀 때 쓰는 평균 속도 (assign.ROBOT_SPEED 와 같다)
 ROUTE_RETRY_SECONDS = 30.0   # 경로를 못 만든 게시물은 맵이 바뀌지 않으면 이 시간 동안 자동 배정을 다시 시도하지 않는다
 
@@ -777,6 +782,78 @@ def _serialized(method):
     return call
 
 
+class _FleetEventQueue:
+    """fleet 이벤트를 받아 전용 스레드("fleet-events")에서 handler 로 넘긴다.
+
+    State 는 로봇별로 마지막 것만 남긴다 (락이 밀린 동안 쌓인 옛 State 를 하나씩 처리할 필요가 없다 — State 는 누적 상태다).
+    connection·factsheet·removed 는 하나도 버리지 않고 받은 순서대로 넘긴다. 같은 로봇의 connection 뒤에 온 State 는
+    그 connection 보다 먼저 처리되지 않는다."""
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self._cv = threading.Condition()
+        self._items: deque = deque()        # [event] 상자 (State 상자는 새 State 로 내용을 바꾼다)
+        self._latest: dict[str, list] = {}  # robot_id -> 아직 처리 안 된 State 상자
+        self._busy = False
+        self._stopped = False
+        self.coalesced = 0                  # 합쳐서 건너뛴 옛 State 수 (관측용)
+        self._thread = threading.Thread(target=self._run, name="fleet-events", daemon=True)
+        self._thread.start()
+
+    def put(self, event) -> None:
+        with self._cv:
+            if event.kind == "state":
+                box = self._latest.get(event.robot_id)
+                if box is not None:
+                    box[0] = event
+                    self.coalesced += 1
+                    return
+                box = [event]
+                self._latest[event.robot_id] = box
+            else:
+                self._latest.pop(event.robot_id, None)   # 뒤에 오는 State 는 이 이벤트 다음 상자로
+                box = [event]
+            self._items.append(box)
+            self._cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cv:
+                while not self._items and not self._stopped:
+                    self._cv.wait()
+                if self._stopped and not self._items:
+                    return
+                box = self._items.popleft()
+                event = box[0]
+                if event.kind == "state" and self._latest.get(event.robot_id) is box:
+                    del self._latest[event.robot_id]
+                self._busy = True
+            try:
+                self._handler(event)
+            except Exception:
+                log.exception("fleet 이벤트 처리 실패 %s %s", event.kind, event.robot_id)
+            finally:
+                with self._cv:
+                    self._busy = False
+                    self._cv.notify_all()
+
+    def drain(self, timeout: float) -> bool:
+        end = time.monotonic() + timeout
+        with self._cv:
+            while self._items or self._busy:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cv.wait(left)
+        return True
+
+    def stop(self) -> None:
+        with self._cv:
+            self._stopped = True
+            self._cv.notify_all()
+        self._thread.join(timeout=5)
+
+
 class JobCoordinator:
     """
     job 을 로봇에 내려보내고(`dispatch`), 로봇 state 를 보고 job 상태를 옮긴다.
@@ -1231,7 +1308,11 @@ class JobCoordinator:
     # -- 수명 주기 ----------------------------------------------------
 
     def start(self) -> None:
-        self._unsubscribe = self._fleet.add_listener(self._on_fleet_event)
+        if FLEET_EVENT_THREAD:
+            self._fleet_events = _FleetEventQueue(self._on_fleet_event)
+            self._unsubscribe = self._fleet.add_listener(self._fleet_events.put)
+        else:
+            self._unsubscribe = self._fleet.add_listener(self._on_fleet_event)
         self._reconcile_elevator_leases()
         log.info("job 코디네이터 시작")
 
@@ -1239,6 +1320,15 @@ class JobCoordinator:
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+        queue = getattr(self, "_fleet_events", None)
+        if queue is not None:
+            queue.stop()
+            self._fleet_events = None
+
+    def drain_fleet_events(self, timeout: float = 5.0) -> bool:
+        """전용 스레드가 받은 로봇 보고를 다 처리할 때까지 기다린다 (시험·도구용)."""
+        queue = getattr(self, "_fleet_events", None)
+        return True if queue is None else queue.drain(timeout)
 
     def _ctl_do(self, name: str, *args, default=None):
         """승강기 제어기의 선택 기능 호출 (테스트용 가짜 제어기에는 없을 수 있다)."""

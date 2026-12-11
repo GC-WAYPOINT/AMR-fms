@@ -34,6 +34,9 @@ CONFLICT_LOOKAHEAD = 5.0      # 경로 교차 예고: 앞으로 이 시간(초) 
 CONFLICT_MIN_SPEED = 0.3      # 남은 경로 길이를 정할 때 쓰는 최소 속도 (m/s)
 PASS_HISTORY = 10            # 존 통과 시간 평균에 쓰는 최근 통과 수 (배정 스냅샷 avg_pass_s)
 ENTRY_WINDOW = 180.0         # 존 진입 시각을 이 시간(초)만큼 기억한다 (entries_1m/3m)
+PENALTY_MEMO_S = 1.0         # 경로 벌점의 현장 공통 값(진행 작업 목록 등)을 재사용하는 시간 (초)
+FORECAST_MEMO_S = 5.0        # 구간 예측(leg_forecast: 오더 순서·묶음 칸 고르기용 어림값)을 재사용하는 시간 (초).
+                             # 배정 주기가 1초마다라 1초로는 다음 주기에 다시 계산했다. 실제 경로 선택(prepare)은 늘 새로 구한다
 BEFORE_WAIT = ("대기 node 사용 중", "대기 node 주변 확인 대기", "반대 방향 통과 대기")
 GRID_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 QUEUE_JOIN_DISTANCE = 20.0  # m. 이만큼 가까워지기 전에는 대기열 자리를 잡지 않는다 (멀리서 줄 전체를 묶지 않게)
@@ -611,6 +614,11 @@ class TrafficController:
         self.data.setdefault("options", {})
         self.planners = {}
         self._job_zones = {}          # (현장, 맵, 버전, 첫·끝 지점) -> 지나는 존 (오더 순서 예측용)
+        # 배정 한 주기 안에서 같은 값을 여러 번 구하지 않게 짧게 기억한다 (PENALTY_MEMO_S). 대기 작업 31건 × 묶음 칸 10곳이면
+        # 주기마다 leg_forecast 가 310 번 불리고, 그때마다 작업 기록 전체(9천 건)를 정렬·시각 파싱하고 AI 예측을 다시 해
+        # 배정 주기가 3~8 초로 늘고 그동안 State 처리가 막혀 로봇이 모두 STALE 이 됐다 (2026-12-12 cleanroom2 에이징)
+        self._penalty_ctx: dict = {}      # (현장, 맵) -> (만료 단조 시각, 공통 값)
+        self._forecast_memo: dict = {}    # (구간 키, 작업) -> (만료, 결과)
         # 구간 경로(leg_forecast)는 배정 락 밖 스레드가 자기 planner 로 구한다: 락 안에서 A* 를 돌리면 대기 작업 x 묶음 칸
         # 수만큼 수십 초 락을 잡아 MQTT State 처리가 멈췄다 (12/9 묶음 시나리오 시간당 70 -> 24 건).
         self._leg_pending = {}        # cache_key -> (store, site, map_id, version, start, goal, state)
@@ -1185,8 +1193,18 @@ class TrafficController:
         crossed, length = cached
         if not crossed or self.options(job.site_id, map_id)["route_policy"] == "distance":
             return length, 0.0, []
+        # 진행 중인 작업은 자기 자신을 대기열에서 빼므로 작업별로, 대기 작업(로봇 없음)끼리는 같은 구간이면 결과가 같다
+        memo_key = (cache_key, job.job_id if job.robot_id else None)
+        mono = time.monotonic()
+        hit = self._forecast_memo.get(memo_key)
+        if hit is not None and hit[0] > mono:
+            return hit[1]
         _, forecast = self._route_penalties(job, map_id, start, goal, crossed)
-        return length, sum(item["expected_wait_s"] for item in forecast), forecast
+        result = (length, sum(item["expected_wait_s"] for item in forecast), forecast)
+        if len(self._forecast_memo) > 5000:
+            self._forecast_memo = {k: v for k, v in self._forecast_memo.items() if v[0] > mono}
+        self._forecast_memo[memo_key] = (mono + FORECAST_MEMO_S, result)
+        return result
 
     def _leg_request(self, cache_key, item):
         with self._leg_cv:
@@ -1252,25 +1270,10 @@ class TrafficController:
         now = time.time()
         key = self.key(job.site_id, map_id)
         leases = self.data["leases"]
-        active = [other for other in self.jobs.list(job.site_id)
-                  if other.job_id != job.job_id and not other.status.terminal and other.robot_id
-                  and other.traffic and other.traffic.get("map") == key]
-        moving = len({lease["robot"] for lease in leases.values()
-                      if lease["kind"] == "floor" and lease["map"] == key and not lease.get("future")
-                      and lease["robot"] != job.robot_id})
-        floor_cap = self.limit(job.site_id, map_id)
-        if floor_cap is None:
-            floor_cap = sum(1 for assignment in self.registry.get_site(job.site_id).robots.values()
-                            if assignment.map_id == map_id)
-
-        recent = 0
-        for other in self.jobs.list(job.site_id):
-            try:
-                created = datetime.fromisoformat(str(other.created_at).replace("Z", "+00:00")).timestamp()
-            except (TypeError, ValueError):
-                continue
-            recent += created >= now - 180
-        robot_count = max(1, len(self.registry.get_site(job.site_id).robots))
+        ctx = self._penalty_context(job.site_id, map_id, key, now)
+        active = [other for other in ctx["active"] if other.job_id != job.job_id]
+        moving = len({robot for robot in ctx["moving"] if robot != job.robot_id})
+        floor_cap, recent, robot_count = ctx["floor_cap"], ctx["recent"], ctx["robot_count"]
         heading = (goal.x - start.x, goal.y - start.y)
         penalties, forecast = {}, []
         for zone in zones:
@@ -1324,6 +1327,35 @@ class TrafficController:
                              "expected_wait_s": round(wait.seconds, 3), "source": wait.source,
                              "distance_cost_m": round(distance_cost, 3)})
         return penalties, forecast
+
+    def _penalty_context(self, site_id, map_id, key, now):
+        """_route_penalties 의 현장 공통 값 (진행 작업, 주행 중 로봇, 층 정원, 최근 3분 생성 수). PENALTY_MEMO_S 동안 재사용."""
+        from datetime import datetime
+
+        mono = time.monotonic()
+        hit = self._penalty_ctx.get((site_id, map_id))
+        if hit is not None and hit[0] > mono:
+            return hit[1]
+        jobs = self.jobs.list(site_id)
+        active = [other for other in jobs
+                  if not other.status.terminal and other.robot_id and other.traffic and other.traffic.get("map") == key]
+        moving = {lease["robot"] for lease in self.data["leases"].values()
+                  if lease["kind"] == "floor" and lease["map"] == key and not lease.get("future")}
+        floor_cap = self.limit(site_id, map_id)
+        if floor_cap is None:
+            floor_cap = sum(1 for assignment in self.registry.get_site(site_id).robots.values()
+                            if assignment.map_id == map_id)
+        recent = 0
+        for other in jobs:   # 1초에 한 번만 훑는다 (job_id 문자열 순은 J9999 < J10000 이 아니라 생성 순이 아니다)
+            try:
+                created = datetime.fromisoformat(str(other.created_at).replace("Z", "+00:00")).timestamp()
+            except (TypeError, ValueError):
+                continue
+            recent += created >= now - 180
+        ctx = {"active": active, "moving": moving, "floor_cap": floor_cap, "recent": recent,
+               "robot_count": max(1, len(self.registry.get_site(site_id).robots))}
+        self._penalty_ctx[(site_id, map_id)] = (mono + PENALTY_MEMO_S, ctx)
+        return ctx
 
     def _planner(self, store, site, map_id, version, zones, state):
         cache_key = (site, map_id, version, state.width, state.length)

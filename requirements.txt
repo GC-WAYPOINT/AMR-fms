@@ -3,6 +3,7 @@
 pydantic>=2.6             # common/schemas.py, map_model.py
 paho-mqtt>=2.1            # 로봇·승강기 MQTT
 numpy>=1.26               # mapkit (맵 굽기)
+scipy>=1.11               # 배정 후보 거리장 (route.path_distances). 없으면 느린 파이썬 탐색으로 대체
 Pillow>=10.0              # 맵 PNG 입출력
 fastapi>=0.115
 uvicorn[standard]>=0.30

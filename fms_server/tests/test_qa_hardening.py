@@ -258,3 +258,49 @@ def test_state_after_disconnect_cancels_pending_fault(env, monkeypatch):
     time.sleep(0.25)
     coord.tick_safety()
     assert job.status in (JobStatus.ASSIGNED, JobStatus.WORKING) and clones(jobs, job) == []
+
+
+# -- fleet 이벤트 전용 스레드 (2026-12-12 에이징: paho 스레드가 락을 기다려 keepalive 끊김) -----------
+
+def test_fleet_event_queue_coalesces_states_and_keeps_order():
+    import threading as _t
+    from fms_server.fleet import FleetEvent, RobotRecord
+    from fms_server.task import _FleetEventQueue
+    gate, seen = _t.Event(), []
+
+    def handler(ev):
+        gate.wait(5)
+        seen.append((ev.kind, ev.robot_id, ev.record.state.header_id if ev.record.state else None))
+
+    q = _FleetEventQueue(handler)
+    rec = lambda h: RobotRecord(robot_id="R", state=make_state("R", header_id=h))   # noqa: E731
+    q.put(FleetEvent("state", "R", rec(1)))          # 처리 중 (gate 대기)
+    time.sleep(0.05)
+    for h in (2, 3, 4):
+        q.put(FleetEvent("state", "R", rec(h)))      # 하나로 합쳐진다 -> 4
+    q.put(FleetEvent("connection", "R", rec(4)))
+    q.put(FleetEvent("state", "R", rec(5)))          # connection 뒤
+    gate.set()
+    assert q.drain(5)
+    q.stop()
+    assert seen == [("state", "R", 1), ("state", "R", 4), ("connection", "R", 4), ("state", "R", 5)]
+    assert q.coalesced == 2
+
+
+def test_coordinator_processes_reports_off_the_mqtt_thread(env, monkeypatch):
+    import fms_server.task as task_mod
+    _, _, jobs, coord, _, _ = env
+    job = start(env)
+    coord.stop()
+    monkeypatch.setattr(task_mod, "FLEET_EVENT_THREAD", True)
+    coord.start()
+    try:
+        with coord.lock:                                   # 배정 루프가 락을 쥐고 있어도
+            t = time.time()
+            report(env, 'AMR-001', order_id=job.order_id, state=RobotState.BUSY, header_id=9)
+            assert time.time() - t < 0.5                   # 보고를 받는 쪽(paho 스레드)은 막히지 않는다
+        assert coord.drain_fleet_events(5)
+    finally:
+        coord.stop()
+        monkeypatch.setattr(task_mod, "FLEET_EVENT_THREAD", False)
+        coord.start()
