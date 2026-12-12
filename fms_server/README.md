@@ -32,6 +32,8 @@
 
 ## 신규 React 기본 화면
 
+관제 화면은 React 로 옮기는 중이다 (`/react/control.html`, 소스 `frontend/src/control/`). 옮기지 않은 화면은 기존 화면으로 가는 링크가 보인다.
+
 기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다. 관리자 화면 목록(경로 → 화면, 상단 메뉴)은 `frontend/src/App.jsx` 의 `ADMIN_PAGES` 한 곳에 있다.
 
 | 경로 | 화면 |
