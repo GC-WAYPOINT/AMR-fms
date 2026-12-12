@@ -1,5 +1,5 @@
 // 서버 데이터 수신: 현장·맵 선택, 로봇 WebSocket, 주기 갱신 (static/fms.js 와 같은 주기).
-import { app, patch, run, canLeave } from './store.js'
+import { app, patch, run, canLeave, notify } from './store.js'
 import { request, enc, siteURL, mapURL, fmsAuth, lastSelection } from './api.js'
 
 export async function loadRobotSites() {
@@ -38,6 +38,27 @@ export async function refreshTraffic() {
   if (app.site && app.map && key === mapURL()) patch({ traffic: result, trafficFetchedAt: Date.now() })
 }
 
+// 현장 정지·대피 상태 (상단 배너)
+export async function refreshOps() {
+  const { site } = app
+  if (!site) { if (app.ops) patch({ ops: null }); return }
+  const ops = await request(`${siteURL()}/ops`)
+  if (site === app.site) patch({ ops })
+}
+
+let lastAlertId = 0
+// 열린 알림: 메뉴 배지와 새 알림 통지 (모든 화면에서)
+export async function refreshAlerts() {
+  const q = new URLSearchParams({ open: 'true' })
+  if (app.site) q.set('site', app.site)
+  const data = await request(`/api/v1/alerts?${q}`)
+  const open = data.alerts.filter((a) => a.open)
+  const newest = Math.max(0, ...open.map((a) => a.id))
+  if (lastAlertId && newest > lastAlertId) for (const a of open.filter((x) => x.id > lastAlertId)) notify(`알림: ${a.message}`, a.severity === 'error')
+  lastAlertId = Math.max(lastAlertId, newest) || lastAlertId || -1
+  patch({ alerts: open })
+}
+
 export async function refreshSite(token = app.siteToken) {
   if (!app.site) return
   const base = siteURL()
@@ -58,7 +79,7 @@ export async function selectSite(id, map = null) {
   const token = app.siteToken + 1
   patch({
     siteToken: token, site: id || null, map: null, detail: null, locations: [], jobs: [], presets: [], pickupStations: [],
-    congestionHeatmap: null, batteryRemaining: new Map(), selection: null, dockStations: [], traffic: null,
+    ops: null, publishPreset: '', congestionHeatmap: null, batteryRemaining: new Map(), selection: null, dockStations: [], traffic: null,
   })
   if (!id) { lastSelection.save(); return }
   patch({ map })
@@ -166,6 +187,8 @@ export function startLive() {
     setInterval(() => { health(); run(fleet) }, 3000),
     setInterval(() => run(siteTick), 6000),
     setInterval(() => run(traffic), 1500),
+    setInterval(() => run(refreshOps), 3000),
+    setInterval(() => run(refreshAlerts), 4000),
   ]
 
   return () => {

@@ -1,8 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp, patch, run, canLeave } from './store.js'
-import { startLive, selectSite, selectMap, refreshAll, loadRobotSites } from './live.js'
+import { opsText } from './ops.js'
+import { startLive, refreshAll, loadRobotSites } from './live.js'
 import { NAV_GROUPS, PAGES, pageFromHash } from './pages.js'
 import MapPage from './pages/MapPage.jsx'
+import RobotsPage from './pages/RobotsPage.jsx'
+import AlertsPage from './pages/AlertsPage.jsx'
+import JobsPage from './pages/JobsPage.jsx'
+import PresetsPage from './pages/PresetsPage.jsx'
+import OpsPage from './pages/OpsPage.jsx'
+import StatsPage from './pages/StatsPage.jsx'
+import EventsPage from './pages/EventsPage.jsx'
+import SettingsPage from './pages/SettingsPage.jsx'
+import { PageContext } from './components/common.jsx'
+
+const VIEWS = { robots: RobotsPage, alerts: AlertsPage, jobs: JobsPage, presets: PresetsPage, ops: OpsPage, stats: StatsPage, events: EventsPage, settings: SettingsPage }
 
 // 로봇·맵 목록이 필요한 화면
 const INVENTORY_PAGES = ['maps', 'robots', 'locations', 'elevators', 'settings']
@@ -46,7 +58,10 @@ export default function ControlApp() {
     return () => document.removeEventListener('keydown', onKey)
   }, [navOpen])
 
-  const { title, map, noContext, component } = PAGES[page]
+  const { title } = PAGES[page]
+  const View = VIEWS[page]
+  const banner = opsText(app.ops)
+  const unacked = app.alerts.some((a) => !a.acked_by)
 
   return (
     <>
@@ -64,6 +79,7 @@ export default function ControlApp() {
                   aria-current={key === page ? 'page' : undefined}
                   onClick={() => { setNavOpen(false); window.location.hash = key }}>
                   <span>{PAGES[key].icon}</span>{PAGES[key].title}
+                  {key === 'alerts' && !!app.alerts.length && <b className={`nav-badge${unacked ? '' : ' quiet'}`}>{app.alerts.length}</b>}
                 </button>
               ))}
             </div>
@@ -84,16 +100,21 @@ export default function ControlApp() {
           <h1 id="pageTitle">{title}</h1>
           <button id="refresh" className="quiet" title="현재 데이터 새로고침" aria-label="새로고침" onClick={() => run(refreshAll)}>↻</button>
         </header>
-        {!noContext && <PageContext withMap={!!map} />}
+        {banner && <div id="opsBanner" className={app.ops?.evacuation?.active ? 'ops-banner danger' : 'ops-banner'} role="alert">{banner}</div>}
+        {page === 'map' && <PageContext withMap />}
         <MapPage hidden={page !== 'map'} />
-        {!component && (
-          <section className="page content-page">
-            <div className="panel">
-              <h3>{title}</h3>
-              <p className="muted">아직 React 로 옮기지 않은 화면입니다.</p>
-              <p><a href={`/#${page}`}>기존 화면에서 열기</a></p>
-            </div>
-          </section>
+        {View && <View />}
+        {page !== 'map' && !View && (
+          <>
+            <PageContext withMap={!!PAGES[page].map} />
+            <section className="page content-page">
+              <div className="panel">
+                <h3>{title}</h3>
+                <p className="muted">아직 React 로 옮기지 않은 화면입니다.</p>
+                <p><a href={`/#${page}`}>기존 화면에서 열기</a></p>
+              </div>
+            </section>
+          </>
         )}
         {app.notice && (
           <div id="notice" role="status" className={app.notice.bad ? 'bad' : ''}>
@@ -103,27 +124,5 @@ export default function ControlApp() {
         )}
       </main>
     </>
-  )
-}
-
-function PageContext({ withMap }) {
-  const app = useApp()
-  return (
-    <div id="pageContext" className="page-context">
-      <label>현장{' '}
-        <select value={app.site || ''} onChange={(e) => run(() => selectSite(e.target.value))}>
-          <option value="">현장 선택</option>
-          {app.sites.map((s) => <option key={s.site_id} value={s.site_id}>{s.name || s.site_id}</option>)}
-        </select>
-      </label>
-      {withMap && (
-        <label id="mapContext">맵{' '}
-          <select value={app.map || ''} onChange={(e) => run(() => selectMap(e.target.value))}>
-            <option value="">맵 선택</option>
-            {(app.detail?.maps || []).map((m) => <option key={m.map_id} value={m.map_id}>{m.name}</option>)}
-          </select>
-        </label>
-      )}
-    </div>
   )
 }

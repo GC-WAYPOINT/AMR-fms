@@ -10,6 +10,7 @@ export const app = {
   server: { online: false, text: '서버 연결 중', detail: '확인 중' },
   notice: null, log: [],
   selection: null, dockStations: [], traffic: null, trafficFetchedAt: 0, eventFilter: null,
+  alerts: [], ops: null, jobFilter: 'pending', showSystemJobs: false, publishPreset: '',
 }
 
 const listeners = new Set()

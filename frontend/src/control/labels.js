@@ -10,5 +10,9 @@ export const label = (x) => states[x] || x || '—'
 // 맵 식별자는 UUID 다. 화면에는 이름을 보인다.
 export const mapName = (id) => app.detail?.maps.find((m) => m.map_id === id)?.name || id
 export const poseText = (p) => `${Number(p.x).toFixed(3)} / ${Number(p.y).toFixed(3)} / ${Number(p.theta || 0).toFixed(3)}`
+const commandKinds = { move: '이동', wait: '대기', docking: '충전 도킹', parking: '주차', pickup: '적재', drop: '하차' }
+export const describe = (c) => (c.type === 'wait' ? `대기 ${c.duration}초` : `${commandKinds[c.type] || c.type} ${c.target || ''}`)
+const displayStatus = { working: '수행 중', idle: '대기', charging: '충전', manual: '수동', service: '점검', error: '오류', offline: '미접속' }
+export const robotStatus = (r, assigned) => (!assigned.in_service ? `점검${assigned.note ? ' · ' + assigned.note : ''}` : displayStatus[r?.display_status] || '상태 수신 전')
 // 픽업·반납 지점은 픽업스테이션 메뉴에서 지운다.
 export const deletable = (l) => !['pickup', 'tray_return'].includes(l.type)

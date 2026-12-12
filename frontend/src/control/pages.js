@@ -8,8 +8,8 @@ export const NAV_GROUPS = [
 ]
 
 export const PAGES = {
-  map: { title: '실시간 맵', icon: '◎', map: true, component: true },   // MapPage 는 항상 마운트
-  robots: { title: '로봇', icon: '▣', noContext: true },
+  map: { title: '실시간 맵', icon: '◎', map: true },
+  robots: { title: '로봇', icon: '▣' },
   alerts: { title: '알림', icon: '⚑' },
   jobs: { title: '작업 게시판', icon: '≡' },
   presets: { title: '작업 프리셋', icon: '▤' },
@@ -19,7 +19,7 @@ export const PAGES = {
   elevators: { title: '엘리베이터', icon: '⇅' },
   ops: { title: '운영 제어', icon: '⏻', map: true },
   stats: { title: '통계', icon: '▥' },
-  events: { title: '이력', icon: '☰', noContext: true },
+  events: { title: '이력', icon: '☰' },
   settings: { title: '현장 설정', icon: '⚙', map: true },
 }
 
