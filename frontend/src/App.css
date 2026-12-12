@@ -1,96 +1,4 @@
-.app-shell {
-  min-height: 100vh;
-}
-
-.topbar {
-  position: sticky;
-  z-index: 2;
-  top: 0;
-  display: flex;
-  min-height: 72px;
-  align-items: center;
-  gap: 2.5rem;
-  padding: 0 clamp(1.25rem, 5vw, 4.5rem);
-  border-bottom: 1px solid var(--line);
-  background: rgb(255 255 255 / 94%);
-  backdrop-filter: blur(12px);
-}
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.65rem;
-  color: var(--ink);
-  font-size: 0.91rem;
-  font-weight: 750;
-  letter-spacing: 0.035em;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.brand strong {
-  color: var(--blue);
-}
-
-.brand-mark {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border-radius: 10px;
-  background: var(--blue);
-  color: white;
-  font-size: 1rem;
-  font-weight: 800;
-}
-
-.main-nav {
-  display: flex;
-  height: 72px;
-  align-items: stretch;
-  gap: 1.8rem;
-}
-
-.main-nav a {
-  display: flex;
-  align-items: center;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  font-size: 0.9rem;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.main-nav a[aria-current="page"] {
-  border-color: var(--blue);
-  color: var(--blue);
-}
-
-.account-menu {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  margin-left: auto;
-}
-
-.account-name {
-  color: var(--ink);
-  font-size: 0.88rem;
-  font-weight: 650;
-}
-
-.role-pill {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-  background: #eaf1fa;
-  color: #355b8a;
-  font-size: 0.75rem;
-  font-weight: 700;
-  padding: 0.3rem 0.6rem;
-  white-space: nowrap;
-}
-
+/* 업무·관리자 화면의 단추·안내 문구 (테마는 control/control.css) */
 .button {
   display: inline-flex;
   min-height: 40px;
@@ -164,16 +72,16 @@
   align-items: center;
   padding: clamp(2rem, 5vw, 4.2rem);
   border: 1px solid var(--line);
-  border-radius: 18px;
-  background: linear-gradient(120deg, #fff 60%, #eff6fd);
+  border-radius: 9px;
+  background: linear-gradient(120deg, #fff 60%, #eef6f6);
   box-shadow: var(--shadow);
 }
 
 .welcome-panel h1 {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(1.8rem, 4vw, 2.55rem);
-  letter-spacing: -0.045em;
+  font-size: 23px;
+  font-weight: 600;
 }
 
 .welcome-panel p:not(.eyebrow) {
@@ -203,53 +111,15 @@
   color: #286d45;
 }
 
-@media (max-width: 760px) {
-  .topbar {
-    min-height: 64px;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-    padding: 0.75rem 1rem;
-  }
-
-  .main-nav {
-    order: 3;
-    width: 100%;
-    height: 36px;
-    gap: 1.25rem;
-  }
-
-  .account-menu {
-    gap: 0.35rem;
-  }
-
-  .account-name {
-    display: none;
-  }
-
-  .page-content {
-    width: min(100% - 1.5rem, 1120px);
-    padding: 1.5rem 0;
-  }
-
-  .welcome-panel {
-    min-height: 250px;
-    padding: 1.5rem;
-  }
+.admin-screen .page-heading h1 {
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
-.control-links {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 1rem;
-  margin-top: 1.2rem;
-}
-
-.control-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-
-.control-group .button {
-  justify-content: flex-start;
+/* 로그인·세션 만료는 관제 틀 밖이라 화면 전체를 쓴다 */
+.login-layout,
+main.page-content {
+  flex: 1;
+  overflow: auto;
 }

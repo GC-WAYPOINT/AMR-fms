@@ -20,7 +20,7 @@ export function CopilotButton({ onOpen }) {
   return <button className="button button-quiet copilot-open" onClick={onOpen}>✨ Copilot</button>
 }
 
-export default function CopilotPanel({ route, onClose }) {
+export default function CopilotPanel({ route, siteId, onClose }) {
   const [question, setQuestion] = useState('')
   const [turns, setTurns] = useState([])
   const [busy, setBusy] = useState(false)
@@ -36,7 +36,7 @@ export default function CopilotPanel({ route, onClose }) {
     if (!text || busy) return
     setBusy(true)
     setQuestion('')
-    const context = buildContext(route, localStorage.getItem('fms.site') || '')
+    const context = buildContext(route, siteId || localStorage.getItem('fms.site') || '')
     try {
       const answer = await request('/copilot/ask', { method: 'POST', body: JSON.stringify({ question: text, context }) })
       setTurns((t) => [...t, { question: text, answer }])

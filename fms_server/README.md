@@ -15,7 +15,7 @@
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
-기존 관제 UI는 서버의 `/`, 신규 React 화면은 `/react/`, API 문서는 `/docs`에서 제공한다. React 화면의 로그인은 `/react/#/login`이고, ADMIN 전용으로 계정 관리 `/react/#/users`, 실험 시나리오 `/react/#/admin/experiments/scenarios`([실험 시나리오](../docs/experiments.md)), 장애 주입 `/react/#/admin/faults`([운영 제어](../docs/operations.md#장애-주입-api-api-067--시험용-fr-a-22))를 제공한다. 사용자 관리 API 를 쓰려면 `FMS_AUTH=1` 이어야 한다. React 에서 로그인하면 상단 「관제」 메뉴·홈의 링크로 기존 관제 화면 13개를 같은 로그인으로 쓴다 (관제 화면은 API 키가 없으면 같은 탭의 React 로그인 토큰을 쓰고, 만료되면 React 로그인으로 보낸다). 관제 화면 왼쪽 메뉴 맨 아래 「React 화면」으로 돌아온다. 기존 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
+서버의 `/` 는 static 관제 UI, `/react/` 는 React 앱, `/docs` 는 API 문서다. React 앱은 관제 화면(`/react/#map` 등, `/` 와 같은 동작)과 업무·관리자 화면(`/react/#/missions`, `/react/#/users` 등)을 왼쪽 메뉴 하나에 담는다. `FMS_AUTH=0` 이면 관제 화면은 로그인 없이 쓴다. 업무·관리자 화면은 로그인(`/react/#/login`, `FMS_AUTH=1` 필요)해야 하고 관리자 메뉴는 ADMIN 에게만 보인다. `FMS_AUTH=1` 이면 관제 화면도 로그인(또는 API 키)이 필요하다. static 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
 실행에 다른 리포를 가져올 필요는 없다.
 
 ## 실행과 설정
@@ -32,9 +32,9 @@
 
 ## 신규 React 기본 화면
 
-관제 화면은 React 로 옮기는 중이다 (`/react/control.html`, 소스 `frontend/src/control/`). 옮기지 않은 화면은 기존 화면으로 가는 링크가 보인다.
+관제 화면 13개를 React 로 옮겼고(소스 `frontend/src/control/`) `/` 전환 전까지 static 화면도 그대로 둔다.
 
-기존 관제 화면(`/`)은 `fms_server/static/`에서 그대로 제공한다. 신규 화면은 `frontend/`의 React/Vite 앱으로 분리되어 있다. ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다. 관리자 화면 목록(경로 → 화면, 상단 메뉴)은 `frontend/src/App.jsx` 의 `ADMIN_PAGES` 한 곳에 있다.
+ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다. 관리자 화면 목록(경로 → 화면, 왼쪽 메뉴)은 `frontend/src/routes.jsx` 의 `ADMIN_PAGES` 한 곳에 있다.
 
 | 경로 | 화면 |
 |---|---|

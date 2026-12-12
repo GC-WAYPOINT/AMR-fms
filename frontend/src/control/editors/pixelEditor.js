@@ -30,7 +30,7 @@ export function createPixelEditor({ on, observe }) {
   }
   // 화면이 보일 때 선택한 맵의 활성 버전을 따라간다. 편집 중이면 바꾸지 않는다 (저장 때 서버가 버전 충돌을 알린다).
   function sync() {
-    if (s.busy) return;
+    if (s.busy || !$('#pixelStage')) return;
     const map = app.detail?.maps.find(m => m.map_id === app.map);
     if (!map?.active_version) { if (!dirty()) clear('활성 맵이 있는 현장과 맵을 선택하세요.'); return; }
     const key = `${app.site}/${app.map}/${map.active_version}`;
@@ -92,7 +92,9 @@ export function createPixelEditor({ on, observe }) {
     return {x, y, width, height, color};
   }
   function resize() {
-    const box = $('#pixelStage').getBoundingClientRect();
+    const stage = $('#pixelStage');
+    if (!stage) return;   // 화면을 떠난 직후(정리 전) 크기 감시가 한 번 더 불릴 수 있다
+    const box = stage.getBoundingClientRect();
     if (!box.width || !box.height) return;
     s.w = box.width; s.h = box.height;
     const dpr = window.devicePixelRatio || 1;

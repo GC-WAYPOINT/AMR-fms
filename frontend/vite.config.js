@@ -4,11 +4,6 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   base: '/react/',
-  build: {
-    rolldownOptions: {
-      input: { main: 'index.html', control: 'control.html' },   // control: 관제 화면 (static/ 이전 중)
-    },
-  },
   server: {
     proxy: {
       '/api': {

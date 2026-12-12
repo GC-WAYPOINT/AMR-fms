@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useApp, patch, run, canLeave } from './store.js'
 import { opsText } from './ops.js'
 import { startLive, refreshAll, loadRobotSites } from './live.js'
-import { NAV_GROUPS, PAGES, pageFromHash } from './pages.js'
+import { NAV_GROUPS, PAGES, pageFromRoute } from './pages.js'
+import { ADMIN_PAGES, OPS_PAGES, resolveRoute } from '../routes.jsx'
+import CopilotPanel, { CopilotButton } from '../CopilotPanel.jsx'
 import MapPage from './pages/MapPage.jsx'
 import RobotsPage from './pages/RobotsPage.jsx'
 import AlertsPage from './pages/AlertsPage.jsx'
@@ -24,34 +26,50 @@ const VIEWS = { robots: RobotsPage, alerts: AlertsPage, jobs: JobsPage, presets:
 // 로봇·맵 목록이 필요한 화면
 const INVENTORY_PAGES = ['maps', 'robots', 'locations', 'elevators', 'settings']
 
-export default function ControlApp() {
+// 업무·관리자 메뉴를 관제 메뉴 그룹에 붙인다. 업무 화면은 누구에게나(누르면 로그인), 관리자 화면은 관리자에게만.
+function menu(user) {
+  const extra = [...Object.entries(OPS_PAGES), ...(user?.role === 'ADMIN' ? Object.entries(ADMIN_PAGES) : [])]
+    .filter(([, item]) => item.label)
+  const groups = NAV_GROUPS.map((g) => ({
+    group: g.group, items: g.items.map((key) => ({ hash: key, icon: PAGES[key].icon, label: PAGES[key].title })),
+  }))
+  for (const [hash, item] of extra) {
+    let group = groups.find((g) => g.group === item.group)
+    if (!group) groups.push(group = { group: item.group, items: [] })
+    group.items.push({ hash, icon: item.icon, label: item.label, section: item.section })
+  }
+  return groups
+}
+
+export default function ControlApp({ route, user, onLogout }) {
   const app = useApp()
-  const [page, setPage] = useState(() => pageFromHash(window.location.hash))
   const [navOpen, setNavOpen] = useState(false)
+  const [copilotOpen, setCopilotOpen] = useState(false)
   const toggle = useRef(null)
-  const pageRef = useRef(page)
+  const shown = useRef(route)
+  // 저장 안 한 편집이 있으면 화면을 옮기지 않는다 (해시를 되돌린다).
+  const [current, setCurrent] = useState(route)
 
   useEffect(() => startLive(), [])
 
   useEffect(() => {
-    const onHash = () => {
-      const next = pageFromHash(window.location.hash)
-      if (next === pageRef.current) return
-      if (!canLeave()) { window.history.replaceState(null, '', `#${pageRef.current}`); return }
-      pageRef.current = next
-      setPage(next)
-      setNavOpen(false)
-    }
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
-  }, [])
+    if (route === shown.current) return
+    if (!canLeave()) { window.history.replaceState(null, '', `#${shown.current}`); window.dispatchEvent(new HashChangeEvent('hashchange')); return }
+    shown.current = route
+    setCurrent(route)
+    setNavOpen(false)
+  }, [route])
+
+  const admin = current.startsWith('/') && current !== '/' ? resolveRoute(current, user) : null
+  const page = admin ? 'admin' : pageFromRoute(current)
+  const title = admin ? admin.title : PAGES[page].title
 
   const hasSites = app.sites.length > 0
   useEffect(() => {
     patch({ page })
-    document.title = `FMS · ${PAGES[page].title}`
+    document.title = `FMS · ${title}`
     if (INVENTORY_PAGES.includes(page) && hasSites) run(loadRobotSites)
-  }, [page, hasSites])
+  }, [page, title, hasSites])
 
   useEffect(() => {
     document.body.classList.toggle('nav-open', navOpen)
@@ -63,10 +81,13 @@ export default function ControlApp() {
     return () => document.removeEventListener('keydown', onKey)
   }, [navOpen])
 
-  const { title } = PAGES[page]
   const View = VIEWS[page]
   const banner = opsText(app.ops)
   const unacked = app.alerts.some((a) => !a.acked_by)
+  const canAsk = user?.role === 'ADMIN' || user?.role === 'OPERATOR'   // Copilot: 운영자 이상 (API-190)
+  const isCurrent = (item) => (admin
+    ? current === item.hash || current.startsWith(`${item.hash}/`) || (item.section && current.startsWith(item.section))
+    : item.hash === page)
 
   return (
     <>
@@ -76,21 +97,20 @@ export default function ControlApp() {
           <span className="brand-mark">F</span><span>Fleet <b>control</b><small>AMR 운영 시스템</small></span>
         </a>
         <nav>
-          {NAV_GROUPS.map((g) => (
+          {menu(user).map((g) => (
             <div key={g.group} style={{ display: 'contents' }}>
               <p className="nav-label">{g.group}</p>
-              {g.items.map((key) => (
-                <button key={key} type="button" className={key === page ? 'active' : ''}
-                  aria-current={key === page ? 'page' : undefined}
-                  onClick={() => { setNavOpen(false); window.location.hash = key }}>
-                  <span>{PAGES[key].icon}</span>{PAGES[key].title}
-                  {key === 'alerts' && !!app.alerts.length && <b className={`nav-badge${unacked ? '' : ' quiet'}`}>{app.alerts.length}</b>}
+              {g.items.map((item) => (
+                <button key={item.hash} type="button" className={isCurrent(item) ? 'active' : ''}
+                  aria-current={isCurrent(item) ? 'page' : undefined}
+                  onClick={() => { setNavOpen(false); window.location.hash = item.hash }}>
+                  <span>{item.icon}</span>{item.label}
+                  {item.hash === 'alerts' && !!app.alerts.length && <b className={`nav-badge${unacked ? '' : ' quiet'}`}>{app.alerts.length}</b>}
                 </button>
               ))}
             </div>
           ))}
-          <p className="nav-label">새 화면</p>
-          <a className="nav-link" href="/react/#/"><span>↗</span>React 화면 (미션·재고·AI·Copilot)</a>
+          {!admin && <a className="nav-link" href={`/#${page}`} title="전환 전까지 남겨 둔 static 화면"><span>↗</span>기존 관제 화면</a>}
         </nav>
         <div className="sidebar-bottom">
           <span id="serverDot" className={`status-dot${app.server.online ? ' online' : ''}`} /><span id="serverStatus">{app.server.text}</span>
@@ -103,12 +123,23 @@ export default function ControlApp() {
             <span aria-hidden="true">☰</span>
           </button>
           <h1 id="pageTitle">{title}</h1>
-          <button id="refresh" className="quiet" title="현재 데이터 새로고침" aria-label="새로고침" onClick={() => run(refreshAll)}>↻</button>
+          <div className="topbar-actions">
+            {canAsk && <CopilotButton onOpen={() => setCopilotOpen((v) => !v)} />}
+            {user ? (
+              <>
+                <span className="account-name">{user.name || user.login_id}</span>
+                <span className="role-pill">{user.role}</span>
+                <button type="button" className="quiet" onClick={onLogout}>로그아웃</button>
+              </>
+            ) : <a className="account-login" href="#/login">로그인</a>}
+            <button id="refresh" className="quiet" title="현재 데이터 새로고침" aria-label="새로고침" onClick={() => run(refreshAll)}>↻</button>
+          </div>
         </header>
         {banner && <div id="opsBanner" className={app.ops?.evacuation?.active ? 'ops-banner danger' : 'ops-banner'} role="alert">{banner}</div>}
         {page === 'map' && <PageContext withMap />}
         <MapPage hidden={page !== 'map'} />
         {View && <View />}
+        {admin && <section key={current} className="page content-page admin-screen">{admin.element}</section>}
         {app.notice && (
           <div id="notice" role="status" className={app.notice.bad ? 'bad' : ''}>
             <span>{app.notice.message}</span>
@@ -116,6 +147,7 @@ export default function ControlApp() {
           </div>
         )}
       </main>
+      {canAsk && copilotOpen && <CopilotPanel route={admin ? current : `/${page}`} siteId={admin ? undefined : app.site} onClose={() => setCopilotOpen(false)} />}
     </>
   )
 }

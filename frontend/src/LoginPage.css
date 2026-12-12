@@ -13,8 +13,8 @@
   overflow: hidden;
   padding: clamp(2rem, 5vw, 4.5rem);
   background:
-    radial-gradient(ellipse at 18% 82%, rgb(54 111 176 / 36%), transparent 48%),
-    linear-gradient(145deg, #12263d, #1d4267);
+    radial-gradient(ellipse at 18% 82%, rgb(30 150 158 / 36%), transparent 48%),
+    linear-gradient(145deg, #0b3438, #0f545b);
   color: white;
 }
 
@@ -38,11 +38,11 @@
 }
 
 .brand-light strong {
-  color: #a9d1ff;
+  color: #a6e3e6;
 }
 
 .brand-light .brand-mark {
-  background: #4b83bb;
+  background: #0f6f78;
 }
 
 .login-message {
@@ -53,7 +53,7 @@
 }
 
 .login-message .eyebrow {
-  color: #a9d1ff;
+  color: #a6e3e6;
 }
 
 .login-message h1 {
@@ -65,7 +65,7 @@
 
 .login-message > p:last-child {
   margin-top: 1.2rem;
-  color: #d3deeb;
+  color: #d5e6e7;
   font-size: 0.95rem;
   line-height: 1.7;
 }
@@ -73,7 +73,7 @@
 .aside-foot {
   position: relative;
   z-index: 1;
-  color: #bdcfe1;
+  color: #bcdadc;
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -127,8 +127,8 @@
 
 .field input:focus,
 .field select:focus {
-  border-color: #5b88bd;
-  outline: 3px solid rgb(63 116 176 / 14%);
+  border-color: var(--blue);
+  outline: 3px solid rgb(15 111 120 / 14%);
 }
 
 .button-wide {
@@ -170,5 +170,38 @@
   .mobile-brand {
     display: inline-flex;
     margin-bottom: 1.2rem;
+  }
+}
+
+/* 관제 테마의 .brand·입력칸 규칙보다 로그인 화면이 우선한다 */
+.login-layout .brand-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9px;
+  color: #fff;
+  font-weight: 800;
+}
+
+.login-layout .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+}
+
+.login-layout .mobile-brand {
+  display: none;
+}
+
+.login-card .field input {
+  max-width: none;
+}
+
+@media (max-width: 760px) {
+  .login-layout .mobile-brand {
+    display: inline-flex;
   }
 }

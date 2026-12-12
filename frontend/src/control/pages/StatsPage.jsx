@@ -89,8 +89,9 @@ function Chart({ title, labels, series, stacked = false, yLabel }) {
   const ref = useRef(null)
   const [width, setWidth] = useState(0)
   useEffect(() => {
-    const observer = new ResizeObserver(() => setWidth(ref.current.clientWidth))
-    observer.observe(ref.current)
+    const canvas = ref.current
+    const observer = new ResizeObserver(() => setWidth(canvas.clientWidth))
+    observer.observe(canvas)
     return () => observer.disconnect()
   }, [])
   useEffect(() => { run(() => chart(ref.current, labels, series, { stacked, yLabel })) }, [labels, series, stacked, yLabel, width])

@@ -23,7 +23,5 @@ export const PAGES = {
   settings: { title: '현장 설정', icon: '⚙' },
 }
 
-export const pageFromHash = (hash) => {
-  const page = hash.replace(/^#/, '')
-  return Object.hasOwn(PAGES, page) ? page : 'map'
-}
+// 관제 화면 해시 ('#map'). 모르는 값은 실시간 맵.
+export const pageFromRoute = (route) => (Object.hasOwn(PAGES, route) ? route : 'map')

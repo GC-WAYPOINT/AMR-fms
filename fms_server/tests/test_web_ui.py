@@ -69,6 +69,6 @@ def test_control_ui_uses_react_login_and_links_both_ways():
     html = (static / "admin.html").read_text(encoding="utf-8")
     assert 'href="/react/#/"' in html
     pages = {p for p in __import__("re").findall(r'data-page="([a-z-]+)"', html)}
-    app = Path("frontend/src/App.jsx").read_text(encoding="utf-8")
-    linked = set(__import__("re").findall(r"\['([a-z]+)', '[^']+', '[^']+'\]", app))
-    assert pages == linked, f"React 홈에 없는 관제 화면: {pages - linked}"
+    react = Path("frontend/src/control/pages.js").read_text(encoding="utf-8")
+    ported = set(__import__("re").findall(r"^  ([a-z]+): \{ title:", react, __import__("re").M))
+    assert pages == ported, f"React 관제 화면에 없는 static 화면: {pages - ported}"

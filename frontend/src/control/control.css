@@ -96,7 +96,7 @@ body.nav-open .sidebar {
   border-radius:8px;
   font-size:25px;
   font-weight:700}
-nav {
+.sidebar nav {
   display:flex;
   flex-direction:column;
   gap:3px;
@@ -109,28 +109,28 @@ nav {
   font-weight:600}
 .nav-label:first-child {
   margin-top:0}
-nav button {
+.sidebar nav button {
   text-align:left;
   border:0;
   background:transparent;
   color:var(--muted);
   padding:8px 12px}
-nav button span {
+.sidebar nav button span {
   display:inline-block;
   width:29px;
   font-size:19px;
   vertical-align:middle}
-nav .nav-link {
+.sidebar nav .nav-link {
   display:block;
   color:var(--muted);
   padding:8px 12px;
   text-decoration:none}
-nav .nav-link span {
+.sidebar nav .nav-link span {
   display:inline-block;
   width:29px;
   font-size:19px;
   vertical-align:middle}
-nav button.active {
+.sidebar nav button.active {
   color:#085d65;
   background:#dcecee;
   box-shadow:inset 3px 0 var(--blue)}
@@ -227,28 +227,28 @@ p {
   border-radius:9px;
   padding:22px;
   margin:0 0 24px}
-form {
+form:where(:not(.admin-screen *)) {
   display:flex;
   flex-wrap:wrap;
   align-items:end;
   gap:14px}
-form label {
+form label:where(:not(.admin-screen *)) {
   display:flex;
   flex-direction:column;
   gap:7px;
   font-size:12px;
   color:var(--muted)}
-form label input,form label select {
+form label input:where(:not(.admin-screen *)),form label select:where(:not(.admin-screen *)) {
   color:var(--text);
   min-width:100px;
   max-width:280px}
-form input[type=number] {
+form input[type=number]:where(:not(.admin-screen *)) {
   width:120px}
-form .check {
+form .check:where(:not(.admin-screen *)) {
   flex-direction:row;
   align-items:center;
   align-self:center}
-form input[type=checkbox] {
+form input[type=checkbox]:where(:not(.admin-screen *)) {
   min-width:0}
 input[type=checkbox] {
   accent-color:var(--blue)}
@@ -274,11 +274,11 @@ td {
   border-top:1px solid var(--line);
   line-height:1.6;
   overflow-wrap:anywhere}
-td button {
+td button:where(:not(.admin-screen *)) {
   padding:5px 9px;
   font-size:12px;
   margin:3px}
-td:first-child {
+td:first-child:where(:not(.admin-screen *)) {
   font-weight:600}
 tr:hover td {
   background:#f7f9fa}
@@ -541,10 +541,10 @@ details summary {
   font-size:25px}
 .brand>span:last-child {
   display:inline}
-nav button {
+.sidebar nav button {
   font-size:14px;
   padding:8px 12px}
-nav button span {
+.sidebar nav button span {
   font-size:19px;
   width:29px}
 .sidebar-bottom {
@@ -579,7 +579,7 @@ h1 {
   padding:18px 12px}
 h2 {
   font-size:20px}
-form {
+form:where(:not(.admin-screen *)) {
   gap:12px}
 .panel {
   padding:16px}
@@ -770,3 +770,29 @@ label.check { display:flex; flex-direction:row; align-items:center; gap:6px; }
 /* React: 사이드바와 main 이 static 화면처럼 body 의 flex 자식이 되게 한다 */
 #root {
   display:contents}
+
+/* 업무·관리자 화면도 같은 테마를 쓴다. 이전 화면별 CSS 가 쓰는 변수 이름을 관제 색에 맞춘다. */
+:root {
+  --ink:var(--text);
+  --blue-dark:#0a5860;
+  --shadow:none}
+.topbar-actions {
+  margin-left:auto;
+  display:flex;
+  align-items:center;
+  gap:12px}
+#refresh {
+  margin-left:0}
+.account-name {
+  font-size:13px}
+.account-login {
+  color:var(--blue);
+  font-size:13px}
+.role-pill {
+  font-size:11px;
+  font-weight:700;
+  padding:3px 8px;
+  border-radius:4px;
+  background:#dcecee;
+  color:#085d65;
+  white-space:nowrap}
