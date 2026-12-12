@@ -62,6 +62,8 @@ from fms_server.api.ai_management import router as ai_management_router
 from fms_server.api.observe import EventStream, router as observe_router
 from fms_server.api.auth import router as auth_router
 from fms_server.api.users import router as users_router
+from fms_server.api.copilot import router as copilot_router
+from fms_server.copilot import Copilot
 from fms_server.alerts import AlertManager
 from fms_server.auth import AuthStore, authorize
 from fms_server.webhooks import WebhookManager
@@ -188,6 +190,8 @@ async def _lifespan(app: FastAPI, appdb: AppDb):
     app.state.allocator = allocator
 
     app.state.settings = settings
+    app.state.copilot = Copilot(enabled=settings.copilot_enabled, api_key=settings.llm_api_key,
+                                model=settings.llm_model, timeout_s=settings.copilot_timeout_s)
     app.state.events = events
     app.state.db = appdb
     app.state.training = training
@@ -279,6 +283,7 @@ app.include_router(config_router, dependencies=_AUTH)
 app.include_router(experiments_router, dependencies=_AUTH)
 app.include_router(training_router, dependencies=_AUTH)
 app.include_router(ai_management_router, dependencies=_AUTH)
+app.include_router(copilot_router, dependencies=_AUTH)
 
 _ADMIN_HTML = Path(__file__).parent / "static" / "admin.html"
 _REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"

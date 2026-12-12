@@ -7,7 +7,7 @@ pydantic-settings 를 쓰지 않는 이유: 의존성 하나 아끼려고. 필�
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def _env_str(key: str, default: str) -> str:
@@ -87,6 +87,12 @@ class Settings:
     admin_key: str = ""       # 키가 하나도 없을 때 등록할 admin 키 (없으면 무작위로 만들어 로그에 찍는다)
     robot_token: str = ""     # 있으면 로봇의 맵 번들 GET 에 ?token= 이 필요하다 (SET_MAP URL 에 붙여 준다)
 
+    # AI Copilot (FR-U-21, docs/copilot.md). 키는 서버 환경 변수로만 둔다 (응답·로그에 싣지 않는다).
+    copilot_enabled: bool = False
+    llm_api_key: str = field(default="", repr=False)
+    llm_model: str = "claude-haiku-5-5"
+    copilot_timeout_s: float = 10.0
+
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
@@ -114,6 +120,10 @@ class Settings:
             auth=_env_str("FMS_AUTH", "0") not in ("0", "", "false", "False", "no", "off"),
             admin_key=_env_str("FMS_ADMIN_KEY", ""),
             robot_token=_env_str("FMS_ROBOT_TOKEN", ""),
+            copilot_enabled=_env_str("COPILOT_ENABLED", "0") not in ("0", "", "false", "False", "no", "off"),
+            llm_api_key=_env_str("LLM_API_KEY", ""),
+            llm_model=_env_str("LLM_MODEL", cls.llm_model),
+            copilot_timeout_s=_env_float("COPILOT_TIMEOUT_S", cls.copilot_timeout_s),
         )
 
 

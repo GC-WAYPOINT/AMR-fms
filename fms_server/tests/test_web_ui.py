@@ -56,3 +56,19 @@ def test_ai_prediction_views_and_model_actions_are_wired():
     assert "remaining_drive_s" in robot_js and "남은 주행" in robot_js
     assert "/ai/models/activate" in models and "/ai/models/rollback" in models
     assert "/ai/models/reload" in models
+
+
+def test_control_ui_uses_react_login_and_links_both_ways():
+    """React 에서 로그인한 사용자가 기존 관제 화면 13개를 같은 로그인으로 쓴다 (FMS_AUTH=1)."""
+    from pathlib import Path
+
+    static = Path("fms_server/static")
+    fms_js = (static / "fms.js").read_text(encoding="utf-8")
+    assert "sessionStorage.getItem('fms.accessToken')" in fms_js      # API 키가 없으면 React 토큰
+    assert "/react/#/session-expired" in fms_js                        # 만료되면 React 로그인으로
+    html = (static / "admin.html").read_text(encoding="utf-8")
+    assert 'href="/react/#/"' in html
+    pages = {p for p in __import__("re").findall(r'data-page="([a-z-]+)"', html)}
+    app = Path("frontend/src/App.jsx").read_text(encoding="utf-8")
+    linked = set(__import__("re").findall(r"\['([a-z]+)', '[^']+', '[^']+'\]", app))
+    assert pages == linked, f"React 홈에 없는 관제 화면: {pages - linked}"

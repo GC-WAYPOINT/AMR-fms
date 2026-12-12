@@ -120,6 +120,16 @@ nav button span {
   width:29px;
   font-size:19px;
   vertical-align:middle}
+nav .nav-link {
+  display:block;
+  color:var(--muted);
+  padding:8px 12px;
+  text-decoration:none}
+nav .nav-link span {
+  display:inline-block;
+  width:29px;
+  font-size:19px;
+  vertical-align:middle}
 nav button.active {
   color:#085d65;
   background:#dcecee;

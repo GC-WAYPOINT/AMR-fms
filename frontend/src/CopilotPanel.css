@@ -1,0 +1,121 @@
+.copilot-panel {
+  position: fixed;
+  z-index: 5;
+  top: 72px;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: min(400px, 100vw);
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: #fff;
+  box-shadow: -12px 0 28px rgb(15 23 42 / 8%);
+}
+
+.copilot-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.8rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.copilot-badge {
+  border-radius: 999px;
+  background: #fff4e6;
+  color: #b4530b;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.2rem 0.55rem;
+}
+
+.copilot-close {
+  min-height: 32px;
+  margin-left: auto;
+  padding: 0.2rem 0.55rem;
+}
+
+.copilot-turns {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+}
+
+.copilot-hint,
+.copilot-busy,
+.copilot-meta,
+.copilot-count {
+  color: #6b7280;
+  font-size: 0.82rem;
+}
+
+.copilot-turn + .copilot-turn {
+  margin-top: 1.1rem;
+}
+
+.copilot-q {
+  margin: 0 0 0.45rem auto;
+  width: fit-content;
+  max-width: 85%;
+  border-radius: 10px;
+  background: #eaf1fa;
+  padding: 0.5rem 0.7rem;
+  white-space: pre-wrap;
+}
+
+.copilot-a p {
+  margin: 0 0 0.45rem;
+  line-height: 1.55;
+}
+
+.copilot-error {
+  color: #b91c1c;
+}
+
+.copilot-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.45rem;
+}
+
+.copilot-chip {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  padding: 0.15rem 0.45rem;
+  text-decoration: none;
+}
+
+a.copilot-chip {
+  color: var(--blue);
+}
+
+.copilot-suggestions {
+  margin: 0 0 0.45rem;
+  padding-left: 1.1rem;
+  font-size: 0.86rem;
+}
+
+.copilot-form {
+  padding: 0.8rem 1rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.copilot-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  padding: 0.55rem 0.7rem;
+}
+
+.copilot-form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0.5rem;
+}

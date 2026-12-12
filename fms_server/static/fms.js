@@ -52,8 +52,11 @@ async function run(fn) {
   }
 }
 // 인증(FMS_AUTH=1)을 켠 서버에서는 API 키를 브라우저에 저장해 두고 모든 요청에 붙인다.
+// API 키가 없으면 React 화면(/react/)에서 로그인한 토큰(같은 탭 sessionStorage)을 쓴다. 그래서 React 에서 로그인한
+// 사용자가 이 관제 화면을 그대로 쓸 수 있다 (권한은 계정 역할대로 서버가 검사).
 window.fmsAuth={
-  get(){try{return localStorage.getItem('fmsApiKey')||'';}catch{return '';}},
+  get(){try{return localStorage.getItem('fmsApiKey')||sessionStorage.getItem('fms.accessToken')||'';}catch{return '';}},
+  fromReact(){try{return !localStorage.getItem('fmsApiKey')&&!!sessionStorage.getItem('fms.accessToken');}catch{return false;}},
   set(key){try{key?localStorage.setItem('fmsApiKey',key):localStorage.removeItem('fmsApiKey');}catch{}},
   asked:false
 };
@@ -73,7 +76,13 @@ async function request(url, method='GET', body) {
     options.body=JSON.stringify(body);
   }
   const r=await fetch(url,options);
-  if(r.status===401&&!window.fmsAuth.asked){
+  if(r.status===401&&!window.fmsAuth.asked&&window.fmsAuth.fromReact()){
+    // React 로그인 세션이 만료됐다: React 세션 만료 화면으로 보낸다 (다시 로그인하면 React 홈으로).
+    window.fmsAuth.asked=true;
+    try{sessionStorage.removeItem('fms.accessToken');sessionStorage.removeItem('fms.user');}catch{}
+    location.href='/react/#/session-expired';
+  }
+  else if(r.status===401&&!window.fmsAuth.asked){
     // 한 번만 묻는다 (주기 갱신마다 창이 뜨지 않게).
     window.fmsAuth.asked=true;
     const key=prompt('이 서버는 API 키가 필요합니다. 키를 입력하세요.');

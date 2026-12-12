@@ -15,6 +15,7 @@ import JobDetailPage from './JobDetailPage.jsx'
 import InventoryPage from './InventoryPage.jsx'
 import DispatchRulesPage from './DispatchRulesPage.jsx'
 import RoadmapEditorPage from './RoadmapEditorPage.jsx'
+import CopilotPanel, { CopilotButton } from './CopilotPanel.jsx'
 import { getStoredUser, logout, storeSession, takeReturnRoute } from './api.js'
 import './App.css'
 
@@ -111,6 +112,8 @@ function Page({ route, user }) {
 
 function Shell({ user, onLogout, children }) {
   const isAdmin = user?.role === 'ADMIN'
+  const canAsk = user?.role === 'ADMIN' || user?.role === 'OPERATOR'   // Copilot: 운영자 이상 (API-190)
+  const [copilotOpen, setCopilotOpen] = useState(false)
 
   return (
     <div className="app-shell">
@@ -121,6 +124,7 @@ function Shell({ user, onLogout, children }) {
         </a>
         <nav className="main-nav" aria-label="주 메뉴">
           <a href="#/" aria-current={currentRoute() === '/' ? 'page' : undefined}>홈</a>
+          <a href="/#map" title="기존 관제 화면 (같은 로그인으로 사용)">관제</a>
           {Object.entries(OPS_PAGES).map(([path, item]) => (
             <a key={path} href={`#${path}`}
               aria-current={currentRoute() === path || currentRoute().startsWith(`${path}/`) ? 'page' : undefined}>
@@ -134,15 +138,27 @@ function Shell({ user, onLogout, children }) {
           ))}
         </nav>
         <div className="account-menu">
+          {canAsk && <CopilotButton onOpen={() => setCopilotOpen((v) => !v)} />}
           <span className="account-name">{user?.name || user?.login_id}</span>
           <span className="role-pill">{user?.role}</span>
           <button className="button button-quiet" onClick={onLogout}>로그아웃</button>
         </div>
       </header>
       <main className="page-content">{children}</main>
+      {canAsk && copilotOpen && <CopilotPanel route={currentRoute()} onClose={() => setCopilotOpen(false)} />}
     </div>
   )
 }
+
+// 기존 관제 화면(static, `/`)의 페이지. React 로그인 토큰을 그대로 써서 같은 탭에서 연다 (fms.js fmsAuth).
+export const CONTROL_PAGES = [
+  { group: '상황 관제', items: [['map', '◎', '실시간 맵'], ['robots', '▣', '로봇'], ['alerts', '⚑', '알림']] },
+  { group: '작업 운영', items: [['jobs', '≡', '작업 게시판'], ['presets', '▤', '작업 프리셋']] },
+  { group: '인프라', items: [['maps', '▱', '맵 관리'], ['pixels', '▦', '맵 픽셀 수정'], ['locations', '⌖', '목적지·도킹'],
+    ['elevators', '⇅', '엘리베이터']] },
+  { group: '운영 분석', items: [['ops', '⏻', '운영 제어'], ['stats', '▥', '통계'], ['events', '☰', '이력']] },
+  { group: '설정', items: [['settings', '⚙', '현장 설정']] },
+]
 
 function HomePage({ user }) {
   return (
@@ -150,8 +166,17 @@ function HomePage({ user }) {
       <div>
         <p className="eyebrow">WORKSPACE</p>
         <h1>안녕하세요, {user?.name || user?.login_id}님</h1>
-        <p>로그인되었습니다. 관제와 맵 편집은 기존 화면에서 계속 이용할 수 있습니다.</p>
-        <a className="button button-primary" href="/">기존 관제 화면 열기</a>
+        <p>관제 화면은 지금 로그인한 계정으로 바로 쓸 수 있습니다. 관제 화면 왼쪽 메뉴 맨 아래 「React 화면」으로 돌아옵니다.</p>
+        <div className="control-links">
+          {CONTROL_PAGES.map((g) => (
+            <div key={g.group} className="control-group">
+              <p className="eyebrow">{g.group}</p>
+              {g.items.map(([page, icon, label]) => (
+                <a key={page} className="button button-quiet" href={`/#${page}`}><span aria-hidden="true">{icon}</span>{label}</a>
+              ))}
+            </div>
+          ))}
+        </div>
       </div>
     </section>
   )

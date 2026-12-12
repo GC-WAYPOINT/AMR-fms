@@ -236,3 +236,20 @@
     padding: 1.5rem;
   }
 }
+
+.control-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 1rem;
+  margin-top: 1.2rem;
+}
+
+.control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.control-group .button {
+  justify-content: flex-start;
+}

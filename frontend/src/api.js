@@ -43,6 +43,7 @@ export function clearSession() {
 function describeError(detail) {
   if (!detail) return ''
   if (typeof detail === 'string') return detail
+  if (typeof detail.message === 'string') return detail.message   // {code, message} 형식 (Copilot 등)
   if (Array.isArray(detail)) {
     return detail.map((d) => `${(d.loc || []).filter((x) => x !== 'body').join('.')}: ${d.msg}`).join(' / ')
   }
