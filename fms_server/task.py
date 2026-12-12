@@ -2091,6 +2091,7 @@ class JobCoordinator:
         t2 = time.monotonic()
         pending = self._order_by_wait(pending, now)
         t3 = time.monotonic()
+        staging_cache: dict = {}   # 현장 → 대기 위치 복귀 시스템 작업 (작업 수천 건 정렬을 pending 마다 하지 않게)
         for job in pending:
             deadline = _epoch(job.deadline)
             if deadline is not None and now > deadline and not job.deadline_missed:
@@ -2187,7 +2188,7 @@ class JobCoordinator:
             if dispatched:
                 self._route_backoff.pop(job.job_id, None)
             else:
-                self._preempt_staging(job, site)
+                self._preempt_staging(job, site, staging_cache)
                 if job.error != reason:
                     job.error = reason
                     self._store.save(job)
@@ -2753,15 +2754,21 @@ class JobCoordinator:
         except Exception:
             return None
 
-    def _preempt_staging(self, job: Job, site) -> None:
+    def _preempt_staging(self, job: Job, site, cache: Optional[dict] = None) -> None:
         """일반 작업 후보가 없고 대기 위치로 가는 중인 로봇만 있으면 그 시스템 작업을 취소한다.
 
         취소 확인(CANCELED) 뒤 다음 tick 에 이 작업이 배정된다. 한 번에 한 대만 선점한다.
+        cache 는 배정 한 주기 동안 현장별 staging 작업 목록을 기억한다. 예전에는 pending 작업마다 작업 전체(이력 수천 건)를
+        정렬해 대기 작업 300~500건에서 배정 한 주기가 2~5초 걸렸다 (2026-12-12 cleanroom2 에이징). 목록의 Job 은 같은 객체라
+        이 주기 안의 취소(CANCELING)가 그대로 보인다.
         """
         if job.system:
             return
-        staging = [j for j in self._store.list(job.site_id)
-                   if j.system == "staging" and j.status in (JobStatus.ASSIGNED, JobStatus.WORKING, JobStatus.CANCELING)]
+        cache = {} if cache is None else cache
+        staging = cache.get(job.site_id)
+        if staging is None:
+            staging = cache[job.site_id] = [
+                j for j in self._store.in_progress(job.site_id) if j.system == "staging"]
         if any(j.status == JobStatus.CANCELING for j in staging):
             return   # 이미 선점 중 — 취소 확인을 기다린다
         for candidate in sorted(staging, key=lambda j: j.job_id):
@@ -3265,6 +3272,20 @@ class JobCoordinator:
                         alert_key=job.job_id,
                         message=f"{robot_id} 가 {container} 를 실은 채 장애 ({reason}) — 복귀하면 {target} 로 내려놓는다,"
                                 " 움직일 수 없으면 운영자 확인 필요")
+
+    def bail_for_charge(self, job: Job, reason: str) -> None:
+        """배터리 위험으로 서 있는 로봇의 작업을 반납한다 (자동 충전 tick 이 부른다, 코디네이터 락 안).
+
+        장애 재배정과 같다: 원래 작업 FAILED + 복제 PENDING, 실었으면 적재 후 장애 복구 대기. 로봇은 옛 오더 취소 확인 뒤
+        가용이 되고, 그때 자동 충전이 충전소로 보낸다. 2026-12-12 cleanroom2 에이징에서 대기열에 선 로봇들이 작업을 쥔 채
+        충전하러 못 가고 배터리가 바닥났다.
+        """
+        if job.status not in (JobStatus.ASSIGNED, JobStatus.WORKING):
+            return
+        if job.robot_id:
+            send_instant(self._mqtt, job.robot_id, InstantActionType.CANCEL_ORDER)
+        self._event("charge.bail", job, "warning", reason=reason)
+        self._fault(job, reason)
 
     @staticmethod
     def _loaded(job: Job):

@@ -1563,6 +1563,10 @@ class TrafficController:
             if s.map_id != uid:
                 continue  # 맵 변경만으로 안전한 퇴장을 증명할 수 없다
             stopped = abs(s.velocity) < 0.01 and s.order_id is None and s.state in (RobotState.IDLE, RobotState.CHARGING)
+            # 오류(ERROR)로 멈춘 로봇의 작업이 끝났다(장애 재배정·실패). 로봇은 그 자리에 서 있으니 차체가 겹치는 존·자리는 계속 쥐지만,
+            # 차체가 벗어난 존·자리는 놓는다. 2026-12-12 cleanroom2 에이징: 일방통행 복도 진입 허가를 받은 직후 입구 밖에서
+            # COLLISION 으로 멈춘 로봇이 복도 허가·대기 자리를 쥔 채 남아 8대가 8시간 막혔다.
+            faulted = abs(s.velocity) < 0.01 and s.state == RobotState.ERROR and j.status.terminal
             # 새 오더 ID 와 이전 오더의 마지막 node 가 같은 State 에 남을 수 있다.
             # 현재 오더의 node 로 확인된 진행만 예약 해제 근거로 쓴다.
             def passed_sequence(seq):
@@ -1582,23 +1586,26 @@ class TrafficController:
             replaced = (j.status.terminal and lease.get("order") is not None
                         and s.order_id is not None and s.order_id != lease["order"])
             if lease["kind"] == "zone":
-                clear = (passed or replaced or (stopped and j.status.terminal)) and not intersects(lease["bounds"], s.pose, radius(s))
+                clear = (passed or replaced or faulted or (stopped and j.status.terminal)) and not intersects(lease["bounds"], s.pose, radius(s))
             elif lease["kind"] == "wait" and lease.get("automatic"):
                 p = lease["pose"]
                 owner = self.data["leases"].get(f'zone:{lease["map"]}:{lease["zone"]}', {})
                 admitted = (owner.get("robot") == lease["robot"] and s.order_id == owner.get("order")
                             and s.order_id is not None and s.order_update_id >= owner["update"])
-                clear = ((passed or admitted or replaced or stopped and j.status.terminal)
+                clear = ((passed or admitted or replaced or faulted or stopped and j.status.terminal)
                          and math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > radius(s) + lease["radius"])
             elif lease["kind"] == "wait":
-                clear = (passed or replaced or (stopped and j.status.terminal))
+                p = lease.get("pose")
+                away = p is not None and math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > radius(s) + lease.get("radius", 0.0)
+                clear = (passed or replaced or (stopped and j.status.terminal) or (faulted and away))
             elif lease["kind"] == "queue":
                 # 대기열 자리: 그 node 를 지나(다음 node 도달) 차체가 자리에서 벗어났거나, 작업이 끝나 멈췄다.
                 p = lease["pose"]
                 moved_on = (s.order_id == lease["order"] and s.order_update_id >= lease.get("update", 0)
                             and passed_sequence(lease["seq"])
                             and math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > lease["radius"])
-                clear = moved_on or replaced or (stopped and j.status.terminal)
+                away = math.hypot(s.pose.x-p["x"], s.pose.y-p["y"]) > radius(s) + lease["radius"]
+                clear = moved_on or replaced or (stopped and j.status.terminal) or (faulted and away)
             else:
                 if s.order_id == lease.get("order") and not lease.get("ack"):
                     lease["ack"] = True

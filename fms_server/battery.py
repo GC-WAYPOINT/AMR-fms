@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from common.schemas import RobotState
+from common.schemas import BusySubState, RobotState
 from fms_server import charger_pool
 from fms_server.task import JobError, JobStatus, _check_seg, _parse_command, resolve_steps
 
@@ -27,6 +27,7 @@ log = logging.getLogger("fms.battery")
 POLICY_FILE = "charging.json"
 RETRY_COOLDOWN = 60.0   # 같은 로봇에 시스템 작업을 다시 만들기까지 (실패 반복 방지)
 PREDICTION_TTL = 30.0   # 게시 작업 후보 평가에서 받은 충전 요청을 유지하는 시간
+CRITICAL_BAIL_AFTER = 60.0   # 배터리가 critical 미만인 채 작업 중 서 있으면(대기열·허가 대기) 이만큼 지나 작업을 반납하고 충전하러 간다 (초)
 
 DEFAULT_POLICY = {
     "enabled": False,          # 자동 충전
@@ -93,6 +94,7 @@ class BatteryManager:
         self._cooldown: dict[str, float] = {}
         self._noted: dict[str, str] = {}   # robot_id -> 마지막으로 이벤트에 남긴 "못 보낸 이유"
         self._predicted_charge: dict[str, dict] = {}
+        self._critical_since: dict[str, float] = {}   # job_id -> 배터리 위험인 채 서 있기 시작한 시각
 
     @property
     def registry(self):
@@ -244,6 +246,8 @@ class BatteryManager:
         policy = self.policy(site.site_id)
         if not policy["enabled"] and not policy["staging"]["enabled"]:
             return
+        if policy["enabled"]:
+            self._bail_critical(site, policy, now)
         free = self._free_robots(site)
         if not free:
             return
@@ -319,6 +323,35 @@ class BatteryManager:
                     if self._send(site.site_id, robot_id, "staging", self._parking_commands(spot)) is None:
                         claimed.add(spot["name"])
                         self._event("staging.requested", site.site_id, robot_id, parking=spot["name"])
+
+    def _bail_critical(self, site, policy, now) -> None:
+        """작업을 가진 채 배터리 critical 미만으로 CRITICAL_BAIL_AFTER 넘게 서 있는 로봇: 작업을 반납시킨다.
+
+        자동 충전은 작업 없는 로봇만 보낸다. 대기열·허가 대기에서 오래 서 있는 로봇은 그대로 두면 BATTERY_CRITICAL 로 멈춘다.
+        시스템 작업(충전 등)과 움직이는 로봇은 건드리지 않는다.
+        """
+        busy = set()
+        for job in self.jobs.in_progress(site.site_id):
+            if job.system or job.status not in (JobStatus.ASSIGNED, JobStatus.WORKING) or not job.robot_id:
+                continue
+            record = self.fleet.get(job.robot_id)
+            state = record.state if record is not None else None
+            if state is None:
+                continue
+            standing = (state.state == RobotState.BUSY and state.sub_state == BusySubState.WAITING
+                        and abs(state.velocity) < 0.01 and not state.battery.charging)
+            if not (standing and state.battery.charge < policy["critical"]):
+                continue
+            busy.add(job.job_id)
+            since = self._critical_since.setdefault(job.job_id, now)
+            if now - since < CRITICAL_BAIL_AFTER:
+                continue
+            del self._critical_since[job.job_id]
+            reason = f"배터리 위험 {state.battery.charge:.0f}% — 대기 중 작업 반납 후 충전"
+            log.warning("%s %s: %s", job.robot_id, job.job_id, reason)
+            self.coordinator.bail_for_charge(job, reason)
+        for job_id in [k for k in self._critical_since if k not in busy]:
+            del self._critical_since[job_id]
 
     # -- 즉시 비켜주기 (traffic 이 유휴 로봇을 차단 원인으로 찾았을 때) -------------
 
