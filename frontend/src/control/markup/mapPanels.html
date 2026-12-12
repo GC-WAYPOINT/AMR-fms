@@ -1,0 +1,78 @@
+      <section id="zoneEditor" class="zone-editor" aria-label="사각형 구역 편집" hidden>
+        <h3 id="zoneEditorTitle">구역 그리기</h3>
+        <p id="zoneHint" role="status">맵에서 드래그해 사각형을 만드세요.</p>
+        <form id="zoneForm">
+          <label>구역 이름<input name="name" required maxlength="128" placeholder="구역 이름"></label>
+          <label id="zoneTypeLabel">구역 종류<select name="type"><option value="prohibit">주행금지구역 (Forbidden zone)</option><option value="elevator">엘리베이터 구역</option><option value="occupancy">점유 존 (한 대씩 통과)</option><option value="occupancy_auto">노드 없는 점유구역</option><option value="oneway">일방통행 통로 (한 방향·한 대씩)</option><option value="passage">양방향 점유 통로 (진입점 2개)</option><option value="autodoor">자동문 (진입점 2개)</option><option value="slow">감속 구역 (속도 제한)</option><option value="work">작업 전용 구역 (통과 금지)</option></select></label>
+          <div class="zone-dimensions">
+            <label>기준 X (m)<input name="x" type="number" step="any" required title="회전 전 사각형의 왼쪽 위 X"></label>
+            <label>기준 Y (m)<input name="y" type="number" step="any" required title="회전 전 사각형의 왼쪽 위 Y"></label>
+            <label>가로 (m)<input name="width" type="number" step="any" required min="0.001"></label>
+            <label>세로 (m)<input name="height" type="number" step="any" required min="0.001"></label>
+          </div>
+          <label>구역 회전 (°)<input name="rotation" type="number" step="any" value="0" required></label>
+          <label id="zoneSpeedLabel" hidden>최고 속도 (m/s)<input name="speedLimit" type="number" step="any" min="0.05" max="10" value="0.5"></label>
+          <fieldset id="trafficGateFields" hidden>
+            <legend>입구·출구 node</legend>
+            <p class="muted">맵에서 찍거나 목적지로 등록한 node를 고르세요. 좌표를 존에 복사합니다. 입구·출구는 존 밖에 두고 서로의 통로를 막지 않도록 배치하세요. 대기열 자리를 찍으면 앞 로봇이 존을 쓰는 동안 뒤 로봇이 도착 순서대로 섭니다. 입구 node 에서 진입 반대쪽으로 한 줄로, 로봇 길이 + 0.3 m 이상 간격으로 찍으세요.</p>
+            <div id="trafficGateRows"></div>
+            <button id="addTrafficGate" type="button">입구·출구 추가</button>
+          </fieldset>
+          <fieldset id="doorFields" hidden>
+            <legend id="twoPointLegend">자동문 진입점</legend>
+            <p id="twoPointDescription" class="muted">문 양쪽 진입점 A·B 입니다. 로봇은 진입점에서 문 열림을 신호하고, 열리면 통과해 반대쪽 진입점까지 간 뒤 다음 목적지로 갑니다. 기본값은 문 구역 양쪽 0.8 m 지점이며 직접 고칠 수 있습니다. 두 점은 존 밖의 빈 공간이어야 합니다.</p>
+            <label id="doorIdLabel">문 ID<input name="doorId" pattern="[A-Za-z0-9_-]+" maxlength="64" placeholder="비우면 구역 ID"></label>
+            <div class="zone-dimensions">
+              <label>A X (m)<input name="doorAx" type="number" step="any"></label>
+              <label>A Y (m)<input name="doorAy" type="number" step="any"></label>
+              <label>B X (m)<input name="doorBx" type="number" step="any"></label>
+              <label>B Y (m)<input name="doorBy" type="number" step="any"></label>
+            </div>
+            <p class="muted">대기열: 다른 로봇이 구역을 쓰는 동안 뒤 로봇이 도착 순서대로 설 자리입니다. 진입점 바로 뒤부터 바깥쪽으로 한 줄로 찍으세요. 자리의 삼각형은 마우스로 끌어 옮기고, Shift+드래그 또는 목록의 방향(°) 칸으로 방향을 돌립니다(비우면 앞 자리를 바라봄).</p>
+            <div id="doorQueueRows"></div>
+          </fieldset>
+          <fieldset id="pickupNodeFields" class="pickup-node" hidden>
+            <legend>픽업·반납 지점 (node)</legend>
+            <div class="zone-buttons"><button id="pickupStepZone" type="button">구역</button><button id="pickupStepNode" type="button">⇲ 픽업 지점</button><button id="pickupStepReturn" class="return" type="button">⇱ 반납 지점</button></div>
+            <p class="muted pickup-node-note">픽업: 물품 2개를 트레이에 싣는 곳. 반납: 빈 트레이를 내려놓는 곳. 두 지점은 1 m 이상 떨어뜨리세요.</p>
+            <div class="pickup-node-title">⇲ 픽업 지점</div>
+            <div class="zone-dimensions">
+              <label>X (m)<input name="nodeX" type="number" step="any"></label>
+              <label>Y (m)<input name="nodeY" type="number" step="any"></label>
+            </div>
+            <label>방향 (°)<input name="nodeHeading" type="number" step="any"></label>
+            <div class="pickup-node-title return">⇱ 반납 지점</div>
+            <div class="zone-dimensions">
+              <label>X (m)<input name="returnX" type="number" step="any"></label>
+              <label>Y (m)<input name="returnY" type="number" step="any"></label>
+            </div>
+            <label>방향 (°)<input name="returnHeading" type="number" step="any"></label>
+          </fieldset>
+          <p id="zoneDescription" class="muted">저장하면 새 맵 버전을 활성화하고 로봇에 전달합니다. 엘리베이터 구역은 위치 표시용입니다.</p>
+          <div class="zone-buttons"><button id="saveZone" class="primary" disabled>구역 저장</button><button id="cancelZone" type="button">취소</button></div>
+        </form>
+      </section>
+      <section id="mapPointEditor" class="zone-editor" aria-label="맵 위치 추가" hidden>
+        <h3 id="mapPointTitle">목적지 추가</h3>
+        <p id="mapPointHint" role="status">맵에서 위치를 클릭하거나 드래그해 방향을 정하세요.</p>
+        <form id="mapPointForm">
+          <label>이름<input name="name" required maxlength="128" placeholder="목적지 이름"></label>
+          <label id="mapPointTypeLabel">용도<select name="type"><option value="station">작업 지점</option><option value="waypoint">경유점</option><option value="parking">주차 지점</option><option value="other">기타</option></select></label>
+          <div class="zone-dimensions">
+            <label>X (m)<input name="x" type="number" step="any" required></label>
+            <label>Y (m)<input name="y" type="number" step="any" required></label>
+          </div>
+          <label>방향 (°)<input name="heading" type="number" step="any" required></label>
+          <label id="mapPointEntryLabel" hidden>진입 방향<select name="entry"><option value="FORWARD">전진 진입</option><option value="BACKWARD">후진 진입</option></select></label>
+          <div id="mapPointApproachRow" hidden>
+            <div class="zone-dimensions">
+              <label>진입 노드 X (m)<input name="approach_x" type="number" step="any"></label>
+              <label>진입 노드 Y (m)<input name="approach_y" type="number" step="any"></label>
+            </div>
+            <p class="muted">진입 노드는 이 충전기의 자체 노드입니다. 맵에서 마름모를 끌어 옮기거나 숫자로 고칩니다. 로봇은 이 자리로 move 로 와서 충전기에 밀착합니다.</p>
+            <button id="resetApproach" type="button">진입 노드를 기본 위치로</button>
+          </div>
+          <p id="mapPointDescription" class="muted">저장하면 현재 맵의 작업 목적지로 사용할 수 있습니다.</p>
+          <div class="zone-buttons"><button id="saveMapPoint" class="primary" disabled>저장</button><button id="cancelMapPoint" type="button">취소</button></div>
+        </form>
+      </section>

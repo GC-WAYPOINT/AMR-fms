@@ -14,3 +14,12 @@ export function button(text, action, cls = '') {
   b.addEventListener('click', () => run(action))
   return b
 }
+
+export function empty(target, columns, message) {
+  if (target.children.length) return
+  const tr = el('tr')
+  const td = el('td', message, 'empty-row')
+  td.colSpan = columns
+  tr.append(td)
+  target.append(tr)
+}

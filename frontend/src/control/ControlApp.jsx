@@ -12,9 +12,14 @@ import OpsPage from './pages/OpsPage.jsx'
 import StatsPage from './pages/StatsPage.jsx'
 import EventsPage from './pages/EventsPage.jsx'
 import SettingsPage from './pages/SettingsPage.jsx'
+import MapsPage from './pages/MapsPage.jsx'
+import PixelsPage from './pages/PixelsPage.jsx'
+import LocationsPage from './pages/LocationsPage.jsx'
+import ElevatorsPage from './pages/ElevatorsPage.jsx'
 import { PageContext } from './components/common.jsx'
 
-const VIEWS = { robots: RobotsPage, alerts: AlertsPage, jobs: JobsPage, presets: PresetsPage, ops: OpsPage, stats: StatsPage, events: EventsPage, settings: SettingsPage }
+const VIEWS = { robots: RobotsPage, alerts: AlertsPage, jobs: JobsPage, presets: PresetsPage, ops: OpsPage, stats: StatsPage, events: EventsPage, settings: SettingsPage,
+  maps: MapsPage, pixels: PixelsPage, locations: LocationsPage, elevators: ElevatorsPage }
 
 // 로봇·맵 목록이 필요한 화면
 const INVENTORY_PAGES = ['maps', 'robots', 'locations', 'elevators', 'settings']
@@ -104,18 +109,6 @@ export default function ControlApp() {
         {page === 'map' && <PageContext withMap />}
         <MapPage hidden={page !== 'map'} />
         {View && <View />}
-        {page !== 'map' && !View && (
-          <>
-            <PageContext withMap={!!PAGES[page].map} />
-            <section className="page content-page">
-              <div className="panel">
-                <h3>{title}</h3>
-                <p className="muted">아직 React 로 옮기지 않은 화면입니다.</p>
-                <p><a href={`/#${page}`}>기존 화면에서 열기</a></p>
-              </div>
-            </section>
-          </>
-        )}
         {app.notice && (
           <div id="notice" role="status" className={app.notice.bad ? 'bad' : ''}>
             <span>{app.notice.message}</span>

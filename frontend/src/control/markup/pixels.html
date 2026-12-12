@@ -1,0 +1,25 @@
+
+    <div class="pixel-toolbar">
+      <div class="pixel-tools" role="group" aria-label="도구">
+        <button type="button" data-pixel-tool="black" class="active">■ 검은색 (벽) <small>B</small></button>
+        <button type="button" data-pixel-tool="white">□ 흰색 (주행 가능) <small>W</small></button>
+        <button type="button" data-pixel-tool="pan">✥ 이동 <small>V</small></button>
+      </div>
+      <div class="pixel-tools">
+        <button type="button" id="pixelZoomOut" aria-label="축소">−</button><button type="button" id="pixelZoomIn" aria-label="확대">+</button><button type="button" id="pixelFit">전체 맞춤</button>
+      </div>
+      <div class="pixel-tools">
+        <button type="button" id="pixelUndo" disabled>되돌리기</button><button type="button" id="pixelReset" disabled>모두 지우기</button><button type="button" id="pixelSave" class="primary" disabled>맵 업데이트</button>
+      </div>
+    </div>
+    <div class="pixel-rect" id="pixelRectForm">
+      <strong>사각형 (px)</strong>
+      <label>X<input id="pixelX" type="number" min="0" step="1"></label>
+      <label>Y<input id="pixelY" type="number" min="0" step="1"></label>
+      <label>가로<input id="pixelW" type="number" min="1" step="1" value="1"></label>
+      <label>세로<input id="pixelH" type="number" min="1" step="1" value="1"></label>
+      <button type="button" id="pixelAdd">좌표로 추가</button>
+      <button type="button" id="pixelApply" disabled>마지막 사각형에 적용</button>
+    </div>
+    <div id="pixelStage"><canvas id="pixelCanvas" tabindex="0" aria-label="맵 픽셀 편집. 드래그로 사각형 칠하기, 휠로 확대, 오른쪽 드래그로 이동."></canvas></div>
+    <div class="pixel-status"><span id="pixelInfo">맵을 선택하세요.</span><span id="pixelCursor" class="muted"></span></div>

@@ -9,7 +9,7 @@ export const app = {
   siteToken: 0, congestionHeatmap: null, batteryRemaining: new Map(),
   server: { online: false, text: '서버 연결 중', detail: '확인 중' },
   notice: null, log: [],
-  selection: null, dockStations: [], traffic: null, trafficFetchedAt: 0, eventFilter: null,
+  selection: null, dockStations: [], traffic: null, trafficFetchedAt: 0, eventFilter: null, annotations: {}, locDraft: null,
   alerts: [], ops: null, jobFilter: 'pending', showSystemJobs: false, publishPreset: '',
 }
 
@@ -54,6 +54,14 @@ export function addLeaveGuard(canLeave) {
   leaveGuards.add(canLeave)
   return () => leaveGuards.delete(canLeave)
 }
+// 맵에서 편집 중이면 주기 갱신이 작성 중인 내용을 지우지 않게 현장 갱신을 건너뛴다.
+const editingChecks = new Set()
+export function addEditing(isActive) {
+  editingChecks.add(isActive)
+  return () => editingChecks.delete(isActive)
+}
+export const isEditing = () => [...editingChecks].some((check) => check())
+
 export function canLeave() {
   return [...leaveGuards].every((guard) => guard())
 }

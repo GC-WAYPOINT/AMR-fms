@@ -1,5 +1,5 @@
 // 서버 데이터 수신: 현장·맵 선택, 로봇 WebSocket, 주기 갱신 (static/fms.js 와 같은 주기).
-import { app, patch, run, canLeave, notify } from './store.js'
+import { app, patch, run, canLeave, notify, isEditing } from './store.js'
 import { request, enc, siteURL, mapURL, fmsAuth, lastSelection } from './api.js'
 
 export async function loadRobotSites() {
@@ -64,7 +64,8 @@ export async function refreshSite(token = app.siteToken) {
   const base = siteURL()
   const [detail, locations, jobs, presets, pickupStations] = await Promise.all(
     ['', '/locations', '/jobs', '/presets', '/pickup-stations'].map((path) => request(`${base}${path}`)))
-  if (token !== app.siteToken) return
+  // 다른 사용자의 버전 변경이나 주기 갱신이 작성 중인 구역을 지우지 않게 한다.
+  if (token !== app.siteToken || isEditing()) return
   const found = detail.maps.find((m) => m.map_id === app.map)
   const map = found ? app.map : (detail.maps.find((m) => m.active_version)?.map_id || detail.maps[0]?.map_id || null)
   app.robotSites.set(detail.site_id, detail)

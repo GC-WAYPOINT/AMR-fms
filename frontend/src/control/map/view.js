@@ -4,7 +4,7 @@ import { app, patch, subscribe } from '../store.js'
 import { request, mapURL, fmsAuth, enc } from '../api.js'
 import { label, mapName } from '../labels.js'
 
-let canvas, ctx
+export let canvas, ctx
 const ui = {}   // stage, live(로봇 수), ruler(축척)
 let loadToken = 0
 
@@ -17,6 +17,11 @@ export const view={
 };
 const editing=key=>view.tools.map(t=>t[key]).find(Boolean);
 const delegate=(name,e)=>view.tools.some(t=>t[name]?.(e));
+// 편집기가 방금 추가한 것이 보이도록 표시 항목을 켠다.
+export function showLayer(key) {
+  view.layers[key]=true;
+  patch({});
+}
 export function select(hit) {
   if(!hit){patch({selection:null});return;}
   const d=hit.data;
@@ -24,7 +29,9 @@ export function select(hit) {
 }
 export function clearMap() {
   ++loadToken;
+  for(const t of view.tools)t.cancel?.();
   Object.assign(view,{image:null,meta:null,version:null,mapId:null,hits:[],annotations:{}});
+  if(app.annotations.locations)patch({annotations:{}});
   if(ui.live){ui.live.textContent='';ui.ruler.textContent='';}
   if(ctx)ctx.clearRect(0,0,view.w,view.h);
   if(app.selection)patch({selection:null});
@@ -48,6 +55,7 @@ export async function loadMap(status) {
     if(!Number.isFinite(meta.resolution)||meta.resolution<=0||!Number.isFinite(meta.origin_x)||!Number.isFinite(meta.origin_y))throw new Error('맵 좌표 정보가 올바르지 않습니다.');
     Object.assign(view,{image,meta,annotations,version,mapId});
     status('ready',mapName(mapId));
+    patch({annotations});
     fit();
   }
   catch(e){
@@ -95,7 +103,7 @@ function chargerTerminalSide(l){
   return d?.entry==='BACKWARD'?1:-1;
 }
 // 충전기 자체 노드인 진입 노드: 충전기와 점선으로 잇고 속이 빈 마름모로 그린다. 직접 정한 자리는 실선.
-function drawApproachMarker(p,q,color,custom,label){
+export function drawApproachMarker(p,q,color,custom,label){
   ctx.save();ctx.strokeStyle=color;ctx.lineWidth=1.2;ctx.setLineDash([3,3]);
   ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();ctx.setLineDash(custom?[]:[3,3]);
   const k=iconScale(14);
@@ -103,7 +111,7 @@ function drawApproachMarker(p,q,color,custom,label){
   ctx.fillRect(-5,-5,10,10);ctx.strokeRect(-5,-5,10,10);ctx.restore();
   if(label)text(label,q.x+9*k,q.y-9*k,color);
 }
-function drawChargerIcon(color,theta,side,selected=false){
+export function drawChargerIcon(color,theta,side,selected=false){
   const {length:L,thickness:T,contact:C}=CHARGER_ICON,h=T/2,k=chargerScale();
   ctx.save();ctx.rotate(theta||0);ctx.scale(k,k);
   ctx.lineWidth=(selected?3:2)/k;ctx.strokeStyle=color;ctx.fillStyle='#152334';

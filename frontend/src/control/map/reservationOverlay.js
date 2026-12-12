@@ -4,7 +4,7 @@
 // 로봇마다 허가 끝과 다음 예약(진입까지 n초)에 이름을 붙인다. 로드맵이 없는 맵은 그릴 것이 없어 안내만 한다 (점유 존 예약은 구역 색으로 이미 보인다).
   import { app } from '../store.js'
 import { request, mapURL } from '../api.js'
-import { view, point, text, draw } from './view.js'
+import { view, ctx, point, text, draw } from './view.js'
 
   let key = '', graph = null, graphKey = '', items = [], mode = '', busy = false, fetchedAt = 0;
   const palette = ['#5ec8f0', '#f0a35e', '#a3c46b', '#c49aee', '#e57982', '#e2bd79', '#59c8be', '#77a9e4'];

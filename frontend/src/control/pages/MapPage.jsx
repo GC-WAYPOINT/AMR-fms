@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useApp, app, patch, run, notify } from '../store.js'
-import { request, siteURL, mapURL, enc } from '../api.js'
+import { useApp, app, patch, run } from '../store.js'
+import { deleteLocation } from '../locations.js'
+import { editors, mountMapEditors } from '../editors/mapEditors.js'
 import { types, poseText, deletable } from '../labels.js'
 import { view, attach, loadMap, fit, zoom, draw } from '../map/view.js'
 import RobotInfo from '../components/RobotInfo.jsx'
 import * as reservation from '../map/reservationOverlay.js'
-import { refreshSite } from '../live.js'
 
 const LAYERS = [['robots', '로봇'], ['heatmap', '혼잡 예측'], ['zones', '구역'], ['obstacles', '장애물'], ['locations', '목적지'],
   ['docks', '충전·주차 지점'], ['labels', '이름'], ['reservations', '예약 현황', '로드맵 노드·엣지와 자원별 점유(실선)·예약 시간창(점선)']]
@@ -18,14 +18,16 @@ export default function MapPage({ hidden }) {
   const live = useRef(null)
   const ruler = useRef(null)
   const [status, setStatus] = useState({ kind: 'empty' })
-  const [layers, setLayers] = useState(() => ({ ...view.layers }))
+  const menuHost = useRef(null)
+  const panelHost = useRef(null)
   const activeVersion = state.detail?.maps.find((m) => m.map_id === state.map)?.active_version
 
   useEffect(() => {
     const detach = attach({ canvas: canvas.current, stage: stage.current, live: live.current, ruler: ruler.current })
     view.reservationPaint = reservation.paint
+    const unmountEditors = mountMapEditors(menuHost.current, panelHost.current)
     const timer = setInterval(() => run(reservation.refresh), 1500)
-    return () => { clearInterval(timer); detach() }
+    return () => { clearInterval(timer); unmountEditors(); detach() }
   }, [])
 
   useEffect(() => {
@@ -34,7 +36,6 @@ export default function MapPage({ hidden }) {
 
   const toggle = (key, checked) => {
     view.layers[key] = checked
-    setLayers((old) => ({ ...old, [key]: checked }))
     patch({ selection: null })
     if (key === 'reservations') { draw(); run(reservation.refresh) }
   }
@@ -44,7 +45,11 @@ export default function MapPage({ hidden }) {
     if (e.key === '+' || e.key === '=') zoom(1.3)
     else if (e.key === '-') zoom(1 / 1.3)
     else if (e.key === '0') fit()
-    else if (e.key === 'Escape') patch({ selection: null })
+    else if (e.key === 'Escape') {
+      if (editors.point?.active) editors.point.canLeave()
+      else if (editors.zone?.active) editors.zone.canLeave()
+      else patch({ selection: null })
+    }
   }
 
   return (
@@ -59,12 +64,13 @@ export default function MapPage({ hidden }) {
         </div>
         <div className="map-tools">
           <div className="map-actions">
+            <div ref={menuHost} style={{ display: 'contents' }} />
             <details id="layers">
               <summary>▱ 표시 항목</summary>
               <div className="layer-options">
                 {LAYERS.map(([key, name, title]) => (
                   <label key={key} title={title}>
-                    <input type="checkbox" checked={layers[key]} onChange={(e) => toggle(key, e.target.checked)} /> {name}
+                    <input type="checkbox" checked={view.layers[key]} onChange={(e) => toggle(key, e.target.checked)} /> {name}
                   </label>
                 ))}
               </div>
@@ -77,6 +83,7 @@ export default function MapPage({ hidden }) {
           </div>
         </div>
         <ObjectInfo />
+        <div ref={panelHost} style={{ display: 'contents' }} />
         <span className="map-scale" id="mapScale" ref={ruler} />
       </div>
     </section>
@@ -118,17 +125,11 @@ function LocationInfo({ data }) {
   const registered = data.source === '등록'
   const station = ['pickup', 'tray_return'].includes(data.type) && registered
     ? state.pickupStations.find((s) => s.station_id === data.zone_id) : null
-
-  // 충전소는 충전기(진입 노드 포함)와 목적지를 함께 지우고 새 맵 버전을 로봇에 전달한다.
-  const remove = () => run(async () => {
-    const dock = data.type === 'charger' && data.map_id === app.map && !!view.version
-    if (!window.confirm(dock ? `충전소 '${data.name}'과 진입 노드를 삭제할까요? 새 맵 버전이 만들어져 로봇에 전달됩니다.` : `목적지 '${data.name}'을 삭제할까요?`)) return
-    if (dock) await request(`${mapURL()}/docking-stations/${enc(data.name)}?base_version=${enc(view.version)}`, 'DELETE')
-    else await request(`${siteURL()}/locations/${enc(data.name)}`, 'DELETE')
-    patch({ selection: null })
-    await refreshSite()
-    notify('목적지를 삭제했습니다.')
-  })
+  const close = () => patch({ selection: null })
+  const toList = () => {
+    patch({ locDraft: { location: { ...data.pose, name: data.name, type: data.type, map_id: app.map }, edit: registered }, selection: null })
+    window.location.hash = 'locations'
+  }
 
   return (
     <>
@@ -136,9 +137,13 @@ function LocationInfo({ data }) {
       <p>{types[data.type] || data.type}</p>
       <p>좌표: {poseText(data.pose)}</p>
       <p>{registered ? '관리자가 등록한 목적지' : '맵에 포함된 원본 위치'}</p>
-      <p className="muted">편집·복사는 아직 <a href="/#map">기존 화면</a>에서 합니다.</p>
-      {registered && deletable(data) && <button type="button" className="danger" onClick={remove}>목적지 삭제</button>}
-      {station && <StationInfo station={station} />}
+      {/* 위치를 바꿀 수 있는 목적지·충전소는 페이지를 옮기지 않고 오른쪽 패널에서 편집한다 */}
+      {registered && deletable(data)
+        ? <button type="button" onClick={() => { close(); editors.point.edit(data) }}>{data.type === 'charger' ? '충전소 편집' : '목적지 편집'}</button>
+        : <button type="button" onClick={toList}>{registered ? '목적지 편집' : '목적지로 가져오기'}</button>}
+      {registered && editors.point?.copyable(data) && <button type="button" onClick={() => { close(); editors.point.copy(data) }}>목적지 복사</button>}
+      {registered && deletable(data) && <button type="button" className="danger" onClick={() => run(() => deleteLocation(data))}>목적지 삭제</button>}
+      {station && <StationInfo station={station} fromZone={false} />}
     </>
   )
 }
@@ -161,13 +166,25 @@ function ZoneInfo({ data }) {
     <>
       <h3>{station?.name || data.name || '이름 없는 구역'}</h3>
       <p>{zoneText(data)}</p>
-      {station && <StationInfo station={station} />}
-      <p className="muted">구역 편집은 아직 <a href="/#map">기존 화면</a>에서 합니다.</p>
+      {station && <StationInfo station={station} fromZone />}
+      <ZoneActions zone={data} />
     </>
   )
 }
 
-function StationInfo({ station }) {
+// 구역 편집·복사·삭제 버튼은 편집기가 만든다
+function ZoneActions({ zone }) {
+  const box = useRef(null)
+  useEffect(() => {
+    const node = box.current
+    node.replaceChildren()
+    editors.zone?.actions(node, zone)
+    return () => node.replaceChildren()
+  }, [zone])
+  return <div ref={box} style={{ display: 'contents' }} />
+}
+
+function StationInfo({ station, fromZone }) {
   return (
     <>
       <p>스테이션 ID: {station.station_id}</p>
@@ -175,7 +192,13 @@ function StationInfo({ station }) {
       <p className={station.return_node ? undefined : 'warn'}>
         {station.return_node ? `⇱ 반납 지점: ${station.return_name} · ${poseText(station.return_node)}` : '⇱ 반납 지점: 없음'}
       </p>
-      {station.status !== 'ok' && <p className="warn">연결 확인 필요: {station.problems.join(', ')}</p>}
+      {station.status !== 'ok' && (
+        <>
+          <p className="warn">연결 확인 필요: {station.problems.join(', ')}</p>
+          {/* 구역이 사라진 손상 스테이션은 구역을 클릭할 수 없으므로 node 쪽에서 정리한다 */}
+          {!fromZone && <button type="button" className="danger" onClick={() => run(() => editors.zone.deleteStation(station))}>픽업스테이션 삭제</button>}
+        </>
+      )}
     </>
   )
 }

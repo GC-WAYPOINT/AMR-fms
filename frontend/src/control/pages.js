@@ -8,19 +8,19 @@ export const NAV_GROUPS = [
 ]
 
 export const PAGES = {
-  map: { title: '실시간 맵', icon: '◎', map: true },
+  map: { title: '실시간 맵', icon: '◎' },
   robots: { title: '로봇', icon: '▣' },
   alerts: { title: '알림', icon: '⚑' },
   jobs: { title: '작업 게시판', icon: '≡' },
   presets: { title: '작업 프리셋', icon: '▤' },
   maps: { title: '맵 관리', icon: '▱' },
-  pixels: { title: '맵 픽셀 수정', icon: '▦', map: true },
-  locations: { title: '목적지·도킹', icon: '⌖', map: true },
+  pixels: { title: '맵 픽셀 수정', icon: '▦' },
+  locations: { title: '목적지·도킹', icon: '⌖' },
   elevators: { title: '엘리베이터', icon: '⇅' },
-  ops: { title: '운영 제어', icon: '⏻', map: true },
+  ops: { title: '운영 제어', icon: '⏻' },
   stats: { title: '통계', icon: '▥' },
   events: { title: '이력', icon: '☰' },
-  settings: { title: '현장 설정', icon: '⚙', map: true },
+  settings: { title: '현장 설정', icon: '⚙' },
 }
 
 export const pageFromHash = (hash) => {
