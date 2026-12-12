@@ -38,7 +38,7 @@
 ## 동작
 
 1. 질문과 화면 문맥(`<screen_context>`)을 Messages API 로 보낸다. 요청: system(조회 전용 규칙) + 도구 6종(JSON Schema) + `max_tokens 1024` + `effort low` + 답 JSON schema(`output_config.format`).
-2. `stop_reason=tool_use` 면 FMS 가 도구를 실행해 `tool_result` 로 돌려준다. 질문당 도구 호출 최대 5회. `end_turn` 이면 끝. `refusal`·`max_tokens` 등은 ERR-5006.
+2. `stop_reason=tool_use` 면 FMS 가 도구를 실행해 `tool_result` 로 돌려준다. 질문당 도구 호출 최대 5회. `end_turn` 이면 끝. `refusal`·`max_tokens` 등은 ERR-5006. 도구를 한 번도 부르지 않고 빈 답을 주면 조회하라고 한 번만 다시 묻고, 그래도 비면 원문 일부를 서버 로그(`Copilot 빈 답`)에 남기고 ERR-5006.
 3. 답은 문장마다 근거(kind·id)를 단 JSON 이다. 근거 ID 가 이번 질문의 도구 결과에 없으면 그 문장을 「확인할 수 없음」으로 바꾼다.
 4. 제안 링크는 서버가 kind·id 로만 만든다 (mission → `/react/#/missions/{id}`, job → `/react/#/jobs/{id}`, 재고 → `/react/#/inventory`). 모델이 준 URL 은 쓰지 않는다. 확인되지 않은 ID 의 제안은 링크 없이 문장만.
 5. 질의·도구 호출(이름·인자·행 수·오류)·답·근거·지연·오류를 `copilot_log` 에 남긴다. 한도 초과(429)와 입력 오류(422)는 남기지 않는다.

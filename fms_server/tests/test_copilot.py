@@ -118,6 +118,25 @@ def test_ask_calls_read_tool_and_answers_with_verified_evidence(api):
     assert json.loads(rows[0]["tool_calls"])[0]["name"] == "get_robots"
 
 
+def test_empty_answer_without_tool_call_is_asked_again_once(api):
+    client, tokens, db, _ = api
+    llm = FakeLLM([
+        _answer([]),
+        {"stop_reason": "tool_use", "content": [_tool_use("get_robots", {})]},
+        _answer([{"text": "온라인 로봇은 1대입니다.", "evidence": [{"kind": "robot", "id": "AMR-003"}]}]),
+    ])
+    _use(llm)
+    r = client.post("/api/v1/copilot/ask", headers=tokens["op1"], json={"question": "온라인 로봇 몇 대?"})
+    assert r.status_code == 200, r.text
+    assert r.json()["answer"] == "온라인 로봇은 1대입니다."
+    assert len(llm.requests) == 3 and llm.requests[1]["messages"][-1]["role"] == "user"
+
+    llm = FakeLLM([_answer([]), _answer([])])   # 두 번째도 비면 실패
+    _use(llm)
+    r = client.post("/api/v1/copilot/ask", headers=tokens["op1"], json={"question": "온라인 로봇 몇 대?"})
+    assert r.status_code == 503 and len(llm.requests) == 2
+
+
 def test_unverified_evidence_becomes_cannot_confirm(api):
     client, tokens, db, _ = api
     _use(FakeLLM([
