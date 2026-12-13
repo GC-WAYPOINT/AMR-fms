@@ -1,4 +1,4 @@
-// 관제 화면 13개. component 가 없는 화면은 아직 옮기지 않아 기존 화면(`/#<page>`)으로 안내한다.
+// 관제 화면 13개. 화면 컴포넌트는 ControlApp.jsx 의 VIEWS.
 export const NAV_GROUPS = [
   { group: '상황 관제', items: ['map', 'robots', 'alerts'] },
   { group: '작업 운영', items: ['jobs', 'presets'] },

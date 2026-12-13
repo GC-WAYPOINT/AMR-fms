@@ -120,16 +120,6 @@ body.nav-open .sidebar {
   width:29px;
   font-size:19px;
   vertical-align:middle}
-.sidebar nav .nav-link {
-  display:block;
-  color:var(--muted);
-  padding:8px 12px;
-  text-decoration:none}
-.sidebar nav .nav-link span {
-  display:inline-block;
-  width:29px;
-  font-size:19px;
-  vertical-align:middle}
 .sidebar nav button.active {
   color:#085d65;
   background:#dcecee;

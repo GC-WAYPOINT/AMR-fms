@@ -14,7 +14,7 @@
 | `COPILOT_TIMEOUT_S` | `10` | 질문 하나의 전체 제한 시간(초) |
 
 - `FMS_AUTH=1` 로그인 사용자(OPERATOR·ADMIN)만 쓴다. 인증이 꺼져 있으면 503, API 키(사용자 계정 아님)·TRAINER 는 403. 질의 기록(`copilot_log.user_id`)에 사용자가 필요해서다.
-- 패널은 React 화면(`/react/`)에만 있다. 기존 관제 화면(`/`)에는 없다.
+- 패널은 React 화면(`/react/`)에만 있다. 옛 관제 화면(`/legacy`)에는 없다.
 - SDK 는 `anthropic` 패키지(`requirements.txt`). 켜져 있을 때만 import 한다.
 
 ## API

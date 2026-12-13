@@ -110,7 +110,6 @@ export default function ControlApp({ route, user, onLogout }) {
               ))}
             </div>
           ))}
-          {!admin && <a className="nav-link" href={`/#${page}`} title="전환 전까지 남겨 둔 static 화면"><span>↗</span>기존 관제 화면</a>}
         </nav>
         <div className="sidebar-bottom">
           <span id="serverDot" className={`status-dot${app.server.online ? ' online' : ''}`} /><span id="serverStatus">{app.server.text}</span>

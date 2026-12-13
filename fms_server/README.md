@@ -15,7 +15,7 @@
 [프로젝트 시작 안내](../README.md) · [운영 제어와 관측](../docs/operations.md) · [충전과 대기 위치](../docs/charging.md) · [승강기와 층간 이동](../docs/elevators.md) · [교통 제어](../docs/traffic.md) · [AI 학습·운영](../docs/ai.md) · [Compose 배포](../deploy/demo/README.md) · [개발 구조](../docs/architecture.md)
 
 로봇의 MQTT 상태를 수집하고 현장·맵·목적지·작업·승강기를 관리하는 FastAPI 서버다.
-서버의 `/` 는 static 관제 UI, `/react/` 는 React 앱, `/docs` 는 API 문서다. React 앱은 관제 화면(`/react/#map` 등, `/` 와 같은 동작)과 업무·관리자 화면(`/react/#/missions`, `/react/#/users` 등)을 왼쪽 메뉴 하나에 담는다. `FMS_AUTH=0` 이면 관제 화면은 로그인 없이 쓴다. 업무·관리자 화면은 로그인(`/react/#/login`, `FMS_AUTH=1` 필요)해야 하고 관리자 메뉴는 ADMIN 에게만 보인다. `FMS_AUTH=1` 이면 관제 화면도 로그인(또는 API 키)이 필요하다. static 관제 UI에는 프런트엔드 빌드나 외부 CDN이 필요 없다.
+서버의 `/` 는 React 앱(`/react/`)을 열고, `/legacy` 는 옛 static 관제 UI, `/docs` 는 API 문서다. React 앱은 관제 화면(`/react/#map` 등)과 업무·관리자 화면(`/react/#/missions`, `/react/#/users` 등)을 왼쪽 메뉴 하나에 담는다. `FMS_AUTH=0` 이면 관제 화면은 로그인 없이 쓴다. 업무·관리자 화면은 로그인(`/react/#/login`, `FMS_AUTH=1` 필요)해야 하고 관리자 메뉴는 ADMIN 에게만 보인다. `FMS_AUTH=1` 이면 관제 화면도 로그인(또는 API 키)이 필요하다. React 를 빌드하지 않았으면 `/` 는 옛 static 관제 UI를 낸다 (빌드 뒤에는 FMS 를 다시 시작해야 바뀐다). 계정 없이 API 키만 쓰는 브라우저는 `/legacy` 에서 키를 한 번 넣으면 React 화면도 그 키로 열린다.
 실행에 다른 리포를 가져올 필요는 없다.
 
 ## 실행과 설정
@@ -30,9 +30,9 @@
 파일 저장소·메모리 예약·MQTT 클라이언트를 사용하므로 **worker 1개의 단일 FMS 프로세스**로 실행한다.
 브로커는 AMR-simulator 리포의 `broker/mosquitto.conf`로 띄운다 (`mosquitto -c broker/mosquitto.conf`).
 
-## 신규 React 기본 화면
+## React 화면
 
-관제 화면 13개를 React 로 옮겼고(소스 `frontend/src/control/`) `/` 전환 전까지 static 화면도 그대로 둔다.
+관제 화면 13개(소스 `frontend/src/control/`)와 업무·관리자 화면이 한 앱이다. 옛 static 화면은 `/legacy` 에 예비로 둔다.
 
 ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 이용할 수 있다. 관리자 화면 목록(경로 → 화면, 왼쪽 메뉴)은 `frontend/src/routes.jsx` 의 `ADMIN_PAGES` 한 곳에 있다.
 
@@ -52,7 +52,7 @@ ADMIN 계정은 사용자 관리와 함께 다음 AI·실험 관리 화면을 �
 | `/react/#/inventory` | 자재별 수량, 자리별 컨테이너·잠금, 로봇에 실린 컨테이너 |
 
 API 401 이면 React 가 세션 만료 화면(SC-E01)으로 보내고 다시 로그인하면 원래 화면으로 돌아간다. [로그아웃]은 서버에서 토큰을 폐기한다 (`POST /auth/logout`).
-기존 관제 맵의 표시 항목 [예약 현황]은 로드맵 노드·엣지와 자원별 허가(실선)·예약 시간창(점선)을 겹친다 (FR-U-05).
+관제 맵의 표시 항목 [예약 현황]은 로드맵 노드·엣지와 자원별 허가(실선)·예약 시간창(점선)을 겹친다 (FR-U-05).
 
 빌드에는 Node.js `^20.19.0` 또는 `>=22.12.0`이 필요하다.
 
@@ -62,7 +62,7 @@ npm ci
 npm run build
 ```
 
-빌드 결과는 `frontend/dist/`에 생성되고, 실행 중인 FastAPI 서버가 `/react/`에서 이를 제공한다. 빌드 전에도 FMS와 기존 관제 화면은 정상 실행된다. 프런트엔드 개발 서버는 `npm run dev`로 실행하며 `http://127.0.0.1:5173/react/`에서 확인한다.
+빌드 결과는 `frontend/dist/`에 생성되고, 실행 중인 FastAPI 서버가 `/react/`에서 이를 제공한다. 빌드 전에는 `/`에 옛 관제 화면이 나온다. 프런트엔드 개발 서버는 `npm run dev`로 실행하며 `http://127.0.0.1:5173/react/`에서 확인한다.
 
 프런트엔드의 순수 데이터 변환 시험은 `npm test`, 배포 빌드 검증은 `npm run build`로 실행한다.
 

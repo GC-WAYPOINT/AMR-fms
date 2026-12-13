@@ -27,7 +27,7 @@ AMR 플릿 관리 서버(FMS, Python/FastAPI). 2026-11-08 에 makerton(대회 �
 - 브랜치 최신화는 `git merge origin/main` 으로 한다. 공유 브랜치라 rebase·force push 를 하지 않는다.
 - 매일 23시 병합 (PR 없음): 작업 시작 때 `git fetch origin && git merge origin/main`, 22시까지 `dev/<이름>` 에 push 하고 이슈에 요약·시험 결과를 댓글로 남긴다. 덜 된 작업은 push 하지 않는다. 충돌 나는 브랜치는 보류, 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고 점검일 전날 병합 뒤 팀장이 `main` 에 붙인다 (두 리포 같은 번호 `v0.x.y`).
 - 커밋 첫 줄 `[요구ID] 내용`, 본문 `Refs #이슈`, task 를 끝낸 커밋은 `Closes #번호` (main 에 병합되면 이슈가 닫힌다). push 전에 pytest 전체 통과.
-- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 화면은 `frontend/` React, `static/` 관제 화면은 React 로 이전 중)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
+- 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정(sqlite 유지, 점유 존 교통 유지 + 로드맵 예약은 전략 스위치, 화면은 `frontend/` React, `static/` 옛 관제 화면은 `/legacy` 예비용)은 [docs/team-agent-guide.md](docs/team-agent-guide.md).
 
 ## 명령 (리포 루트)
 
@@ -76,7 +76,7 @@ node --test fms_server/tests/zone-geometry.test.js                   # JS 기하
 - `copilot.py`·`api/copilot.py`: AI Copilot (FR-U-21, API-190). LLM(Claude)이 GET 조회 도구 6종만 프로세스 안 ASGI 로 불러 근거와 함께 답한다. 쓰기·명령 경로를 도구에 넣지 않는다 (NFR-15). `FMS_AUTH=1` 로그인 사용자만, React 패널만 ([docs/copilot.md](docs/copilot.md)).
 - `experiments.py`·`api/experiments.py`: 실험 시나리오 YAML 검증(줄 번호)·저장 (FR-A-18, `experiment_scenario`, [docs/experiments.md](docs/experiments.md)). `/api/v1/experiments` 는 admin 권한.
 - `assign.py`(로봇 비용 순위), `battery.py`·`charger_pool.py`(자동 충전·대기 복귀, 기본 꺼짐), `scheduler.py`(예약 실행), `api/ops.py`(현장 정지·대피). 사용법은 [docs/operations.md](docs/operations.md)·[docs/charging.md](docs/charging.md).
-- 기존 관제 UI 는 `static/` 의 순수 HTML/JS 이며 전환 전까지 `/`에서 제공한다. React 이전본은 `frontend/src/control/`(업무·관리자 화면과 한 앱 `/react/`)이고, static 에 새 기능을 넣지 않는다. 신규 React 화면은 `frontend/`에서 빌드해 `/react/`로 제공한다. `tests/zone-geometry.test.js` 는 node 로 돈다.
+- 웹 UI 는 React 한 앱이다. `frontend/`에서 빌드해 `/react/`로 제공하고 `/` 는 그리로 넘긴다. 관제 화면은 `frontend/src/control/`, 업무·관리자 화면은 `frontend/src/`. 옛 관제 UI(`static/` 의 순수 HTML/JS)는 `/legacy` 에 예비로 남기고, 빌드가 없으면 `/` 도 이 화면을 낸다. static 에 새 기능을 넣지 않는다. `tests/zone-geometry.test.js` 는 node 로 돈다.
 - 영속 데이터는 전부 `FMS_DATA_ROOT`(기본 `fms_server/maps/`, gitignore) 아래에 있다. 현재 상태는 JSON 파일, 이력은 `events.db`, 새 데이터는 `fms.db`. 배치는 `fms_server/README.md` "저장 구조" 참고. 맵 버전은 맵마다 최근 5개만 남는다(`FMS_MAP_KEEP_VERSIONS`, 활성 버전 항상 유지). 학습용벤더 현장 맵 3종(cleanroom2·angled·textile, 활성 버전만)은 `site_maps/` 에 있고 다른 PC 에서는 `tools/restore_site_maps.py` 로 데이터 폴더에 복사한다.
 
 ### 스레드와 락

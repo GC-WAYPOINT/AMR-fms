@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from fms_server.api.broadcaster import FleetBroadcaster
@@ -313,10 +313,23 @@ def _mount_react_ui(app: FastAPI, dist_dir: Path) -> None:
 _mount_react_ui(app, _REACT_DIST)
 
 
-@app.get("/", include_in_schema=False)
-def admin_page() -> FileResponse:
-    """맵 중심 관제 UI. 관리 기능은 왼쪽 메뉴의 개별 화면에 둔다."""
-    return FileResponse(_ADMIN_HTML)
+def _mount_root_ui(app: FastAPI, dist_dir: Path) -> None:
+    """`/` 는 React 화면으로 보낸다 (브라우저가 '#jobs' 같은 해시를 그대로 이어 준다).
+
+    React 를 빌드하지 않은 PC(클론 직후, Docker 이미지)에서는 옛 static 화면을 낸다. `/legacy` 는 항상 옛 화면이다.
+    """
+    built = (dist_dir / "index.html").is_file()
+
+    @app.get("/", include_in_schema=False)
+    def root_page() -> Response:
+        return RedirectResponse("/react/") if built else FileResponse(_ADMIN_HTML)
+
+    @app.get("/legacy", include_in_schema=False)
+    def legacy_page() -> FileResponse:
+        return FileResponse(_ADMIN_HTML)
+
+
+_mount_root_ui(app, _REACT_DIST)
 
 
 @app.get("/health")
