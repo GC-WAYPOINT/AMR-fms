@@ -1,0 +1,68 @@
+{
+  "accepted": true,
+  "commit": "e2d554d",
+  "created_at": "2026-12-08T17:21:39.945200+00:00",
+  "dataset": {
+    "sha256": "4804bc7064036c3550eddae6b217bdc2754715505ec1692790cc352dd23fca76",
+    "train_seeds": [
+      101,
+      102,
+      111,
+      900
+    ],
+    "val_seeds": [
+      112
+    ],
+    "version": "c2_group_v1"
+  },
+  "features": [
+    "entries_1m",
+    "entries_3m",
+    "queue_len",
+    "queue_len_dir",
+    "reserved_ahead",
+    "avg_pass_s",
+    "occupied",
+    "occ_elapsed_s",
+    "eta_to_wait_s",
+    "order_density",
+    "moving_robots",
+    "floor_cap",
+    "zone_id",
+    "direction"
+  ],
+  "kind": "congestion",
+  "map_id": "1fc66b00-525b-4a3c-836b-b13d318cacbc",
+  "metrics": {
+    "baseline_mae": 55.24900101936799,
+    "by_group": {
+      "unknown-unknown": [
+        30.23554631299654,
+        55.24900101936799
+      ]
+    },
+    "eval_seeds": [
+      901,
+      902,
+      903
+    ],
+    "improvement": 0.45274039792326337,
+    "mae": 30.23554631299654,
+    "val_baseline_mae": 143.9670238095238,
+    "val_improvement": 0.0262365897473269,
+    "val_mae": 140.18982006868967
+  },
+  "name": "c2_group_v1",
+  "params": {
+    "early_stopping": true,
+    "learning_rate": 0.05,
+    "loss": "absolute_error",
+    "max_iter": 300,
+    "max_leaf_nodes": 15,
+    "min_samples_leaf": 20,
+    "random_state": 0
+  },
+  "scaler": {},
+  "threshold": null,
+  "version": "c2_group_v1"
+}
