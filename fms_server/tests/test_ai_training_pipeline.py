@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 
 import pandas as pd
+import pytest
 
-from ai.model_card import load_model_card
-from ai.export_onnx import export as export_onnx
+from ai.model_card import create_model_card, load_model_card, save_model_card
+from ai.export_onnx import _torch_input_contract, export as export_onnx
 from ai.train_anomaly import train as train_anomaly
 from ai.train_battery import train as train_battery
 from ai.train_congestion import train as train_congestion
@@ -90,3 +91,46 @@ def test_all_training_commands_write_model_and_card(tmp_path):
     onnx_path = export_onnx(outputs[0][1])
     assert onnx_path.is_file()
     assert len((outputs[0][1] / "model.onnx.sha256").read_text().strip()) == 64
+    contract = json.loads((outputs[0][1] / "onnx.json").read_text())
+    assert contract["source_artifact"] == "model.joblib"
+    assert contract["input"]["shape"] == [None, 16]
+
+
+def test_torchscript_candidate_exports_with_card_input_contract(tmp_path):
+    torch = pytest.importorskip("torch")
+
+    class TemporalCandidate(torch.nn.Module):
+        def forward(self, values):
+            return values.mean(dim=(1, 2))
+
+    output = tmp_path / "models" / "congestion" / "lstm-v1"
+    output.mkdir(parents=True)
+    example = torch.zeros((1, 3, 2), dtype=torch.float32)
+    torch.jit.trace(TemporalCandidate(), example).save(str(output / "model.pt"))
+    card = create_model_card(
+        name="lstm-v1", kind="congestion", version="lstm-v1",
+        features=["queue", "wait"], metrics={"val_mae": 1.0},
+        dataset_version="dataset-v1", dataset_sha256="a" * 64,
+        seeds={"train_seeds": [1], "validation_seeds": [2]},
+        params={"algorithm": "lstm", "window": 3}, commit="abc123",
+    )
+    save_model_card(output / "model_card.json", card)
+
+    onnx_path = export_onnx(output)
+
+    assert onnx_path.is_file()
+    contract = json.loads((output / "onnx.json").read_text())
+    assert contract["source_artifact"] == "model.pt"
+    assert contract["input"]["shape"] == [None, 3, 2]
+
+
+def test_torch_input_contract_supports_all_temporal_candidates():
+    common = {"features": ["a", "b"]}
+    assert _torch_input_contract({**common, "params": {"algorithm": "lstm", "window": 3}})[0] == [1, 3, 2]
+    assert _torch_input_contract({
+        **common, "params": {"algorithm": "tgcn", "window": 4, "graph_nodes": ["n1", "n2"]},
+    })[0] == [1, 4, 2, 2]
+    assert _torch_input_contract({
+        "features": [f"f{i}" for i in range(12)],
+        "params": {"algorithm": "lstm_autoencoder", "windows": 3},
+    })[0] == [1, 3, 4]

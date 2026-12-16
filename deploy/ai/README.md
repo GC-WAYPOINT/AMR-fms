@@ -30,6 +30,6 @@ CHECKPOINT_DIR=/tmp/ck .venv/bin/python -m ai.train_anomaly_lstm --data datasets
 CHECKPOINT_DIR=/tmp/ck .venv/bin/python -m ai.train_anomaly_lstm --data datasets/v1 --out /tmp/m1 --resume
 ```
 
-평가에서 `accepted=true`가 된 모델은 `python -m ai.export_onnx models/...`로 ONNX를
+평가에서 `accepted=true`가 된 joblib·TorchScript 모델은 `python -m ai.export_onnx models/...`로 ONNX를
 만들어 로컬 CPU 추론까지 검증할 수 있다. GCS 보관은 `BUCKET`과 `MODEL_DIR`을 지정해
-`deploy/ai/upload_model.sh`를 실행한다. 미채택 모델은 스크립트가 업로드를 거부한다.
+`deploy/ai/upload_model.sh`를 실행한다. 미채택 모델, ONNX가 없거나 해시·계약이 다른 모델은 업로드를 거부한다.

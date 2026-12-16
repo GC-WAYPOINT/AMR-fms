@@ -8,6 +8,7 @@ import pytest
 
 from ai.modeling import ModelingError
 from ai.retrain_congestion import retrain
+from ai.train_congestion import train as train_congestion
 
 
 def _dataset(path, version, prefix, condition, *, controlled):
@@ -63,3 +64,40 @@ def test_retrain_rejects_dataset_not_marked_as_controlled(tmp_path):
 
     with pytest.raises(ModelingError, match="조건 ③·④"):
         retrain(str(base), str(invalid), "map-1", str(tmp_path / "out"))
+
+
+def test_retrain_compares_v1_on_same_validation_runs_without_auto_activation(tmp_path):
+    base, controlled = tmp_path / "base", tmp_path / "controlled"
+    _dataset(base, "base-v1", "base", "1", controlled=False)
+    _dataset(controlled, "traffic-v2", "traffic", "3", controlled=True)
+    v1_dir, output = tmp_path / "map-v1", tmp_path / "map-v2"
+    train_congestion(str(base), "map-1", str(v1_dir), seed=5)
+
+    retrain(
+        str(base), str(controlled), "map-1", str(output),
+        v1_model_dir=str(v1_dir), seed=5,
+    )
+
+    comparison = json.loads((output / "comparison.json").read_text())
+    assert comparison["v1_model"] == "map-v1"
+    assert comparison["validation_runs"] == ["base-val", "traffic-val"]
+    assert isinstance(comparison["replace_recommended"], bool)
+    assert comparison["auto_activated"] is False
+
+
+def test_retrain_rejects_v1_from_another_map(tmp_path):
+    base, controlled = tmp_path / "base", tmp_path / "controlled"
+    _dataset(base, "base-v1", "base", "1", controlled=False)
+    _dataset(controlled, "traffic-v2", "traffic", "3", controlled=True)
+    v1_dir = tmp_path / "map-v1"
+    train_congestion(str(base), "map-1", str(v1_dir), seed=5)
+    card_path = v1_dir / "model_card.json"
+    card = json.loads(card_path.read_text())
+    card["map_id"] = "other-map"
+    card_path.write_text(json.dumps(card), encoding="utf-8")
+
+    with pytest.raises(ModelingError, match="map_id"):
+        retrain(
+            str(base), str(controlled), "map-1", str(tmp_path / "out"),
+            v1_model_dir=str(v1_dir), seed=5,
+        )

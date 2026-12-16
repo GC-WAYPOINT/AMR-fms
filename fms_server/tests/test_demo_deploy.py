@@ -56,6 +56,6 @@ def test_gcp_script_requires_explicit_project_images_and_zone():
     assert "gcloud compute scp" in script
 
 
-def test_ai_upload_accepts_joblib_or_torchscript_artifact():
+def test_ai_upload_requires_verified_onnx_artifact():
     script = (ROOT / "deploy" / "ai" / "upload_model.sh").read_text(encoding="utf-8")
-    assert "model.joblib" in script and "model.pt" in script
+    assert "model.onnx" in script and "model.onnx.sha256" in script and "onnx.json" in script
